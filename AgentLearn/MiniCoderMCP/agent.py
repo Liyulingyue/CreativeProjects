@@ -4,6 +4,9 @@ import json
 import sys
 import os
 import asyncio
+import threading
+import logging
+import traceback
 from typing import List, Dict, Optional, Any
 
 from llm_client import LLMClient
@@ -14,6 +17,14 @@ class MCPClient:
     def __init__(self, proc: asyncio.subprocess.Process):
         self.proc = proc
         self._lock = asyncio.Lock()
+
+        # small helper logger for debugging MCP interactions
+        self._log = logging.getLogger("MCPClient")
+        # allow runtime control of logging verbosity via env var
+        level_name = os.environ.get("MINICODER_LOG_LEVEL", "INFO").upper()
+        level = getattr(logging, level_name, logging.INFO)
+        if not logging.getLogger().handlers:
+            logging.basicConfig(level=level)
 
     @classmethod
     async def connect(cls, cmd: Optional[List[str]] = None) -> "MCPClient":
@@ -41,12 +52,15 @@ class MCPClient:
             if not line:
                 raise RuntimeError("MCP server process terminated")
             text = line.decode().strip()
+            # debug: show raw line received from server
+            self._log.debug("_read_json raw: %r", text)
             if not text:
                 continue
             try:
                 return json.loads(text)
             except json.JSONDecodeError:
-                # skip non-json lines
+                # log the failure so the user can see non-json output
+                self._log.debug("_read_json JSON decode failed for text: %r", text)
                 continue
 
     async def _send(self, message: dict) -> Any:
@@ -54,10 +68,24 @@ class MCPClient:
             if self.proc.returncode is not None:
                  raise RuntimeError(f"Server exited with code {self.proc.returncode}")
             
-            assert self.proc.stdin is not None
-            self.proc.stdin.write((json.dumps(message) + "\n").encode())
-            await self.proc.stdin.drain()
-            return await self._read_json()
+            # detailed checks for debugging
+            if self.proc.stdin is None:
+                tb = "".join(traceback.format_stack())
+                self._log.error("stdin is None on subprocess; cannot send message. stack:\n%s", tb)
+                raise RuntimeError("MCP subprocess stdin is not available")
+
+            out_text = json.dumps(message)
+            try:
+                self._log.debug("_send -> %s", out_text)
+                self.proc.stdin.write((out_text + "\n").encode())
+                await self.proc.stdin.drain()
+            except Exception as e:
+                self._log.exception("Exception writing to MCP stdin: %s", e)
+                raise
+
+            resp = await self._read_json()
+            self._log.debug("_send <- %s", resp)
+            return resp
 
     async def list_tools(self) -> List[Dict]:
         return await self._send({"type": "list_tools"})
@@ -88,6 +116,15 @@ class MiniCoderAgent:
         # placeholder for the MCP client and discovered tools
         self.mcp: Optional[MCPClient] = None
         self.tools: Optional[List[Dict]] = None
+        self._log = logging.getLogger("MiniCoderAgent")
+
+        # Start a dedicated asyncio event loop in a background thread so
+        # subprocess pipes remain attached to a persistent loop. This avoids
+        # creating/closing event loops on each synchronous `run()` call which
+        # can leave subprocess transports with a closed proactor.
+        self._loop = asyncio.new_event_loop()
+        self._loop_thread = threading.Thread(target=self._start_loop, daemon=True)
+        self._loop_thread.start()
 
     async def _ensure_mcp(self):
         """Establish connection to the MCP server and fetch tool metadata.
@@ -99,9 +136,19 @@ class MiniCoderAgent:
         annotation since it is not part of the input parameters.
         """
         if self.mcp is None:
+            # debug: create MCP client and log process cmd
+            self._log.debug("Connecting to MCP server...")
             self.mcp = await MCPClient.connect()
+            try:
+                proc = self.mcp.proc
+                self._log.debug("MCP subprocess: pid=%s, returncode=%s, stdin=%s, stdout=%s",
+                                getattr(proc, 'pid', None), getattr(proc, 'returncode', None),
+                                getattr(proc, 'stdin', None) is not None, getattr(proc, 'stdout', None) is not None)
+            except Exception:
+                self._log.exception("Failed to log MCP subprocess details")
         if self.tools is None:
             raw = await self.mcp.list_tools()
+            self._log.debug("Raw tools metadata: %r", raw)
             normalized: List[Dict] = []
 
             for t in raw:
@@ -199,8 +246,20 @@ class MiniCoderAgent:
                 return content or "(No response from agent)"
 
     def run(self, prompt: str, history: List[Dict] = None) -> str:
-        """Synchronous wrapper; users call this from normal code."""
-        return asyncio.run(self.run_async(prompt, history))
+        """Synchronous wrapper; users call this from normal code.
+
+        We submit the coroutine to the background event loop and wait for
+        the result using `asyncio.run_coroutine_threadsafe`, ensuring the
+        MCP subprocess stays attached to the persistent loop.
+        """
+        if history is None:
+            history = []
+        future = asyncio.run_coroutine_threadsafe(self.run_async(prompt, history), self._loop)
+        return future.result()
+
+    def _start_loop(self):
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
 
 
 __all__ = ["MiniCoderAgent"]
