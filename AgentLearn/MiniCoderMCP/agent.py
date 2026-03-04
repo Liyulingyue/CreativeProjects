@@ -37,7 +37,9 @@ class MCPClient:
 
     @classmethod
     async def connect(cls, cmd: Optional[List[str]] = None) -> "MCPClient":
-        url = os.environ.get("MINICODER_MCP_URL")
+        # 优先使用硬编码的 FastAPI URL 或环境变量
+        url = os.environ.get("MINICODER_MCP_URL") or "http://127.0.0.1:8000"
+        
         if url and MCPHttpClient is not None:
             # Use HTTP client (synchronous requests) but call it via executor
             http = MCPHttpClient(url)
