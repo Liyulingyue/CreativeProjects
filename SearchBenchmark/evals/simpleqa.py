@@ -24,7 +24,7 @@ from rich.table import Table
 console = Console()
 logger = logging.getLogger(__name__)
 DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data"
-DEFAULT_REFERENCES_DIR = Path(__file__).parent.parent / "references"
+DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data"
 
 GRADER_TEMPLATE = """
 Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
@@ -171,7 +171,7 @@ class BaseGrader:
 
 def load_simpleqa_csv(csv_path: Path | None = None) -> list[dict]:
     if csv_path is None:
-        csv_path = DEFAULT_REFERENCES_DIR / "simple_qa_test_set.csv"
+        csv_path = DEFAULT_DATA_DIR / "simpleqa" / "simple_qa_test_set.csv"
     if not csv_path.exists():
         return []
     questions = []
@@ -235,7 +235,7 @@ def print_info():
         answer_types = set(q.get("answer_type", "") for q in questions if q.get("answer_type"))
         console.print(f"  Answer types: {answer_types}")
     else:
-        console.print("  [yellow]No questions loaded. Ensure references/simple_qa_test_set.csv exists.[/yellow]")
+        console.print("  [yellow]No questions loaded. Ensure data/simpleqa/ directory has simple_qa_test_set.csv.[/yellow]")
     console.print()
 
 
@@ -384,7 +384,7 @@ async def run(
 
     if not questions:
         console.print("[red]No questions found.[/red]")
-        console.print("  Ensure references/simple_qa_test_set.csv exists or data/simpleqa/ has JSONL files.")
+        console.print("  Ensure data/simpleqa/simple_qa_test_set.csv exists.")
         return []
 
     if limit:

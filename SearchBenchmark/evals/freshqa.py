@@ -21,7 +21,7 @@ from rich.table import Table
 console = Console()
 logger = logging.getLogger(__name__)
 DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data"
-DEFAULT_REFERENCES_DIR = Path(__file__).parent.parent / "references"
+DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data"
 
 
 class BaseSearcher:
@@ -78,7 +78,7 @@ Is the model's answer correct? Answer YES or NO."""
 
 def load_freshqa(csv_path: Path | None = None) -> list[dict]:
     if csv_path is None:
-        csv_path = DEFAULT_REFERENCES_DIR / "FreshQA_v112425 - freshqa.csv"
+        csv_path = DEFAULT_DATA_DIR / "freshqa" / "FreshQA_v112425 - freshqa.csv"
 
     if not csv_path.exists():
         console.print(f"[yellow]File not found: {csv_path}[/yellow]")

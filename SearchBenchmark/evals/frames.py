@@ -20,7 +20,7 @@ from rich.table import Table
 console = Console()
 logger = logging.getLogger(__name__)
 DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data"
-DEFAULT_REFERENCES_DIR = Path(__file__).parent.parent / "references"
+DEFAULT_DATA_DIR = Path(__file__).parent.parent / "data"
 
 
 class BaseSearcher:
@@ -56,7 +56,7 @@ class BaseGrader:
 
 def load_frames(tsv_path: Path | None = None) -> list[dict]:
     if tsv_path is None:
-        tsv_path = DEFAULT_REFERENCES_DIR / "frames-benchmark.tsv"
+        tsv_path = DEFAULT_DATA_DIR / "frames" / "frames-benchmark.tsv"
 
     if not tsv_path.exists():
         console.print(f"[yellow]File not found: {tsv_path}[/yellow]")
@@ -225,7 +225,7 @@ async def run(
     questions = load_frames(Path(tsv_path) if tsv_path else None)
 
     if not questions:
-        console.print("[red]No questions found.[/red]")
+        console.print("[red]No questions found. Ensure data/frames/ exists.[/red]")
         return []
 
     if limit:
