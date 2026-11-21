@@ -1,0 +1,95 @@
+---
+name: dora-ssr-cli
+description: Use when developing, building, running, testing, or debugging Dora SSR game projects in this workspace on Linux (Ubuntu, apt install) — launching the engine, dora-ssr CLI (status/doctor/build/run/buildrun/stop), Web IDE connection, Lua/TS runtime gotchas, and marker-file validation. 触发词：Dora SSR、多萝、dora-ssr cli、Web IDE 8866。
+---
+
+# Dora SSR CLI（Linux Ubuntu / apt 环境已验证）
+
+本 skill 记录的是在 **Linux（Ubuntu，apt 安装）** 环境实测过的 Dora SSR 操作事实。更完整的命令语义参考官方 skill：`references/Dora-SSR/skills/dora-cli-game-development/SKILL.md`（相对本仓库根）。
+
+## 安装布局（Ubuntu，apt 安装）
+
+- 引擎可执行文件：`/usr/bin/dora-ssr`（v1.10.2，apt 安装；官方文档里的 `Dora` 在 apt 安装下就是它）
+- 引擎资源根：`/usr/share/dora-ssr`（`Script/`、`Audio/`、`Image/` 都直接在其下，**不带 `Assets` 一层**）
+- 引擎写入路径（工作区）：`~/.local/share/IppClub/DoraSSR/` —— 游戏项目放这里，引擎的 Content 才能解析到
+- Web IDE 服务：`http://localhost:8866`
+
+## 启动引擎（一切 CLI 操作的前提）
+
+CLI 是无头客户端，把命令转发给**正在运行的引擎**的 8866 端口；引擎没跑，一切 CLI 命令失败。从终端启动必须用：
+
+```sh
+env -u EGL_PLATFORM -u WAYLAND_DISPLAY nohup /usr/bin/dora-ssr --asset /usr/share/dora-ssr >/tmp/dora-ssr.log 2>&1 &
+```
+
+就绪判定（两条都满足才算起来了）：
+
+```sh
+ss -tln | grep 8866          # 端口监听
+tail /tmp/dora-ssr.log       # 出现 "Dora Dora is ready!"
+```
+
+**两个已实测的启动失败模式：**
+
+1. 不带 `--asset /usr/share/dora-ssr` 启动 → 引擎把当前目录当资源根，**静默卡死**：进程活着但 8866 永不监听，日志只有 `Content failed to get entry of .../Script/Lib/Dora/...`。`doctor --fix` 修不了这个（它修服务不修资源根）。
+2. 终端会话带有 `EGL_PLATFORM=wayland` 环境变量时（实测的 Ubuntu 终端会话中存在该变量）→ 启动即 SIGSEGV，崩在 Mesa EGL 的 Wayland 路径。所以启动命令必须 `env -u EGL_PLATFORM`。Ubuntu GNOME 桌面图标启动不受此变量影响（gnome-shell 会话环境里没有它），但图标启动未验证 `--asset` 传参，优先用上面的命令。
+
+## CLI 命令速查
+
+所有命令统一加 `--asset /usr/share/dora-ssr`，并先清代理变量（代理会干扰 localhost 请求）：
+
+```sh
+D=/usr/bin/dora-ssr; A=/usr/share/dora-ssr
+P=~/.local/share/IppClub/DoraSSR/<项目名>
+CLIENV="env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy"
+
+$CLIENV $D --asset $A cli status        # 只读快照：引擎版本、Web IDE 连接数、运行中的项目
+$CLIENV $D --asset $A cli doctor        # 全面诊断（CLI/项目/服务）
+$CLIENV $D --asset $A cli doctor --fix  # 修复本地服务（勿与 status 混用）
+$CLIENV $D --asset $A cli ts install -p $P   # 装 TS 类型定义（写进项目 API/ 目录）
+$CLIENV $D --asset $A cli build -p $P --lang ts   # 构建（lang: all|ts|yue|tl|xml|wa|yarn）
+$CLIENV $D --asset $A cli run -p $P     # 运行
+$CLIENV $D --asset $A cli buildrun -p $P
+$CLIENV $D --asset $A cli stop          # 停止运行中的项目（不退出引擎）
+$CLIENV $D --asset $A cli log -n 20     # 看引擎日志
+$CLIENV $D --asset $A cli doc search "Sprite"  # 查 API 文档
+```
+
+注意：`build` 顶层成功也可能有逐文件失败，要看每条 `[info]/[error]` 行。
+
+## TS/TSX 构建依赖 Web IDE 浏览器客户端（易踩）
+
+`build --lang ts` 的编译发生在**浏览器端 Web IDE 客户端**里。`cli status` 显示 `Web IDE connected: no (0)` 时，TS 构建直接报 `Compilation failed. Web IDE not connected`。修复：在任意浏览器打开 http://localhost:8866 即可（Lua/Yue/Teal 构建不需要浏览器）。
+
+## Lua 运行时语法坑
+
+引擎 Lua 与 TS 绑定不同：TS 的 `Content.save(file, data)` 在 Lua 里是**冒号方法调用**：
+
+```lua
+local _ENV = Dora
+Content:save("test.result", "passed")   -- ✔ 点号会报 "argument 1 is 'string', 'Content' expected"
+```
+
+单例类（Content、Director、App 等）一律冒号调用；写运行时代码只用 Dora API，禁止 DOM/Node.js/npm。
+
+## 行为验证：标志文件模式（官方推荐）
+
+不要靠看画面或 tail 日志判断游戏行为，用确定性标志文件：
+
+```lua
+local _ENV = Dora
+Content:save("my-test.result", "running")
+-- ... 场景逻辑 ...
+Content:save("my-test.result", "passed")   -- 失败写 "failed: 原因"
+```
+
+跑完后轮询 `~/.local/share/IppClub/DoraSSR/my-test.result`，非 `passed` 或超时即失败。参考项目：`~/.local/share/IppClub/DoraSSR/hello`（Lua）与 `hello-ts`（TS），已在 Linux（Ubuntu/apt）环境于 2026-11-21 全链路验证通过。
+
+## 排错顺序
+
+1. CLI 报 JSON 解析错/空输出 → 先清代理变量重跑
+2. `status` 看服务是否在、Web IDE 是否有客户端连接
+3. 8866 没监听 → 引擎没起或起了没 `--asset`，按"启动引擎"一节重来
+4. 启动即段错误 → `env -u EGL_PLATFORM`
+5. TS 编译失败 "Web IDE not connected" → 开浏览器进 http://localhost:8866
+6. 都正常但行为不对 → 标志文件验证，区分服务问题与代码问题
