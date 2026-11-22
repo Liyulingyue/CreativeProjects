@@ -1,0 +1,9 @@
+# demo-app 验证样本的生成物（GB 级, 一律不入库; 源码保留以便回归验证）
+demo-app/src-tauri/target/
+demo-app/src-tauri/gen/
+demo-app/node_modules/
+demo-app/dist/
+
+# 通用
+*.apk
+*.log
