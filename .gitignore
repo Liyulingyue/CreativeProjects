@@ -23,3 +23,6 @@ out/
 # Dora SSR 生成的构建产物
 **/game/API/
 **/game/**/*.lua
+
+# 参赛项目《守望》：开发态放在 references/ 下，不进版本库
+ShouWang/
