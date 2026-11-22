@@ -106,6 +106,37 @@ Content:save("my-test.result", "passed")   -- 失败写 "failed: 原因"
 6. **帧循环的几种驱动方式都可用**（实测均正常触发）：`threadLoop(fn)`（应用级）、`Director.entry.loop(fn)`（节点级）、`Director.scheduler.schedule(fn)`、`thread(() => { sleep(1); ... })`（协程）。闭包变量跨帧保持正常。
 7. **Lua 与 TS 的绑定语法不同**：TS 里 `Content.save(path, data)`，Lua 里必须写 `Content:save(path, data)`（冒号）。写成点号会报 `argument 1 is 'string', 'Content' expected`。
 8. **TS→Lua 兼容面**：interface、class、数组、模板字符串、闭包都可用；`Map`/`Set`/`Object.entries`/`padStart`/`repeat` 这类在 Lua 侧不保证，避开。
+9. **Lua 数组不能含 nil**：数组字面量里不能放 `T | undefined` 的元素，否则编译报 `TS100046: Array element types may not include undefined or null`。要逐个判断后再 `push`。
+10. **TypeScript 的控制流窄化看不见 Lua 侧的改写**：如果某个状态字段在 Lua 里被改过，直接写 `if (state.phase === "settle")` 会报 `types '"playing"' and '"settle"' have no overlap`。解法：用函数读取（`phaseOf(state)`），或把字段类型声明成 `string` 而非字面量联合。
+11. **某些类名不能用作类型注解**：`Label`、`Vec2`、`VGNode` 都是「常量 + 命名空间」的导出，写 `const x: Label` 会报 `Cannot use namespace 'Label' as a type`。解法：让类型推断（`const x = Label(...)`），或自定义结构化接口。
+12. **无头验证要检查构建是否真的成功**：CLI 的 `buildrun` 在编译失败时可能只返回失败，而旧的 `.lua` 产物还在——于是「跑通了」是假象。验证脚本必须先检查构建退出码，并清掉旧的标志文件。
+
+## 矢量绘制（nvg）
+
+Dora 的 `VGNode` + NanoVG 可以在运行时画矢量图形，**不依赖任何位图素材**，适合程序化美术：
+
+```ts
+import { App, Color, Director, VGNode } from "Dora";
+const nvg = require("nvg") as typeof import("nvg");
+
+const vg = VGNode(App.visualSize.width, App.visualSize.height, 1, 1);
+Director.entry.addChild(vg);
+vg.render(() => {
+	nvg.BeginPath();
+	nvg.MoveTo(0, 0);
+	nvg.LineTo(100, 0);
+	nvg.LineTo(100, 100);
+	nvg.ClosePath();
+	nvg.FillColor(Color(255, 0, 0, 128));
+	nvg.Fill();
+});
+```
+
+要点：
+- nvg **没有 `Rect`**，矩形用 `MoveTo/LineTo/ClosePath` 自绘（`RoundedRect` 可用）
+- `Color` 的字段是 `.r/.g/.b/.a`（不是 x/y/z）
+- nvg 的坐标系是**左上角原点、y 向下**，与 Dora 节点的「中心原点、y 向上」不同，两套坐标要分别换算
+- `vg.render(fn)` 在每帧重绘时执行，闭包里直接读可变状态即可实现动画
 
 ## 项目骨架建议
 
