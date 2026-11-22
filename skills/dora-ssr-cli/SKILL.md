@@ -109,7 +109,17 @@ Content:save("my-test.result", "passed")   -- 失败写 "failed: 原因"
 9. **Lua 数组不能含 nil**：数组字面量里不能放 `T | undefined` 的元素，否则编译报 `TS100046: Array element types may not include undefined or null`。要逐个判断后再 `push`。
 10. **TypeScript 的控制流窄化看不见 Lua 侧的改写**：如果某个状态字段在 Lua 里被改过，直接写 `if (state.phase === "settle")` 会报 `types '"playing"' and '"settle"' have no overlap`。解法：用函数读取（`phaseOf(state)`），或把字段类型声明成 `string` 而非字面量联合。
 11. **某些类名不能用作类型注解**：`Label`、`Vec2`、`VGNode` 都是「常量 + 命名空间」的导出，写 `const x: Label` 会报 `Cannot use namespace 'Label' as a type`。解法：让类型推断（`const x = Label(...)`），或自定义结构化接口。
-12. **无头验证要检查构建是否真的成功**：CLI 的 `buildrun` 在编译失败时可能只返回失败，而旧的 `.lua` 产物还在——于是「跑通了」是假象。验证脚本必须先检查构建退出码，并清掉旧的标志文件。
+12. **TS→Lua 不支持正则字面量**：写 `/re/` 会报 `TS100013: Unsupported node kind RegularExpressionLiteral`。`String.match`、`replace(/re/)`、`split(/re/)` 全都要手写（`indexOf` + 循环）。
+13. **引擎自带的 YarnRunner 无法从 TS 侧引入**：它依赖 C++ 内嵌的 `yarncompile` / `Content` 模块，编译期打包会报 `TS100000: Could not resolve lua source files`。要么自己写一个小型 Yarn 解释器，要么让引擎侧提供该模块。
+14. **无头验证要检查构建是否真的成功**：CLI 的 `buildrun` 在编译失败时可能只返回失败，而旧的 `.lua` 产物还在——于是「跑通了」是假象。验证脚本必须先检查构建退出码，并清掉旧的标志文件。
+
+## 音效
+
+Dora 的 `AudioSource(filename)` 需要真实音频文件，且文件须在引擎的资源搜索路径下（项目根目录会被插入搜索路径，所以项目里的 `Audio/*.wav` 可直接用 `"Audio/x.wav"` 访问）。
+
+- 建议用脚本**程序化生成** WAV（Python + numpy + wave 模块），零外部素材、可复现、可版本控制
+- `AudioSource` 是「常量 + 命名空间」的导出，**不能用作类型注解**；需要声明时自己定义结构化接口
+- 首次 `AudioSource(...)` 若返回 undefined 说明文件没找到；预加载一次再播放可避免延迟
 
 ## 矢量绘制（nvg）
 
