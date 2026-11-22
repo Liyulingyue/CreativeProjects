@@ -19,3 +19,7 @@ references/
 # generated part previews / STL from generators/demo.py
 out/
 *.stl
+
+# Dora SSR 生成的构建产物
+ShouWang/game/API/
+ShouWang/game/**/*.lua

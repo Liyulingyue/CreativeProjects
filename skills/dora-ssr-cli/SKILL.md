@@ -93,3 +93,23 @@ Content:save("my-test.result", "passed")   -- 失败写 "failed: 原因"
 4. 启动即段错误 → `env -u EGL_PLATFORM`
 5. TS 编译失败 "Web IDE not connected" → 开浏览器进 http://localhost:8866
 6. 都正常但行为不对 → 标志文件验证，区分服务问题与代码问题
+
+## TypeScript 运行时坑（Ubuntu/apt 环境实测，2026-11-22）
+
+这几条会静默失败或编译期报错，逐条踩过：
+
+1. **循环回调的返回值是反的**：`threadLoop` / `Node.loop` / `Node.schedule` 的回调**返回 `true` 表示停止，返回 `false` 才继续**。写成 `return frames < 4` 会在第一帧就停掉循环（症状：只执行一次、计数器停在 1、没有任何报错）。
+2. **不支持相对路径 import**：报错 `Relative path imports ... are not supported. Please use the Lua style module path instead.`。正确写法是**相对项目根的斜杠路径**：`import { x } from "src/probe"`（编译成 `require("src.probe")`），不要写 `./src/probe`。
+3. **键盘实例导出名是 `Keyboard`**：`import { Keyboard } from "Dora"`，用法 `Keyboard.isKeyPressed("Space")`；`KeyName` 是 const enum，数字键是 `KeyName.Num1`（值 `"1"`）。
+4. **引擎 stdout 默认块缓冲**：后台运行时日志要等进程退出才刷出来。启动时加 `stdbuf -oL -eL`，否则看不到 `[info]` 日志、无法定位运行时错误。
+5. **引擎不响应 SIGTERM**：停引擎要用 `pkill -9`。
+6. **帧循环的几种驱动方式都可用**（实测均正常触发）：`threadLoop(fn)`（应用级）、`Director.entry.loop(fn)`（节点级）、`Director.scheduler.schedule(fn)`、`thread(() => { sleep(1); ... })`（协程）。闭包变量跨帧保持正常。
+7. **Lua 与 TS 的绑定语法不同**：TS 里 `Content.save(path, data)`，Lua 里必须写 `Content:save(path, data)`（冒号）。写成点号会报 `argument 1 is 'string', 'Content' expected`。
+8. **TS→Lua 兼容面**：interface、class、数组、模板字符串、闭包都可用；`Map`/`Set`/`Object.entries`/`padStart`/`repeat` 这类在 Lua 侧不保证，避开。
+
+## 项目骨架建议
+
+- 引擎写入路径 `~/.local/share/IppClub/DoraSSR/` 是游戏的运行时工作区，但**项目源码放仓库里更合适**，用 `cli build/run -p <绝对路径>` 指向它即可（引擎按绝对路径加载）。
+- `cli ts install -p <项目>` 会生成 `tsconfig.json` 与 `API/` 类型目录，是必需的。
+- 验证用标志文件写在引擎写入路径：`Content.save("name.result", "passed")` → 落盘于 `~/.local/share/IppClub/DoraSSR/name.result`。
+
