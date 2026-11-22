@@ -121,6 +121,25 @@ Dora 的 `AudioSource(filename)` 需要真实音频文件，且文件须在引�
 - `AudioSource` 是「常量 + 命名空间」的导出，**不能用作类型注解**；需要声明时自己定义结构化接口
 - 首次 `AudioSource(...)` 若返回 undefined 说明文件没找到；预加载一次再播放可避免延迟
 
+## Linux 上的编译依赖（重要）
+
+Dora 的 TypeScript 编译**发生在浏览器端的 Web IDE 客户端里**，不是引擎内部：
+
+- 引擎的 `/ts/build` 端点要求 `HttpServer.wsConnectionCount > 0`，即**必须有一个 Web IDE 的 WebSocket 客户端连着**
+- 引擎自带的编译器（`supportsCompilerWebView`）只在 `Android` / `macOS` / `Windows` 上可用，**Linux 不在其中**
+- 因此在 Linux 上：**引擎启动后，必须用浏览器打开 http://localhost:8866**，否则所有 TS 构建报 `Compilation failed. Web IDE not connected`
+- 引擎重启后，已打开的标签页**不会自动重连**，需要 reload 一次页面
+
+推论：不要随便重启引擎。若必须重启，顺序是「重启引擎 → 重载浏览器标签页 → 再构建」。
+
+## 引擎会被宿主清理进程组带走
+
+后台启动的引擎可能因宿主清理进程组而被终止（表现为 `cli status` 报 `Service error: Request failed`）。
+对策：
+- 启动时用 `setsid` 让引擎脱离当前进程组
+- 构建/运行前先检查引擎存活，死了就拉起（见 `tools/dora.sh` 的 `ensure_engine`）
+- 停引擎要用 `pkill -9`（引擎不响应 SIGTERM）
+
 ## 矢量绘制（nvg）
 
 Dora 的 `VGNode` + NanoVG 可以在运行时画矢量图形，**不依赖任何位图素材**，适合程序化美术：
@@ -147,6 +166,10 @@ vg.render(() => {
 - `Color` 的字段是 `.r/.g/.b/.a`（不是 x/y/z）
 - nvg 的坐标系是**左上角原点、y 向下**，与 Dora 节点的「中心原点、y 向上」不同，两套坐标要分别换算
 - `vg.render(fn)` 在每帧重绘时执行，闭包里直接读可变状态即可实现动画
+- nvg 的方法名是**大写**（`nvg.MoveTo` / `nvg.QuadTo` / `nvg.Ellipse`），小写会报 `Property 'moveTo' does not exist`
+- nvg **没有 `Rect`**，矩形用 `MoveTo/LineTo/ClosePath` 自绘；`RoundedRect` 可用
+- `Color` 的字段是 `.r/.g/.b/.a`
+- 坐标是**左上角原点、y 向下**，与 Dora 节点的「中心原点、y 向上」不同，两套坐标要分别换算
 
 ## 项目骨架建议
 
