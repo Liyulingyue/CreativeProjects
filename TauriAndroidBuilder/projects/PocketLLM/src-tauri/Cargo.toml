@@ -1,0 +1,38 @@
+[package]
+name = "pocketllm"
+version = "0.1.0"
+description = "On-device LLM chat — ModelScope GGUF + rust-model-inference"
+authors = ["liyulingyue"]
+edition = "2024"
+
+[lib]
+name = "pocketllm_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+# ModelScope 下载: blocking + ring 版 rustls (Android 上无 cmake/JNI 坑)
+# 注意锁 0.12: tauri core 自带的 reqwest 0.13 没有 ring feature
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-webpki-roots",
+] }
+
+# 推理引擎 (100% 纯 Rust, mmap GGUF) — path 引用单一上游, 不 fork
+rust-model-inference = { path = "../../../../references/rust-model-inference" }
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
