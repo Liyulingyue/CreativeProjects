@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, pauseAutoIndex, resumeAutoIndex, runAutoIndexNow, updateSettings } from '../api';
+import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrStatus, pauseAutoIndex, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
 import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { ConfirmDialog, Sheet } from './ui/Dialog';
 import { Icon } from './ui/Icon';
 import type { AutoIndexStatus } from '../types';
-import type { IndexSkipped } from '../api';
+import type { IndexSkipped, OcrStatus } from '../api';
 
 interface IndexedFile {
   id: string;
@@ -214,6 +214,8 @@ export function IndexPage() {
   // that always fails is worse than no button.
   const [isAdmin, setIsAdmin] = useState(false);
   const [skipped, setSkipped] = useState<IndexSkipped | null>(null);
+  const [ocr, setOcr] = useState<OcrStatus | null>(null);
+  const ocrWaiting = (skipped?.failed ?? []).filter(f => f.reason.includes('OCR'));
   const skippedCount = skipped
     ? skipped.unsupported.length + skipped.failed.length + skipped.oversized.length
     : 0;
@@ -243,6 +245,10 @@ export function IndexPage() {
     try { setSkipped(await fetchIndexSkipped()); } catch { /* non-fatal */ }
   }, []);
 
+  const loadOcr = useCallback(async () => {
+    try { setOcr(await fetchOcrStatus()); } catch { /* non-fatal */ }
+  }, []);
+
   const loadIndex = async () => {
     setIsLoading(true);
     try {
@@ -253,15 +259,15 @@ export function IndexPage() {
   };
 
   useEffect(() => {
-    loadIndex(); loadAutoStatus(); loadSkipped();
+    loadIndex(); loadAutoStatus(); loadSkipped(); loadOcr();
     // The 10s tick refreshes the dashboard counts and the per-file progress
     // list as well, so the user sees vectorisation progress update in place
     // rather than waiting for the next mount or manual scan. Without this the
     // "已向量化 X/Y" widget stays frozen at whatever value it had on first
     // load, even though the indexer is actively producing vectors.
-    const timer = setInterval(() => { loadIndex(); loadAutoStatus(); loadSkipped(); }, 10000);
+    const timer = setInterval(() => { loadIndex(); loadAutoStatus(); loadSkipped(); loadOcr(); }, 10000);
     return () => clearInterval(timer);
-  }, [loadAutoStatus]);
+  }, [loadAutoStatus, loadOcr, loadSkipped]);
 
   const handleToggleAuto = async () => {
     if (!autoStatus) return;
@@ -281,6 +287,26 @@ export function IndexPage() {
       await loadSkipped();
     }
     catch { toast('扫描失败', 'error'); } finally { setIsScanning(false); }
+  };
+
+  const handleStartOcr = async () => {
+    try {
+      await startOcr();
+      toast('已开始识别扫描件', 'success');
+      await loadOcr();
+    } catch (e) {
+      toast('开始识别失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
+  };
+
+  const handleStopOcr = async () => {
+    try {
+      await stopOcr();
+      toast('已停止识别', 'success');
+      await loadOcr();
+    } catch (e) {
+      toast('停止失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
   };
 
   const handleClearIndex = async () => {
@@ -521,6 +547,49 @@ export function IndexPage() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {ocr && (ocrWaiting.length > 0 || ocr.running || ocr.documents_known > 0) && (
+          <div className="bg-white rounded-lg border border-sky-200 mb-4 overflow-hidden">
+            <div className="px-4 py-3 border-b border-sky-100 bg-sky-50/60 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium text-slate-700">扫描件识别</div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  扫描件里的字要一个一个认出来。认完的文件就能搜到，助手也能读。
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  onClick={ocr.running ? handleStopOcr : handleStartOcr}
+                  className="flex-shrink-0 items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 text-sky-700 text-xs font-medium hover:bg-sky-100 transition-colors">
+                  <Icon name={ocr.running ? 'stop' : 'play'} size={13} />
+                  {ocr.running ? '停止' : '开始识别'}
+                </button>
+              )}
+            </div>
+            <div className="px-4 py-3 text-xs text-slate-600 space-y-1.5">
+              {!ocr.engine_ready && (
+                <div className="text-amber-600">
+                  服务端没有装 OCR 依赖，扫描件认不了：{ocr.engine_error || '缺少 rapidocr-onnxruntime'}
+                </div>
+              )}
+              {ocr.running && (
+                <div>
+                  正在认：{ocr.current ? ocr.current.split('/').pop() : '（排队中）'}
+                  <span className="text-slate-400">（{ocr.pages_done}/{ocr.pages} 页）</span>
+                </div>
+              )}
+              {ocrWaiting.length > 0 && (
+                <div>
+                  等着认的文件：{ocrWaiting.length} 个
+                  <span className="text-slate-400">（在上面的「未索引的文件」里）</span>
+                </div>
+              )}
+              {ocr.documents_known > 0 && !ocr.running && (
+                <div className="text-slate-400">已经认过 {ocr.documents_known} 个文件</div>
+              )}
+            </div>
           </div>
         )}
 

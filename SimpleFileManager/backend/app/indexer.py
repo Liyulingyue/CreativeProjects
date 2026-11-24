@@ -768,6 +768,24 @@ class AutoIndexer:
         self._oversized = oversized
         return found
 
+    def _recognised_text(self, target: Path) -> str:
+        """What the OCR read out of this document, if it has.
+
+        The OCR is a separate job: it may not have run yet, or it may
+        have run on an older version of the file. The cache knows
+        whether what it holds still describes the file.
+        """
+        try:
+            stat = target.stat()
+        except OSError:
+            return ""
+        try:
+            text = state.get_ocr_store().text_for(str(target), stat.st_mtime, stat.st_size)
+        except Exception:
+            log.warning("could not read the OCR cache for %s", target, exc_info=True)
+            return ""
+        return text or ""
+
     def _read_content(self, path: str) -> Optional[str]:
         target = Path(path)
         try:
@@ -779,6 +797,13 @@ class AutoIndexer:
             rel = _display_path(target)
             self._failed[rel] = str(e)
             log.info("skipping unextractable document %s: %s", rel, e)
+            # A scanned document has no text layer, but the OCR may
+            # have read one already. If it has, the file is searchable
+            # after all, and the person who waited for the recognition
+            # would not understand why their book is still missing.
+            recognised = self._recognised_text(target)
+            if recognised:
+                return recognised
             return None
         except Exception as e:
             rel = _display_path(target)
@@ -787,6 +812,11 @@ class AutoIndexer:
             return None
 
         if extracted is not None:
+            if not extracted.strip():
+                # No text layer. The OCR may already have read it.
+                recognised = self._recognised_text(target)
+                if recognised:
+                    return recognised
             return extracted
 
         try:

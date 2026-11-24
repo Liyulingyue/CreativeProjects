@@ -1848,6 +1848,7 @@ class AppState:
         self._user_store = None
         self._upload_log = None
         self._favorite_store = None
+        self._ocr_store = None
         self._service_lock = __import__("threading").Lock()
         self._load()
 
@@ -2235,6 +2236,14 @@ class AppState:
 
             self._version_store = VersionStore(DATA_DIR / VERSIONS_DIR_NAME)
         return self._version_store
+
+    def get_ocr_store(self):
+        """What the OCR has read out of the scanned documents."""
+        if self._ocr_store is None:
+            from .ocr_store import OcrStore
+
+            self._ocr_store = OcrStore(str(DATA_DIR / "ocr.db"))
+        return self._ocr_store
 
     def get_favorite_store(self):
         """The files somebody wants to keep an eye on."""

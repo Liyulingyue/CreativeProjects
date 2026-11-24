@@ -15,3 +15,9 @@ pillow>=10.0.0
 # Lets LanceDB drop the versions it has superseded. Without it the vector
 # store keeps a full copy of the index per scan.
 pylance>=0.30.0
+# Reads the words off a scanned page. The PP-OCR models run on ONNX, on
+# the CPU: no GPU, no network, and the models come inside the package.
+# Without these the service still runs; the scanned documents simply
+# stay unreadable, and the interface says so.
+onnxruntime>=1.32.0
+rapidocr-onnxruntime>=1.4.4

@@ -892,6 +892,31 @@ export function SettingsPage() {
             </div>
           </Card>
 
+          <Card icon="fileText" tone="text-sky-500" title="扫描件识别">
+            <div className="space-y-3">
+              <Toggle
+                checked={settings.ocr_enabled}
+                onChange={() => set({ ocr_enabled: !settings.ocr_enabled })}
+                label="定时识别扫描件"
+                hint="把扫描件里的字认出来，认完就能搜到、用智能助手读"
+              />
+              {settings.ocr_enabled && (
+                <Field
+                  label="执行时间段"
+                  hint="认一页要一秒多，认一本要几分钟；认的时候会占着大核，所以放在没人用机器的时候"
+                >
+                  <input
+                    type="text"
+                    className={inputClass}
+                    value={settings.ocr_window ?? 'all'}
+                    onChange={e => set({ ocr_window: e.target.value })}
+                    placeholder="all 或 09:00-09:30"
+                  />
+                </Field>
+              )}
+            </div>
+          </Card>
+
           </>
           )}
 

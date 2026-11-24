@@ -854,6 +854,58 @@ export async function fetchIndexStats(): Promise<IndexStats> {
   return res.json();
 }
 
+/** What the OCR is doing, and what it has done. */
+export interface OcrStatus {
+  running: boolean;
+  paused: boolean;
+  documents: number;
+  documents_done: number;
+  documents_failed: number;
+  pages: number;
+  pages_done: number;
+  chars: number;
+  current: string;
+  engine_ready: boolean;
+  engine_error: string;
+  documents_known: number;
+}
+
+export async function fetchOcrStatus(): Promise<OcrStatus> {
+  const res = await authFetch(`${API_BASE}/ocr/status`);
+  if (!res.ok) throw await apiError(res, '读取识别状态失败');
+  const raw = await res.json() as Partial<OcrStatus>;
+  return {
+    running: raw.running ?? false,
+    paused: raw.paused ?? false,
+    documents: raw.documents ?? 0,
+    documents_done: raw.documents_done ?? 0,
+    documents_failed: raw.documents_failed ?? 0,
+    pages: raw.pages ?? 0,
+    pages_done: raw.pages_done ?? 0,
+    chars: raw.chars ?? 0,
+    current: raw.current ?? '',
+    engine_ready: raw.engine_ready ?? false,
+    engine_error: raw.engine_error ?? '',
+    documents_known: raw.documents_known ?? 0,
+  };
+}
+
+export async function startOcr(limit = 0): Promise<{ started: boolean }> {
+  const res = await authFetch(`${API_BASE}/ocr/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ limit }),
+  });
+  if (!res.ok) throw await apiError(res, '开始识别失败');
+  return await res.json();
+}
+
+export async function stopOcr(): Promise<{ running: boolean }> {
+  const res = await authFetch(`${API_BASE}/ocr/stop`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, '停止识别失败');
+  return await res.json();
+}
+
 export async function fetchIndexSkipped(): Promise<IndexSkipped> {
   const res = await authFetch(`${API_BASE}/settings/index_skipped`);
   if (!res.ok) throw await apiError(res, '读取跳过列表失败');
