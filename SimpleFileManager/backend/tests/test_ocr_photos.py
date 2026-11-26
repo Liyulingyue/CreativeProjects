@@ -300,3 +300,23 @@ def _make_pdf(name: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"%PDF-1.4 fake")
     return str(path)
+
+
+def test_an_idle_worker_waits_longer_and_longer(monkeypatch):
+    """An idle machine must not keep walking the whole tree.
+
+    The wait grows while there is nothing to do, so a library of a
+    hundred thousand files is not walked in full every half minute.
+    """
+    waits = []
+    worker = worker_mod.OcrWorker(store=store_mod.OcrStore("/tmp/does-not-matter.db"))
+    monkeypatch.setattr(worker, "_next_document", lambda: None)
+
+    def wait(seconds):
+        waits.append(seconds)
+        worker._stop = True   # one round is enough
+        return True
+
+    monkeypatch.setattr(worker._stop_event, "wait", wait)
+    worker._work(0)
+    assert waits == [worker_mod.IDLE_SECONDS], waits

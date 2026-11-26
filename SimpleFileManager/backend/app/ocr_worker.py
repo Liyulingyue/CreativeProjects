@@ -63,8 +63,17 @@ YIELD_SECONDS = 2.0
 MAX_YIELD_SECONDS = 120.0
 
 # How long to wait before looking for more documents when there are
-# none. The scan is cheap, but not free.
+# none. The scan is cheap, but not free, and a library of a hundred
+# thousand files is walked in full every time. The wait grows when
+# there is nothing to do, so an idle machine does not keep walking the
+# tree for ever.
 IDLE_SECONDS = 30.0
+MAX_IDLE_SECONDS = 300.0
+
+# How many of the waiting documents are listed for the person to see.
+# A library of scans can have hundreds of them, and a list of hundreds
+# is a list nobody reads.
+WAITING_PATHS_SHOWN = 20
 
 # Documents larger than this are not recognised: they are not books,
 # they are something else, and a person who put one there probably
@@ -84,6 +93,7 @@ def _fresh_status(**overrides) -> dict:
         "chars": 0,
         "current": "",
         "waiting": 0,
+        "waiting_paths": [],
         "started_at": None,
         "finished_at": None,
         "error": "",
@@ -197,8 +207,7 @@ class OcrWorker:
                 self._status["current"] = ""
 
     def _work(self, limit: int) -> None:
-        from .deps import get_storage_root
-
+        idle = IDLE_SECONDS
         while not self._stop:
             if self._paused:
                 # A pause waits here rather than ending the run, so
@@ -208,9 +217,12 @@ class OcrWorker:
             document = self._next_document()
             if document is None:
                 # Nothing to do. The wait is interruptible, so a stop
-                # does not have to wait out the whole idle time.
-                self._stop_event.wait(IDLE_SECONDS)
+                # does not have to wait out the whole idle time, and it
+                # grows while there is nothing to do.
+                self._stop_event.wait(idle)
+                idle = min(MAX_IDLE_SECONDS, idle * 2)
                 continue
+            idle = IDLE_SECONDS
             if limit and self._status["pages_done"] >= limit:
                 break
             self._recognise(document)
@@ -228,6 +240,7 @@ class OcrWorker:
 
         root = get_storage_root()
         waiting = 0
+        waiting_paths: list[str] = []
         chosen: Optional[Path] = None
         for candidate in self._candidates(root):
             if self._stop:
@@ -250,10 +263,13 @@ class OcrWorker:
             elif not looks_scanned(candidate):
                 continue
             waiting += 1
+            if len(waiting_paths) < WAITING_PATHS_SHOWN:
+                waiting_paths.append(str(candidate))
             if chosen is None:
                 chosen = candidate
         with self._lock:
             self._status["waiting"] = waiting
+            self._status["waiting_paths"] = waiting_paths
         return chosen
 
     def _candidates(self, root: Path):
