@@ -19,6 +19,10 @@ class StartOcr(BaseModel):
     limit: int = 0
 
 
+class RecogniseOne(BaseModel):
+    path: str
+
+
 @ocr.get("/status")
 def ocr_status() -> dict:
     """How much has been recognised, and what is being recognised now."""
@@ -28,6 +32,38 @@ def ocr_status() -> dict:
     status["engine_error"] = ocr_worker.engine.load_error
     status["documents_known"] = len(store.known_paths())
     return status
+
+
+@ocr.post("/recognise")
+def ocr_recognise(body: RecogniseOne, _admin=Depends(require_admin)) -> dict:
+    """Recognise one file, now.
+
+    The worker picks the documents it thinks are worth reading. This
+    is for the ones it does not: a photograph of a document that does
+    not look like one, a scan with a text layer but a page that was
+    never read.
+    """
+    from ..deps import resolve_under_root, state
+    from ..ocr_worker import OcrError, OcrUnavailable
+
+    try:
+        target = resolve_under_root(body.path, "read")
+    except Exception:
+        return {"success": False, "error": f"找不到这个文件：{body.path}"}
+    if not target.is_file():
+        return {"success": False, "error": f"找不到这个文件：{body.path}"}
+    if not ocr_worker.engine.available:
+        raise HTTPException(
+            status_code=503,
+            detail=ocr_worker.engine.load_error or "OCR 用不了",
+        )
+    try:
+        ocr_worker.recognise_now(target)
+    except OcrUnavailable as e:
+        return {"success": False, "error": str(e)}
+    except OcrError as e:
+        return {"success": False, "error": str(e)}
+    return {"success": True, "path": str(target)}
 
 
 @ocr.post("/start")

@@ -22,6 +22,7 @@ from .chunking import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, chunk_file
 from .interaction import interaction
 from .deps import DATA_DIR, EMBED_CHUNK_BATCH, get_storage_root, state
 from .doc_extract import DOCUMENT_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError, extract_text
+from .ocr import IMAGE_EXTENSIONS
 from .models import AutoIndexStatus
 from .search_engine import search_engine
 
@@ -700,6 +701,9 @@ class AutoIndexer:
         unsupported: dict[str, str] = {}
         oversized: dict[str, str] = {}
         scan_complete = True
+        # The photographs the OCR has read are documents too: their
+        # words belong in the index even though the file is a picture.
+        recognised = self._recognised_paths()
 
         def on_error(error: OSError) -> None:
             # A folder that cannot be listed is not a folder whose files
@@ -731,12 +735,17 @@ class AutoIndexer:
                     stat = entry.stat()
                     present.add(str(entry))
                     if entry.suffix.lower() not in INDEXABLE_EXTENSIONS:
-                        # Files we simply cannot parse. Counted so the user can
-                        # see why they are absent from search. They still count
-                        # as present: a file becoming unsupported must not be
-                        # mistaken for deletion of its previous index.
-                        unsupported[_display_path(entry)] = entry.suffix.lower()
-                        continue
+                        # A picture the OCR has read is a document with
+                        # a picture of a page in it.
+                        if entry.suffix.lower() in IMAGE_EXTENSIONS and str(entry) in recognised:
+                            pass
+                        else:
+                            # Files we simply cannot parse. Counted so the user can
+                            # see why they are absent from search. They still count
+                            # as present: a file becoming unsupported must not be
+                            # mistaken for deletion of its previous index.
+                            unsupported[_display_path(entry)] = entry.suffix.lower()
+                            continue
                     # PDFs are mostly images, so the plain-text byte ceiling
                     # would reject a small file full of readable content.
                     limit = MAX_DOCUMENT_BYTES if entry.suffix.lower() in DOCUMENT_EXTENSIONS else MAX_FILE_BYTES
@@ -768,6 +777,14 @@ class AutoIndexer:
         self._oversized = oversized
         return found
 
+    def _recognised_paths(self) -> set[str]:
+        """The files the OCR has read."""
+        try:
+            return state.get_ocr_store().known_paths()
+        except Exception:
+            log.warning("could not read the OCR cache", exc_info=True)
+            return set()
+
     def _recognised_text(self, target: Path) -> str:
         """What the OCR read out of this document, if it has.
 
@@ -788,6 +805,10 @@ class AutoIndexer:
 
     def _read_content(self, path: str) -> Optional[str]:
         target = Path(path)
+        if target.suffix.lower() in IMAGE_EXTENSIONS:
+            # A picture of a document: its words are what the OCR
+            # read off it. There is nothing else in the file.
+            return self._recognised_text(target) or None
         try:
             extracted = extract_text(target)
         except ExtractionError as e:

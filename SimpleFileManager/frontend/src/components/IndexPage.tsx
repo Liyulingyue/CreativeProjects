@@ -550,7 +550,7 @@ export function IndexPage() {
           </div>
         )}
 
-        {ocr && (ocrWaiting.length > 0 || ocr.running || ocr.documents_known > 0) && (
+        {ocr && (ocr.waiting > 0 || ocrWaiting.length > 0 || ocr.running || ocr.documents_known > 0) && (
           <div className="bg-white rounded-lg border border-sky-200 mb-4 overflow-hidden">
             <div className="px-4 py-3 border-b border-sky-100 bg-sky-50/60 flex items-center justify-between gap-3">
               <div>
@@ -580,9 +580,9 @@ export function IndexPage() {
                   <span className="text-slate-400">（{ocr.pages_done}/{ocr.pages} 页）</span>
                 </div>
               )}
-              {ocrWaiting.length > 0 && (
+              {(ocr.waiting > 0 || ocrWaiting.length > 0) && (
                 <div>
-                  等着认的文件：{ocrWaiting.length} 个
+                  等着认的文件：{Math.max(ocr.waiting, ocrWaiting.length)} 个
                   <span className="text-slate-400">（在上面的「未索引的文件」里）</span>
                 </div>
               )}

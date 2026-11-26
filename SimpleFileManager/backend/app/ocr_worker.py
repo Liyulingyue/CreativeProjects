@@ -27,10 +27,13 @@ from typing import Optional
 from .cpu_pool import CpuPoolBusy, get_big_pool
 from .interaction import interaction
 from .ocr import (
+    IMAGE_EXTENSIONS,
     MIN_CHARS_PER_PAGE,
     OcrEngine,
     OcrError,
     OcrUnavailable,
+    image_page_bytes,
+    looks_like_document_image,
     looks_scanned,
     pdf_page_count,
     render_page,
@@ -66,7 +69,7 @@ IDLE_SECONDS = 30.0
 # Documents larger than this are not recognised: they are not books,
 # they are something else, and a person who put one there probably
 # knows what it is.
-MAX_PDF_BYTES = 200 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 200 * 1024 * 1024
 
 
 def _fresh_status(**overrides) -> dict:
@@ -80,6 +83,7 @@ def _fresh_status(**overrides) -> dict:
         "pages_done": 0,
         "chars": 0,
         "current": "",
+        "waiting": 0,
         "started_at": None,
         "finished_at": None,
         "error": "",
@@ -214,36 +218,67 @@ class OcrWorker:
                 break
 
     def _next_document(self) -> Optional[Path]:
-        """The next document that has to be recognised."""
+        """The next document that has to be recognised.
+
+        The whole tree is looked at, not just up to the first one, so
+        that the number of documents still waiting is known: a person
+        asking "how many are left" should get an answer.
+        """
         from .deps import get_storage_root
 
         root = get_storage_root()
+        waiting = 0
+        chosen: Optional[Path] = None
         for candidate in self._candidates(root):
             if self._stop:
-                return None
+                break
             try:
                 stat = candidate.stat()
             except OSError:
                 continue
-            if stat.st_size > MAX_PDF_BYTES:
+            if stat.st_size > MAX_DOCUMENT_BYTES:
                 continue
             if self.store.is_fresh(str(candidate), stat.st_mtime, stat.st_size):
                 continue
-            if not looks_scanned(candidate):
+            if candidate.suffix.lower() in IMAGE_EXTENSIONS:
+                # A photograph of a document. The picture is the page,
+                # so there is nothing to render -- but most photographs
+                # are not documents, and the recognition must not chew
+                # through a photo album.
+                if not looks_like_document_image(candidate):
+                    continue
+            elif not looks_scanned(candidate):
                 continue
-            return candidate
-        return None
+            waiting += 1
+            if chosen is None:
+                chosen = candidate
+        with self._lock:
+            self._status["waiting"] = waiting
+        return chosen
 
     def _candidates(self, root: Path):
-        """The PDFs under the storage root, hidden places left out."""
-        try:
-            for entry in sorted(root.rglob("*.pdf")):
+        """The documents and the photographs under the storage root.
+
+        Hidden places are left out: they hold deleted and half-written
+        files, and a photograph of a deleted document is not worth
+        reading.
+        """
+        patterns = ["*.pdf", "*.jpg", "*.jpeg", "*.png", "*.tif", "*.tiff", "*.bmp", "*.webp"]
+        seen: set[Path] = set()
+        for pattern in patterns:
+            try:
+                found = sorted(root.rglob(pattern))
+            except (PermissionError, OSError):
+                continue
+            for entry in found:
+                if entry in seen:
+                    continue
                 if any(part.startswith(".") for part in entry.parts):
                     continue
-                if entry.is_file():
-                    yield entry
-        except (PermissionError, OSError):
-            return
+                if not entry.is_file():
+                    continue
+                seen.add(entry)
+                yield entry
 
     def _recognise(self, path: Path) -> None:
         """One document, page by page.
@@ -255,7 +290,10 @@ class OcrWorker:
         with self._lock:
             self._status["documents"] += 1
             self._status["current"] = str(path)
-        pages = pdf_page_count(path)
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
+            pages = 1
+        else:
+            pages = pdf_page_count(path)
         if pages <= 0:
             self._failed(path, "打不开这个 PDF")
             return
@@ -333,12 +371,49 @@ class OcrWorker:
         self.store.put(
             str(path), whole, pages, len(whole),
             self._mtime(path), self._size(path),
-            status="done" if whole.strip() else "empty",
+            status=self._quality(collected),
         )
         with self._lock:
             self._status["documents_done"] += 1
             self._status["current"] = ""
         self._ask_for_a_scan()
+
+    def _quality(self, collected: list[str]) -> str:
+        """What came out of the recognition.
+
+        A document that comes back almost empty was too bad to read --
+        a photograph of a wall, a page of shadows. Such a document is
+        remembered as such: it is not put into the index (rubbish in
+        the index is worse than nothing), and it is not tried again
+        for ever (the file has not changed, so the second attempt
+        would give the same rubbish).
+
+        The measure is the whole document, not the page on average: a
+        book of three hundred pages with a word on one of them still
+        has three hundred pages of nothing on them, and it is still a
+        book worth reading.
+        """
+        # The pages are counted separately: the blank lines between
+        # them are not words, and counting them would make a document
+        # of nothing look like a document of something.
+        written = sum(len(chunk.strip()) for chunk in collected)
+        if written <= 0:
+            return "empty"
+        if written < MIN_CHARS_PER_PAGE:
+            return "poor"
+        return "done"
+
+    def recognise_now(self, path: Path) -> str:
+        """Recognise one file, in the foreground.
+
+        For the files the worker does not pick: a photograph of a
+        document that does not look like one, or a scan the worker
+        judged not to be a scan. The pages already recognised are kept,
+        so this is not a second full pass over a book.
+        """
+        self._recognise(path)
+        row = self.store.get(str(path))
+        return (row or {}).get("text", "")
 
     def _ask_for_a_scan(self) -> None:
         """Ask the indexer to look again.
@@ -355,11 +430,24 @@ class OcrWorker:
         except Exception:
             log.warning("could not ask the indexer for a scan", exc_info=True)
 
+    def _page_image(self, path: Path, page_no: int) -> bytes:
+        """The picture of one page.
+
+        A photograph of a document is the page; a document has to be
+        rendered.
+        """
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
+            data = image_page_bytes(path)
+            if data:
+                return data
+            raise OcrError("这张图片打不开")
+        return render_page(path, page_no)
+
     def _recognise_page(self, path: Path, page_no: int) -> Optional[str]:
         """One page: the cores for as long as it takes."""
         try:
             with get_big_pool().hold(timeout=POOL_WAIT_TIMEOUT):
-                image = render_page(path, page_no)
+                image = self._page_image(path, page_no)
                 return self.engine.recognize(image)
         except CpuPoolBusy:
             log.info("the cores stayed busy; leaving page %d for later", page_no)

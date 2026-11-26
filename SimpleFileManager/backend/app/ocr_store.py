@@ -106,9 +106,23 @@ class OcrStore:
             return False
         return abs(float(row["mtime"]) - float(mtime)) < 0.001 and int(row["size"]) == int(size)
 
+    def is_usable(self, path: str, mtime: float, size: int) -> bool:
+        """Whether there is anything worth reading.
+
+        A file that was recognised and came out almost empty is
+        remembered but not served: the scan was too bad to read, and
+        what came back is noise.
+        """
+        row = self.get(path)
+        if row is None:
+            return False
+        if row["status"] in ("failed", "poor", "empty"):
+            return False
+        return self.is_fresh(path, mtime, size)
+
     def text_for(self, path: str, mtime: float, size: int) -> Optional[str]:
         """The recognised text, if it is still good."""
-        if not self.is_fresh(path, mtime, size):
+        if not self.is_usable(path, mtime, size):
             return None
         row = self.get(path)
         if row is None:

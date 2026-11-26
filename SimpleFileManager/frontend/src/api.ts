@@ -865,6 +865,7 @@ export interface OcrStatus {
   pages_done: number;
   chars: number;
   current: string;
+  waiting: number;
   engine_ready: boolean;
   engine_error: string;
   documents_known: number;
@@ -884,6 +885,7 @@ export async function fetchOcrStatus(): Promise<OcrStatus> {
     pages_done: raw.pages_done ?? 0,
     chars: raw.chars ?? 0,
     current: raw.current ?? '',
+    waiting: raw.waiting ?? 0,
     engine_ready: raw.engine_ready ?? false,
     engine_error: raw.engine_error ?? '',
     documents_known: raw.documents_known ?? 0,

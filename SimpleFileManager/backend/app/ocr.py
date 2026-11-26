@@ -38,6 +38,27 @@ DEFAULT_THREADS = 4
 # so a page that comes back this thin is not worth keeping.
 MIN_CHARS_PER_PAGE = 20
 
+# A photograph of a document is mostly paper. That is what tells it
+# apart from a photograph of something else: the page is white and
+# the writing is a small part of it. The picture is judged on a small
+# copy, because the point is the proportion of light in the picture,
+# not the detail.
+MIN_DOCUMENT_EDGE = 900
+MIN_LIGHT_RATIO = 0.35
+# A pixel this bright counts as paper.
+LIGHT_LEVEL = 190
+
+# The pictures that may hold a page of writing. The thumbnailer makes
+# these too, and a thumbnail of a document is not worth reading.
+IMAGE_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp",
+}
+
+# A page of writing has ink on it. A photograph of a blank wall has
+# none, and it would pass the "mostly white" test on its own.
+MIN_INK_RATIO = 0.0004
+INK_LEVEL = 90
+
 # Rendering at 200 dpi in grey is enough to read 10-point type, and
 # much cheaper than 300 dpi in colour.
 RENDER_DPI = 200
@@ -177,6 +198,68 @@ def looks_scanned(path: Path) -> bool:
         return True
     except Exception:
         return False
+
+
+def image_page_bytes(path: Path) -> Optional[bytes]:
+    """The picture itself, for a file that is already a picture.
+
+    A photograph of a document needs no rendering: the page is the
+    file. It is read as it is, though: the phone that took it may have
+    written down which way is up, and a sideways page reads as
+    sideways.
+    """
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img)
+            img = img.convert("RGB")
+            out = io.BytesIO()
+            img.save(out, format="PNG")
+            return out.getvalue()
+    except Exception:
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
+
+def looks_like_document_image(path: Path) -> bool:
+    """Whether a photograph is likely to be a page of writing.
+
+    A document photograph is mostly paper: the page is white and the
+    writing is a small part of it. That is the difference, and it is
+    what keeps the recognition from chewing through a whole photo
+    album -- a photograph of something else is not worth a second of
+    the machine's time.
+
+    The judgement is made on the histogram of the picture: how much of
+    it is light, and how much of it is ink. The histogram is exact --
+    a small copy of the picture would average the strokes of the
+    writing away, and a page of writing would look like a blank one.
+    """
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img)
+            width, height = img.size
+            if max(width, height) < MIN_DOCUMENT_EDGE:
+                return False
+            counts = img.convert("L").histogram()
+    except Exception:
+        return False
+    total = sum(counts)
+    if total <= 0:
+        return False
+    light = sum(counts[LIGHT_LEVEL:])
+    ink = sum(counts[:INK_LEVEL + 1])
+    if (light / total) < MIN_LIGHT_RATIO:
+        return False
+    # Mostly paper, and something written on it. A photograph of a
+    # blank wall is mostly paper and nothing else; recognising it would
+    # cost a second of the machine's time for nothing.
+    return (ink / total) >= MIN_INK_RATIO
 
 
 def _run(command: list[str], timeout: int = RENDER_TIMEOUT_SECONDS) -> subprocess.CompletedProcess:

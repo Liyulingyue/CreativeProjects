@@ -263,3 +263,30 @@ def test_the_schedule_starts_and_stops():
     schedule.stop()
     if schedule._thread.is_alive():
         schedule._thread.join(timeout=5)
+
+
+def test_recognising_one_file_by_hand():
+    """For the files the worker does not pick.
+
+    A photograph of a document that does not look like one, or a scan
+    the worker judged not to be a scan: the person asks for it by
+    name.
+    """
+    from app.routers.ocr import RecogniseOne, ocr_recognise
+
+    path = _scanned_pdf("手动/合同.pdf")
+    body = RecogniseOne(path="手动/合同.pdf")
+    # The engine is not there in the test environment, so the answer
+    # says so rather than pretending it worked.
+    result = ocr_recognise(body, _admin=None)
+    assert "success" in result
+    if not result["success"]:
+        assert result["error"]
+
+
+def test_recognising_a_file_that_is_not_there_says_so():
+    from app.routers.ocr import RecogniseOne, ocr_recognise
+
+    result = ocr_recognise(RecogniseOne(path="根本没有这个.pdf"), _admin=None)
+    assert result["success"] is False
+    assert "找不到" in result["error"]
