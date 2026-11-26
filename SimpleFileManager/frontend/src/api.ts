@@ -866,6 +866,7 @@ export interface OcrStatus {
   chars: number;
   current: string;
   waiting: number;
+  waiting_paths: string[];
   engine_ready: boolean;
   engine_error: string;
   documents_known: number;
@@ -886,6 +887,7 @@ export async function fetchOcrStatus(): Promise<OcrStatus> {
     chars: raw.chars ?? 0,
     current: raw.current ?? '',
     waiting: raw.waiting ?? 0,
+    waiting_paths: raw.waiting_paths ?? [],
     engine_ready: raw.engine_ready ?? false,
     engine_error: raw.engine_error ?? '',
     documents_known: raw.documents_known ?? 0,
@@ -899,6 +901,16 @@ export async function startOcr(limit = 0): Promise<{ started: boolean }> {
     body: JSON.stringify({ limit }),
   });
   if (!res.ok) throw await apiError(res, '开始识别失败');
+  return await res.json();
+}
+
+export async function recogniseOne(path: string): Promise<{ success: boolean; error?: string }> {
+  const res = await authFetch(`${API_BASE}/ocr/recognise`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw await apiError(res, '识别失败');
   return await res.json();
 }
 

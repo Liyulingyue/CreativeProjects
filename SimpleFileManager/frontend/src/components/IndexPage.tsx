@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrStatus, pauseAutoIndex, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
+import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrStatus, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
 import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { ConfirmDialog, Sheet } from './ui/Dialog';
@@ -299,6 +299,21 @@ export function IndexPage() {
     }
   };
 
+  const handleRecogniseOne = async (path: string) => {
+    try {
+      const result = await recogniseOne(path);
+      if (result.success) {
+        toast('认完了，正在重新索引', 'success');
+      } else {
+        toast('认不了：' + (result.error || '未知错误'), 'error');
+      }
+      await loadOcr();
+      await loadSkipped();
+    } catch (e) {
+      toast('识别失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
+  };
+
   const handleStopOcr = async () => {
     try {
       await stopOcr();
@@ -550,7 +565,7 @@ export function IndexPage() {
           </div>
         )}
 
-        {ocr && (ocr.waiting > 0 || ocrWaiting.length > 0 || ocr.running || ocr.documents_known > 0) && (
+        {ocr && (
           <div className="bg-white rounded-lg border border-sky-200 mb-4 overflow-hidden">
             <div className="px-4 py-3 border-b border-sky-100 bg-sky-50/60 flex items-center justify-between gap-3">
               <div>
@@ -588,6 +603,27 @@ export function IndexPage() {
               )}
               {ocr.documents_known > 0 && !ocr.running && (
                 <div className="text-slate-400">已经认过 {ocr.documents_known} 个文件</div>
+              )}
+              {ocr.waiting_paths.length > 0 && (
+                <div className="pt-1.5 border-t border-slate-100">
+                  <div className="text-slate-500 mb-1">等着认的（最多列 20 个）</div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-50">
+                    {ocr.waiting_paths.map(p => (
+                      <div key={p} className="py-1 flex items-center gap-2">
+                        <span className="text-slate-600 truncate flex-1" title={p}>
+                          {p.split('/').pop()}
+                        </span>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleRecogniseOne(p)}
+                            className="flex-shrink-0 px-2 py-0.5 rounded bg-sky-50 text-sky-700 text-xs hover:bg-sky-100 transition-colors">
+                            认这一个
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </div>
