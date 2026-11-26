@@ -374,3 +374,66 @@ def test_pausing_and_resuming(worker):
     resumed = worker.resume()
     assert resumed["paused"] is False
     worker.stop()
+
+
+# ---- the parts that only run when something is wrong ----
+
+
+def test_a_missing_poppler_is_said_plainly(monkeypatch):
+    """The service says which program is missing, so somebody can
+    install it."""
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    missing = ocr_mod.poppler_missing()
+    assert "pdfimages" in missing or "pdftoppm" in missing
+
+
+def test_rendering_without_poppler_says_so(tmp_path, monkeypatch):
+    """A server without poppler cannot render a page, and must say so
+    rather than fail strangely."""
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(b"%PDF")
+    with pytest.raises(ocr_mod.OcrUnavailable):
+        ocr_mod.render_page(pdf, 1)
+
+
+def test_a_file_that_is_not_there_is_an_error(tmp_path):
+    with pytest.raises(ocr_mod.OcrError):
+        ocr_mod.render_page(tmp_path / "没有这个.pdf", 1)
+
+
+def test_a_page_that_cannot_be_rendered_is_an_error(tmp_path, monkeypatch):
+    """A PDF that makes the renderer fail is a broken file, not a
+    reason to stop."""
+    class _Done:
+        returncode = 1
+        stdout = b""
+        stderr = b"boom"
+
+    monkeypatch.setattr(ocr_mod, "_run", lambda *a, **k: _Done())
+    monkeypatch.setattr(ocr_mod, "_which", lambda name: "/usr/bin/" + name)
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(b"%PDF")
+    with pytest.raises(ocr_mod.OcrError):
+        ocr_mod.render_page(pdf, 1)
+
+
+def test_the_engine_says_when_the_models_will_not_load(monkeypatch):
+    """A model that will not load is reported, not swallowed."""
+    engine = ocr_mod.OcrEngine()
+
+    class _Broken:
+        def __init__(self, **kwargs):
+            raise RuntimeError("模型文件坏了")
+
+    import sys
+    module = type(sys)("rapidocr_onnxruntime")
+    module.RapidOCR = _Broken
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", module)
+
+    assert engine.available is False
+    assert "模型" in engine.load_error

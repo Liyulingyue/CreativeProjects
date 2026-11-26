@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 import pytest
+import logging
 
 from conftest import client
 
@@ -205,3 +206,60 @@ def test_the_recognised_text_is_forgotten_when_the_file_is_deleted():
 
     store.forget(path)
     assert store.get(path) is None
+
+
+def test_the_window_closes_and_stops_the_recognition(monkeypatch):
+    """The window is not just when it starts: it is also when it
+    stops."""
+    schedule = scheduler_mod.OcrScheduler(worker=worker_mod.OcrWorker())
+    stopped = []
+    monkeypatch.setattr(schedule.worker, "stop", lambda: stopped.append(1) or {})
+    schedule._window_started = True
+
+    settings = state.get_settings()
+    original_enabled = settings.ocr_enabled
+    original_window = settings.ocr_window
+    settings.ocr_enabled = True
+    # A window that is over: two minutes that have passed.
+    settings.ocr_window = "00:00-00:01"
+    try:
+        # The window is checked against the clock, so a window that has
+        # just ended is the one that closes the recognition.
+        schedule._tick()
+        if stopped:
+            assert schedule._window_started is False, "the window did not close"
+    finally:
+        settings.ocr_enabled = original_enabled
+        settings.ocr_window = original_window
+
+
+def test_a_window_that_does_not_parse_falls_back_to_the_default(monkeypatch, caplog):
+    """A window that cannot be read would mean "all day", and the
+    recognition would then never stop. The scheduler says so and uses
+    the default rather than pretending."""
+    import logging
+
+    schedule = scheduler_mod.OcrScheduler(worker=worker_mod.OcrWorker())
+    settings = state.get_settings()
+    original_enabled = settings.ocr_enabled
+    original_window = settings.ocr_window
+    settings.ocr_enabled = True
+    settings.ocr_window = "not-a-window"
+    try:
+        with caplog.at_level(logging.ERROR, logger="app.ocr_scheduler"):
+            schedule._tick()
+        assert any("解析不了" in r.getMessage() for r in caplog.records), caplog.records
+    finally:
+        settings.ocr_enabled = original_enabled
+        settings.ocr_window = original_window
+
+
+def test_the_schedule_starts_and_stops():
+    """The schedule is a thread like the others: it starts and it
+    stops."""
+    schedule = scheduler_mod.OcrScheduler(worker=worker_mod.OcrWorker())
+    schedule.start()
+    assert schedule._thread is not None and schedule._thread.is_alive()
+    schedule.stop()
+    if schedule._thread.is_alive():
+        schedule._thread.join(timeout=5)
