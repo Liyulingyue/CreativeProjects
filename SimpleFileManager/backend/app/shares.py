@@ -29,6 +29,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Optional
+from typing import Optional
 from . import db
 
 log = logging.getLogger(__name__)
@@ -287,6 +288,39 @@ class ShareStore:
                     (int(time.time()), share_id),
                 )
                 conn.commit()
+            finally:
+                conn.close()
+
+    def purge(self, ids: Optional[list[str]] = None) -> int:
+        """Take the dead shares off the list.
+
+        A share that has been stopped or has expired is of no use to
+        anybody, but it stays in the list: the person may want to see
+        what was shared, and when. That makes the list grow for ever
+        unless there is a way to clear it.
+
+        With `ids`, only those are removed. Without, every share that
+        is no longer working goes.
+        """
+        with db.write_lock(self._lock, what="共享表"):
+            conn = self._get_conn()
+            try:
+                if ids is None:
+                    now = int(time.time())
+                    cur = conn.execute(
+                        "DELETE FROM shares WHERE revoked = 1 "
+                        "OR (expires_at > 0 AND expires_at < ?)",
+                        (now,),
+                    )
+                else:
+                    if not ids:
+                        return 0
+                    marks = ",".join("?" for _ in ids)
+                    cur = conn.execute(
+                        f"DELETE FROM shares WHERE id IN ({marks})", list(ids)
+                    )
+                conn.commit()
+                return cur.rowcount
             finally:
                 conn.close()
 

@@ -1795,6 +1795,17 @@ export async function fetchShares(): Promise<{ shares: Share[]; count: number }>
   return res.json();
 }
 
+export async function purgeShares(ids?: string[]): Promise<number> {
+  const res = await authFetch(`${API_BASE}/shares/purge`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ids ? { ids } : {}),
+  });
+  if (!res.ok) throw new Error('清理失败');
+  const body = await res.json() as { removed?: number };
+  return body.removed ?? 0;
+}
+
 export async function revokeShare(id: string): Promise<void> {
   const res = await authFetch(`${API_BASE}/shares/${id}`, { method: 'DELETE' });
   if (!res.ok) throw new Error('停止分享失败');

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchShares, revokeShare, setShareExpiry, type Share } from '../api';
+import { copyToClipboard } from '../clipboard';
+import { purgeShares } from '../api';
+import { fetchCurrentUser, fetchShares, revokeShare, setShareExpiry, type Share } from '../api';
 import { Icon } from './ui/Icon';
 import { formatExpiry } from './ShareDialog';
 
@@ -24,6 +26,9 @@ export function SharesPage() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  // The link to take by hand, when the browser would not copy it.
+  const [manualUrl, setManualUrl] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -38,14 +43,32 @@ export function SharesPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    fetchCurrentUser().then(u => setIsAdmin(!!u.is_admin)).catch(() => setIsAdmin(false));
+  }, []);
+
   const copy = async (share: Share) => {
     const url = `${window.location.origin}/s/${share.id}`;
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyToClipboard(url);
+    if (ok) {
       setCopied(share.id);
       setTimeout(() => setCopied(null), 2000);
-    } catch {
-      setMessage('复制失败');
+    } else {
+      // Even the old way failed. Show the link so it can be taken by
+      // hand rather than leaving the person with nothing.
+      setManualUrl(url);
+    }
+  };
+
+  const clearInactive = async () => {
+    const n = inactive.length;
+    if (!window.confirm(`把这 ${n} 条已失效的记录删掉？（链接本来就已经不能用了，只是记录还在）`)) return;
+    try {
+      const removed = await purgeShares(inactive.map(s => s.id));
+      setMessage(`清掉了 ${removed} 条`);
+      await load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : '清理失败');
     }
   };
 
@@ -83,6 +106,20 @@ export function SharesPage() {
       </div>
 
       {message && <div className="px-4 sm:px-6 py-2 bg-indigo-50 text-indigo-700 text-sm">{message}</div>}
+      {manualUrl && (
+        <div className="px-4 sm:px-6 py-3 bg-amber-50 border-b border-amber-100">
+          <div className="text-xs text-amber-800">
+            这个浏览器不让自动复制（地址不是 https 时会这样）。链接在下面，点一下全选，复制走：
+          </div>
+          <div className="mt-1.5 px-3 py-2 rounded-lg bg-white border border-amber-200 text-xs text-slate-700 break-all select-all">
+            {manualUrl}
+          </div>
+          <button onClick={() => setManualUrl(null)}
+            className="mt-2 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-xs font-medium hover:bg-amber-200 transition-colors">
+            知道了
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
         {loading ? (
@@ -107,8 +144,14 @@ export function SharesPage() {
             )}
             {inactive.length > 0 && (
               <div className="bg-white rounded-lg border border-slate-200 overflow-hidden opacity-70">
-                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 text-xs font-medium text-slate-500">
-                  已失效
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 text-xs font-medium text-slate-500 flex items-center justify-between gap-2">
+                  <span>已失效</span>
+                  {isAdmin && (
+                    <button onClick={clearInactive}
+                      className="px-2 py-0.5 rounded text-slate-500 hover:bg-slate-200 transition-colors">
+                      清理这 {inactive.length} 条
+                    </button>
+                  )}
                 </div>
                 {inactive.map(share => (
                   <ShareRow key={share.id} share={share} onCopy={copy} onRevoke={revoke} onExtend={extend} copied={copied === share.id} />
@@ -142,6 +185,11 @@ function ShareRow({ share, onCopy, onRevoke, onExtend, copied }: {
           {share.max_downloads > 0 && ` · 已下载 ${share.downloads}/${share.max_downloads} 次`}
           {share.downloads > 0 && !share.max_downloads && ` · 已下载 ${share.downloads} 次`}
           {' · '}{status}
+        </div>
+        {/* The link in plain sight: it can be taken by hand, and a
+            browser that will not copy it is not a dead end. */}
+        <div className="text-[11px] text-slate-400 truncate select-all">
+          {`${window.location.origin}/s/${share.id}`}
         </div>
       </div>
       <div className="flex items-center gap-1 flex-shrink-0">
