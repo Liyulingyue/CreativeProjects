@@ -200,7 +200,58 @@ def looks_scanned(path: Path) -> bool:
         return False
 
 
-def image_page_bytes(path: Path) -> Optional[bytes]:
+def pdf_page_texts(path: Path, page_numbers: Optional[list[int]] = None) -> dict[int, str]:
+    """The pages of the document that have a text layer.
+
+    A document can have both: a few pages typed in Word and the rest
+    photographed, say. The pages that were typed are read; the pages
+    that were photographed have to be recognised.
+
+    `page_numbers` limits how many pages are looked at, which matters
+    for a book of three hundred: deciding whether a document needs
+    recognising should not take half a minute.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return {}
+    try:
+        reader = PdfReader(str(path))
+        pages = reader.pages
+    except Exception:
+        return {}
+    if page_numbers is None:
+        wanted = list(range(1, len(pages) + 1))
+    else:
+        total = len(pages)
+        wanted = [n for n in page_numbers if 1 <= n <= total]
+    out: dict[int, str] = {}
+    for number in wanted:
+        try:
+            text = pages[number - 1].extract_text() or ""
+        except Exception:
+            continue
+        if len(text.strip()) >= MIN_CHARS_PER_PAGE:
+            out[number] = text
+    return out
+
+
+def image_page_count(path: Path) -> int:
+    """How many pages the picture has.
+
+    A photograph is one page. A multi-page TIFF is several: it is a
+    stack of scans in one file, and a stack of scans is a document.
+    """
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            return int(getattr(img, "n_frames", 1) or 1)
+    except Exception:
+        return 1
+
+
+def image_page_bytes(path: Path, page_no: int = 1) -> Optional[bytes]:
     """The picture itself, for a file that is already a picture.
 
     A photograph of a document needs no rendering: the page is the
@@ -212,6 +263,11 @@ def image_page_bytes(path: Path) -> Optional[bytes]:
         from PIL import Image, ImageOps
 
         with Image.open(path) as img:
+            frames = int(getattr(img, "n_frames", 1) or 1)
+            if page_no > 1:
+                if page_no > frames:
+                    return None
+                img.seek(page_no - 1)
             img = ImageOps.exif_transpose(img)
             img = img.convert("RGB")
             out = io.BytesIO()

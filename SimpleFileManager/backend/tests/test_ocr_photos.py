@@ -145,7 +145,7 @@ class _FakeEngine:
 
 
 def test_a_photograph_is_recognised(worker, monkeypatch):
-    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path: b"picture")
+    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path, page_no=1: b"picture")
     path = _picture("照片/认.jpg")
 
     worker._recognise(path)
@@ -160,7 +160,7 @@ def test_a_photograph_is_recognised(worker, monkeypatch):
 def test_a_photograph_the_worker_does_not_like_is_left_alone(worker, monkeypatch):
     """A photograph of something else is not worth a second of the
     machine's time."""
-    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path: b"picture")
+    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path, page_no=1: b"picture")
     monkeypatch.setattr(worker_mod, "looks_like_document_image", lambda path: False)
     path = _picture("照片/风景2.jpg")
 
@@ -177,7 +177,7 @@ def test_a_document_that_came_back_almost_empty_is_not_kept(worker, monkeypatch)
     It is remembered as poor: not put into the index, and not tried
     again for ever.
     """
-    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path: b"picture")
+    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path, page_no=1: b"picture")
     worker._engine = _FakeEngine(text="")
     path = _picture("照片/墙.jpg")
 
@@ -228,7 +228,7 @@ def test_a_well_read_document_is_kept(worker, monkeypatch):
 def test_a_poor_document_is_not_tried_again(worker, monkeypatch):
     """The file has not changed, so a second attempt would give the
     same rubbish."""
-    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path: b"picture")
+    monkeypatch.setattr(worker_mod, "image_page_bytes", lambda path, page_no=1: b"picture")
     worker._engine = _FakeEngine(text="")
     path = _picture("照片/再试.jpg")
 

@@ -81,7 +81,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a file's text content. Plain text, Markdown, code, PDF and DOCX are supported; PDF text is extracted and scanned/image-only PDFs will fail. For large files prefer semantic_search, which finds the relevant passages instead of returning only the first couple of thousand characters.",
+            "description": "Read a file's text content. Plain text, Markdown, code, PDF and DOCX are supported; PDF text is extracted, and a scanned/image-only PDF is read once the OCR has recognised it (if it has not been recognised yet, it will fail). For large files prefer semantic_search, which finds the relevant passages instead of returning only the first couple of thousand characters.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -226,7 +226,7 @@ TOOL_DISPLAY: dict[str, dict] = {
     },
     "read_file": {
         "title": "读取文件",
-        "summary": "读取文本文件的内容，默认返回 4000 字，超长会截断，可用 offset 分批续读。支持纯文本、Markdown、代码、PDF 与 DOCX。文件很大、想了解整体内容时优先用 semantic_search。",
+        "summary": "读取文本文件的内容，默认返回 4000 字，超长会截断，可用 offset 分批续读。支持纯文本、Markdown、代码、PDF 与 DOCX；扫描件要等 OCR 认过才能读。文件很大、想了解整体内容时优先用 semantic_search。",
         "risk": "read",
         "params": {
             "path": "相对存储根目录的文件路径",

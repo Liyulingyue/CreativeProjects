@@ -215,7 +215,6 @@ export function IndexPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [skipped, setSkipped] = useState<IndexSkipped | null>(null);
   const [ocr, setOcr] = useState<OcrStatus | null>(null);
-  const ocrWaiting = (skipped?.failed ?? []).filter(f => f.reason.includes('OCR'));
   const skippedCount = skipped
     ? skipped.unsupported.length + skipped.failed.length + skipped.oversized.length
     : 0;
@@ -595,9 +594,9 @@ export function IndexPage() {
                   <span className="text-slate-400">（{ocr.pages_done}/{ocr.pages} 页）</span>
                 </div>
               )}
-              {(ocr.waiting > 0 || ocrWaiting.length > 0) && (
+              {ocr.waiting > 0 && (
                 <div>
-                  等着认的文件：{Math.max(ocr.waiting, ocrWaiting.length)} 个
+                  等着认的文件：{ocr.waiting} 个
                   <span className="text-slate-400">（在上面的「未索引的文件」里）</span>
                 </div>
               )}

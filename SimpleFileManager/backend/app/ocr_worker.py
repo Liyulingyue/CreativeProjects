@@ -33,9 +33,11 @@ from .ocr import (
     OcrError,
     OcrUnavailable,
     image_page_bytes,
+    image_page_count,
     looks_like_document_image,
     looks_scanned,
     pdf_page_count,
+    pdf_page_texts,
     render_page,
 )
 
@@ -260,7 +262,7 @@ class OcrWorker:
                 # through a photo album.
                 if not looks_like_document_image(candidate):
                     continue
-            elif not looks_scanned(candidate):
+            elif not self._needs_recognising(candidate):
                 continue
             waiting += 1
             if len(waiting_paths) < WAITING_PATHS_SHOWN:
@@ -271,6 +273,30 @@ class OcrWorker:
             self._status["waiting"] = waiting
             self._status["waiting_paths"] = waiting_paths
         return chosen
+
+    def _needs_recognising(self, path: Path) -> bool:
+        """Whether this document has pages that have to be recognised.
+
+        A document can be typed and photographed at the same time: a
+        cover typed in Word and the body photographed, say. Only the
+        photographed pages need the recognition; the typed ones are
+        read as they are.
+
+        Whether such a document needs the recognition is decided on a
+        few pages -- the first three and the last -- because deciding
+        it for a book of three hundred pages should not take half a
+        minute. A document whose photographed pages are only in the
+        middle is missed; it is still read (the typed pages are), just
+        not recognised.
+        """
+        if looks_scanned(path):
+            return True
+        pages = pdf_page_count(path)
+        if pages <= 0:
+            return False
+        checked = [1, 2, 3, pages]
+        with_text = pdf_page_texts(path, checked)
+        return len(with_text) < len(set(checked))
 
     def _candidates(self, root: Path):
         """The documents and the photographs under the storage root.
@@ -307,9 +333,13 @@ class OcrWorker:
             self._status["documents"] += 1
             self._status["current"] = str(path)
         if path.suffix.lower() in IMAGE_EXTENSIONS:
-            pages = 1
+            pages = image_page_count(path)
+            typed: dict[int, str] = {}
         else:
             pages = pdf_page_count(path)
+            # The pages that were typed are read as they are; the
+            # photographed ones are recognised.
+            typed = pdf_page_texts(path)
         if pages <= 0:
             self._failed(path, "打不开这个 PDF")
             return
@@ -334,6 +364,12 @@ class OcrWorker:
                 if page_no in already:
                     # Recognised in an earlier run.
                     collected.append(already[page_no])
+                    page_no += 1
+                    continue
+                if page_no in typed:
+                    # This page was typed, not photographed: no
+                    # recognition, and no cores either.
+                    collected.append(typed[page_no])
                     page_no += 1
                     continue
                 # The model has priority: if somebody is talking, wait
@@ -453,7 +489,7 @@ class OcrWorker:
         rendered.
         """
         if path.suffix.lower() in IMAGE_EXTENSIONS:
-            data = image_page_bytes(path)
+            data = image_page_bytes(path, page_no)
             if data:
                 return data
             raise OcrError("这张图片打不开")
