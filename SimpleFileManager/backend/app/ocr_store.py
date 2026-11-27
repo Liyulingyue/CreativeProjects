@@ -14,6 +14,7 @@ again for ever, and a photo album would be the only thing the machine
 ever looked at.
 """
 
+import os
 import sqlite3
 import threading
 import time
@@ -223,6 +224,12 @@ class OcrStore:
         The person who waited for the recognition wants to see what
         came out of it: whether the pages were read at all, and what
         the words were.
+
+        A file that is no longer there is not in the list. It can be
+        gone without the service hearing about it -- deleted from
+        another machine, moved by hand, or removed while the machine
+        was off -- and a list that still shows it would be telling
+        the person about a document that does not exist.
         """
         conn = self._connect()
         try:
@@ -233,16 +240,23 @@ class OcrStore:
             ).fetchall()
         finally:
             conn.close()
-        return [
-            {
-                "path": r[0],
-                "pages": r[1],
-                "chars": r[2],
-                "status": r[3],
-                "updated_at": r[4],
-            }
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            try:
+                if not os.path.exists(r[0]):
+                    continue
+            except OSError:
+                continue
+            out.append(
+                {
+                    "path": r[0],
+                    "pages": r[1],
+                    "chars": r[2],
+                    "status": r[3],
+                    "updated_at": r[4],
+                }
+            )
+        return out
 
     def known_paths(self) -> set[str]:
         conn = self._connect()

@@ -116,19 +116,21 @@ def test_the_recognised_text_can_be_looked_at(worker, tmp_path):
     assert row["text"]
 
 
-def test_the_list_of_recognised_files_is_in_order():
+def test_the_list_of_recognised_files_is_in_order(tmp_path):
     """Most recent first: the file just read is the one you look at."""
-    store = store_mod.OcrStore("/tmp/opencode/ocr-documents-test.db")
-    store.forget("/tmp/opencode/ocr-documents-test-a.txt")
-    store.forget("/tmp/opencode/ocr-documents-test-b.txt")
-    store.put("/tmp/opencode/ocr-documents-test-a.txt", "字", 1, 1, 1000.0, 10, "done")
-    store.put("/tmp/opencode/ocr-documents-test-b.txt", "字", 1, 1, 2000.0, 10, "done")
+    store = store_mod.OcrStore(str(tmp_path / "ocr.db"))
+    first = tmp_path / "先.txt"
+    second = tmp_path / "后.txt"
+    for path in (first, second):
+        path.write_text("字")
+
+    stat = first.stat()
+    store.put(str(first), "字", 1, 1, stat.st_mtime, stat.st_size)
+    stat = second.stat()
+    store.put(str(second), "字", 1, 1, stat.st_mtime, stat.st_size)
 
     docs = store.documents(limit=20)
-    assert [d["path"] for d in docs][:2] == [
-        "/tmp/opencode/ocr-documents-test-b.txt",
-        "/tmp/opencode/ocr-documents-test-a.txt",
-    ]
+    assert [d["path"] for d in docs][:2] == [str(second), str(first)]
     assert docs[0]["chars"] == 1
 
 
@@ -161,3 +163,28 @@ def test_the_recognised_words_go_into_the_index_and_the_vectors(worker, tmp_path
     content = indexer._read_content(str(photo))
     assert content, "索引器没有从认出来的字里拿到文本"
     assert "会议纪要" in content
+
+
+def test_a_file_that_is_no_longer_there_is_not_in_the_list(tmp_path):
+    """The list must not tell the person about a document that does
+    not exist.
+
+    A file can go without the service hearing about it: deleted from
+    another machine, moved by hand, removed while the machine was
+    off.
+    """
+    store = store_mod.OcrStore(str(tmp_path / "ocr.db"))
+    there = tmp_path / "还在.pdf"
+    there.write_bytes(b"%PDF")
+    gone = tmp_path / "没了.pdf"
+    gone.write_bytes(b"%PDF")
+
+    stat = there.stat()
+    store.put(str(there), "字", 1, 1, stat.st_mtime, stat.st_size)
+    stat = gone.stat()
+    store.put(str(gone), "字", 1, 1, stat.st_mtime, stat.st_size)
+    gone.unlink()
+
+    paths = [d["path"] for d in store.documents(limit=20)]
+    assert str(there) in paths
+    assert str(gone) not in paths, "已经不存在的文件还挂在清单上"
