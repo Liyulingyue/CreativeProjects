@@ -38,6 +38,16 @@ DEFAULT_THREADS = 4
 # so a page that comes back this thin is not worth keeping.
 MIN_CHARS_PER_PAGE = 20
 
+# How sure the engine has to be before the words are believed. A
+# blurred page comes back with words that look like words and are
+# wrong; the engine's own confidence is what tells the two apart.
+MIN_CONFIDENCE = 0.85
+
+# The least a document may say and still be worth keeping. A receipt
+# says less than this and is still a receipt; this is the floor
+# under "there is something here", not a measure of quality.
+MIN_USEFUL_CHARS = 5
+
 # A photograph of a document is mostly paper. That is what tells it
 # apart from a photograph of something else: the page is white and
 # the writing is a small part of it. The picture is judged on a small
@@ -70,6 +80,20 @@ RENDER_TIMEOUT_SECONDS = 60
 
 class OcrUnavailable(Exception):
     """The OCR cannot run here: the package or poppler is missing."""
+
+
+class OcrResult:
+    """What one page came to: the words, and how sure of them we are."""
+
+    def __init__(self, text: str = "", confidence: float = 0.0):
+        self.text = text or ""
+        self.confidence = float(confidence)
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __repr__(self) -> str:
+        return f"OcrResult({self.text[:20]!r}, confidence={self.confidence:.3f})"
 
 
 class OcrError(Exception):
@@ -113,11 +137,16 @@ class OcrEngine:
             return None
         return self._engine
 
-    def recognize(self, image: bytes) -> str:
-        """The text on one page.
+    def recognize(self, image: bytes) -> "OcrResult":
+        """The text on one page, and how sure of it the engine is.
 
         The bytes are a PNG or a JPEG. Anything Pillow can open will
         do.
+
+        The confidence is what tells a clear receipt from a blurred
+        one: a receipt that says four lines says them correctly, and a
+        blurred page that says four lines says them wrong -- and the
+        number of characters cannot tell those apart.
         """
         engine = self._load()
         if engine is None:
@@ -135,13 +164,20 @@ class OcrEngine:
         except Exception as e:
             raise OcrError(f"识别失败：{e}") from e
         lines = []
+        scores = []
         for item in result or []:
             # Each line is [box, text, score].
             if len(item) >= 2 and item[1]:
                 text = str(item[1]).strip()
                 if text:
                     lines.append(text)
-        return "\n".join(lines)
+                    if len(item) >= 3:
+                        try:
+                            scores.append(float(item[2]))
+                        except (TypeError, ValueError):
+                            pass
+        confidence = sum(scores) / len(scores) if scores else 0.0
+        return OcrResult("\n".join(lines), confidence)
 
 
 def _which(name: str) -> Optional[str]:

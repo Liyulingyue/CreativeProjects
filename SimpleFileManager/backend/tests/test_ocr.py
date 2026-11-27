@@ -34,13 +34,15 @@ worker_mod = importlib.import_module("app.ocr_worker")
 class _FakeEngine:
     """An engine that returns what the test says it returns."""
 
-    def __init__(self, pages=None):
+    def __init__(self, pages=None, confidence=1.0):
         self.pages = pages or {}
+        self.confidence = confidence
         self.calls = []
 
-    def recognize(self, image: bytes) -> str:
+    def recognize(self, image: bytes):
         self.calls.append(len(image))
-        return self.pages.get(len(self.calls), "认出来的字")
+        text = self.pages.get(len(self.calls), "认出来的字")
+        return ocr_mod.OcrResult(text, self.confidence)
 
 
 def test_the_engine_is_not_loaded_until_it_is_needed(monkeypatch):

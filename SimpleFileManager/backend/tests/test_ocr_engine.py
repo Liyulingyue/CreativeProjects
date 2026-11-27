@@ -55,10 +55,13 @@ def test_the_engine_reads_a_page_of_chinese(a_scanned_page):
     engine = ocr_mod.OcrEngine()
     assert engine.available is True, engine.load_error
 
-    text = engine.recognize(a_scanned_page.read_bytes())
+    result = engine.recognize(a_scanned_page.read_bytes())
+    text = result.text
     assert text.strip(), "nothing was recognised"
     assert "付款" in text or "期限" in text, text
     assert "三十天" in text, text
+    # The engine is sure of a page it read properly.
+    assert result.confidence > 0.8, result.confidence
 
 
 def test_a_page_of_rubbish_is_not_mistaken_for_text():
@@ -73,8 +76,9 @@ def test_a_page_of_rubbish_is_not_mistaken_for_text():
     image.save(buffer, format="PNG")
 
     engine = ocr_mod.OcrEngine()
-    text = engine.recognize(buffer.getvalue())
-    assert len(text.strip()) < ocr_mod.MIN_CHARS_PER_PAGE, text
+    result = engine.recognize(buffer.getvalue())
+    assert len(result.text.strip()) < ocr_mod.MIN_USEFUL_CHARS, result.text
+    assert result.confidence < ocr_mod.MIN_CONFIDENCE, result.confidence
 
 
 def test_the_page_is_taken_from_the_scan_when_there_is_one(tmp_path):

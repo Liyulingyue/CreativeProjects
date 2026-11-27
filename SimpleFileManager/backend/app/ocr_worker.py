@@ -29,8 +29,11 @@ from .interaction import interaction
 from .ocr import (
     IMAGE_EXTENSIONS,
     MIN_CHARS_PER_PAGE,
+    MIN_CONFIDENCE,
+    MIN_USEFUL_CHARS,
     OcrEngine,
     OcrError,
+    OcrResult,
     OcrUnavailable,
     image_page_bytes,
     image_page_count,
@@ -366,6 +369,7 @@ class OcrWorker:
 
         already = self.store.pages_done(str(path))
         collected: list[str] = []
+        confidences: list[float] = []
         waited = 0.0
         finished = False
         try:
@@ -382,12 +386,14 @@ class OcrWorker:
                 if page_no in already:
                     # Recognised in an earlier run.
                     collected.append(already[page_no])
+                    confidences.append(1.0)
                     page_no += 1
                     continue
                 if page_no in typed:
                     # This page was typed, not photographed: no
                     # recognition, and no cores either.
                     collected.append(typed[page_no])
+                    confidences.append(1.0)
                     page_no += 1
                     continue
                 # The model has priority: if somebody is talking, wait
@@ -407,15 +413,16 @@ class OcrWorker:
                         return
                     time.sleep(YIELD_SECONDS)
                     continue
-                text = self._recognise_page(path, page_no)
+                result = self._recognise_page(path, page_no)
                 page_no += 1
-                if text is None:
+                if result is None:
                     continue
-                collected.append(text)
-                self.store.put_page(str(path), page_no - 1, text)
+                collected.append(result.text)
+                confidences.append(result.confidence)
+                self.store.put_page(str(path), page_no - 1, result.text)
                 with self._lock:
                     self._status["pages_done"] += 1
-                    self._status["chars"] += len(text)
+                    self._status["chars"] += len(result.text)
                 if (page_no - 1) % PAGES_PER_BREATH == 0:
                     # A book is minutes of cores. The machine is a
                     # shared one.
@@ -441,36 +448,42 @@ class OcrWorker:
         self.store.put(
             str(path), whole, pages, len(whole),
             self._mtime(path), self._size(path),
-            status=self._quality(collected),
+            status=self._quality(collected, confidences),
         )
         with self._lock:
             self._status["documents_done"] += 1
             self._status["current"] = ""
         self._ask_for_a_scan()
 
-    def _quality(self, collected: list[str]) -> str:
+    def _quality(self, collected: list[str], confidences: list[float]) -> str:
         """What came out of the recognition.
 
-        A document that comes back almost empty was too bad to read --
-        a photograph of a wall, a page of shadows. Such a document is
-        remembered as such: it is not put into the index (rubbish in
-        the index is worse than nothing), and it is not tried again
-        for ever (the file has not changed, so the second attempt
-        would give the same rubbish).
+        A document that comes back unreadable was too bad to read -- a
+        photograph of a wall, a page of shadows, a page so blurred
+        that the words are guesses. Such a document is remembered as
+        such: it is not put into the index (rubbish in the index is
+        worse than nothing), and it is not tried again for ever (the
+        file has not changed, so the second attempt would give the
+        same rubbish).
 
-        The measure is the whole document, not the page on average: a
-        book of three hundred pages with a word on one of them still
-        has three hundred pages of nothing on them, and it is still a
-        book worth reading.
+        What tells a good page from a bad one is **how sure the engine
+        was**, not how many characters came back. A receipt says four
+        lines and says them right; a blurred page says four lines and
+        says them wrong. Counting the characters would throw the
+        receipt away and keep the blur.
         """
-        # The pages are counted separately: the blank lines between
-        # them are not words, and counting them would make a document
-        # of nothing look like a document of something.
         written = sum(len(chunk.strip()) for chunk in collected)
         if written <= 0:
             return "empty"
-        if written < MIN_CHARS_PER_PAGE:
+        if written < MIN_USEFUL_CHARS:
+            # There is something, but too little to be worth anything.
             return "poor"
+        if confidences:
+            # The mean of the pages that were read. A book with one
+            # blurred page in it is still a book.
+            mean = sum(confidences) / len(confidences)
+            if mean < MIN_CONFIDENCE:
+                return "poor"
         return "done"
 
     def recognise_now(self, path: Path) -> str:
@@ -513,7 +526,7 @@ class OcrWorker:
             raise OcrError("这张图片打不开")
         return render_page(path, page_no)
 
-    def _recognise_page(self, path: Path, page_no: int) -> Optional[str]:
+    def _recognise_page(self, path: Path, page_no: int) -> Optional[OcrResult]:
         """One page: the cores for as long as it takes."""
         try:
             with get_big_pool().hold(timeout=POOL_WAIT_TIMEOUT):

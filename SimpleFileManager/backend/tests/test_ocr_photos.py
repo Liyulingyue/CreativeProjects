@@ -135,13 +135,14 @@ def worker(tmp_path, monkeypatch):
 
 
 class _FakeEngine:
-    def __init__(self, text="认出来的字"):
+    def __init__(self, text="认出来的字", confidence=1.0):
         self.text = text
+        self.confidence = confidence
         self.calls = []
 
-    def recognize(self, image: bytes) -> str:
-        self.calls.append(len(image))
-        return self.text
+    def recognize(self, image: bytes):
+        self.calls.append(1)
+        return ocr_mod.OcrResult(self.text, self.confidence)
 
 
 def test_a_photograph_is_recognised(worker, monkeypatch):
@@ -191,12 +192,17 @@ def test_a_document_that_came_back_almost_empty_is_not_kept(worker, monkeypatch)
     assert worker.store.text_for(str(path), stat.st_mtime, stat.st_size) is None
 
 
-def test_a_document_with_a_little_text_on_every_page_is_poor(worker, monkeypatch):
-    """A page of writing that comes back with two characters on it is a
-    scan too bad to read."""
+def test_a_document_the_engine_was_not_sure_about_is_poor(worker, monkeypatch):
+    """A page of writing the engine was not sure of is a scan too bad
+    to read.
+
+    The measure is how sure the engine was, not how many characters
+    came back: a blurred page says plenty of characters and every one
+    of them is wrong.
+    """
     monkeypatch.setattr(worker_mod, "pdf_page_count", lambda path: 10)
     monkeypatch.setattr(worker_mod, "render_page", lambda path, page: b"page")
-    worker._engine = _FakeEngine(text="字")
+    worker._engine = _FakeEngine(text="这是认出来的字" * 5, confidence=0.6)
     path = get_storage_root() / "照片/糊的.pdf"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"%PDF")
@@ -207,6 +213,27 @@ def test_a_document_with_a_little_text_on_every_page_is_poor(worker, monkeypatch
     assert row["status"] == "poor"
     stat = path.stat()
     assert worker.store.text_for(str(path), stat.st_mtime, stat.st_size) is None
+
+
+def test_a_short_document_the_engine_was_sure_about_is_kept(worker, monkeypatch):
+    """A receipt says four lines and says them right.
+
+    Counting the characters would throw it away; the confidence says
+    it was read correctly.
+    """
+    monkeypatch.setattr(worker_mod, "pdf_page_count", lambda path: 1)
+    monkeypatch.setattr(worker_mod, "render_page", lambda path, page: b"page")
+    worker._engine = _FakeEngine(text="牛奶12元", confidence=1.0)
+    path = get_storage_root() / "照片/收据.pdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"%PDF")
+
+    worker._recognise(path)
+
+    row = worker.store.get(str(path))
+    assert row["status"] == "done", row
+    stat = path.stat()
+    assert worker.store.text_for(str(path), stat.st_mtime, stat.st_size)
 
 
 def test_a_well_read_document_is_kept(worker, monkeypatch):

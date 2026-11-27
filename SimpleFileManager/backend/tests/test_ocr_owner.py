@@ -22,11 +22,12 @@ worker_mod = importlib.import_module("app.ocr_worker")
 class _FakeEngine:
     def __init__(self, text="会议纪要：第一条，预算三万；第二条，下周验收。" * 3):
         self.text = text
+        self.confidence = 1.0
         self.calls = 0
 
-    def recognize(self, image: bytes) -> str:
+    def recognize(self, image: bytes):
         self.calls += 1
-        return self.text
+        return ocr_mod.OcrResult(self.text, self.confidence)
 
 
 @pytest.fixture
