@@ -15,6 +15,7 @@ const OrganizerPage = lazy(() => import('./components/OrganizerPage').then(m => 
 const DigestPage = lazy(() => import('./components/DigestPage').then(m => ({ default: m.DigestPage })));
 const TrashPage = lazy(() => import('./components/TrashPage').then(m => ({ default: m.TrashPage })));
 const DuplicatesPage = lazy(() => import('./components/DuplicatesPage').then(m => ({ default: m.DuplicatesPage })));
+const UploadLogPage = lazy(() => import('./components/UploadLogPage').then(m => ({ default: m.UploadLogPage })));
 const FavoritesPage = lazy(() => import('./components/FavoritesPage').then(m => ({ default: m.FavoritesPage })));
 const SettingsPage = lazy(() => import('./components/SettingsPage').then(m => ({ default: m.SettingsPage })));
 const SharesPage = lazy(() => import('./components/SharesPage').then(m => ({ default: m.SharesPage })));
@@ -56,6 +57,7 @@ const NAV_ITEMS = [
   { to: '/trash', label: '回收站', icon: 'trash' as const },
   { to: '/favorites', label: '我的收藏', icon: 'star' as const },
   { to: '/duplicates', label: '重复文件', icon: 'copy' as const },
+  { to: '/uploads', label: '上传记录', icon: 'upload' as const },
   { to: '/shares', label: '共享链接', icon: 'share' as const },
   { to: '/settings', label: '设置', icon: 'settings' as const },
 ];
@@ -284,6 +286,7 @@ function App() {
                   <Route path="/digest" element={<DigestPage />} />
                   <Route path="/trash" element={<TrashPage />} />
                   <Route path="/duplicates" element={<DuplicatesPage />} />
+                  <Route path="/uploads" element={<UploadLogPage />} />
                   <Route path="/favorites" element={<FavoritesPage />} />
                   <Route path="/shares" element={<SharesPage />} />
                   <Route path="/settings" element={<SettingsPage />} />

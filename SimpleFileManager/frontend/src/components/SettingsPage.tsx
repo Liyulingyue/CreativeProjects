@@ -8,7 +8,6 @@ import { useProviders } from '../hooks/useProviders';
 import { useEmbeddingProviders } from '../hooks/useEmbeddingProviders';
 import { fetchCurrentUser } from '../api';
 import { UsersPanel } from './UsersPanel';
-import { UploadLogPanel } from './UploadLogPanel';
 
 interface ProbeResult { ok: boolean; detail?: string; latency_ms?: number; }
 
@@ -778,10 +777,6 @@ export function SettingsPage() {
               管理员不受任何限制，所以总有办法改回来。
             </p>
             <UsersPanel />
-          </Card>
-
-          <Card icon="upload" tone="text-sky-500" title="上传记录">
-            <UploadLogPanel />
           </Card>
 
           {/* ---- 索引与自动化 ---- */}
