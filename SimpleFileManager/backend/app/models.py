@@ -138,6 +138,11 @@ class AppSettings(BaseModel):
     # "HH:MM-HH:MM"; "all" lets it run to the end.
     ocr_enabled: bool = False
     ocr_window: str = "all"
+    # Photographs are read too, but only the ones that look like a
+    # document: a meeting photographed on a phone is worth reading, a
+    # sunset is not. Turning this off leaves the pictures alone
+    # altogether.
+    ocr_images: bool = True
     max_context_tokens: int = 32768
     # Ceiling on a single model reply. Left unset, llama-server generates until
     # EOS or until it exhausts the slot's context, which in the agent loop

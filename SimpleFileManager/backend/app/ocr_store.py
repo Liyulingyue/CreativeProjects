@@ -217,6 +217,33 @@ class OcrStore:
                 conn.close()
         return count
 
+    def documents(self, limit: int = 20) -> list[dict]:
+        """The files that have been read, most recent first.
+
+        The person who waited for the recognition wants to see what
+        came out of it: whether the pages were read at all, and what
+        the words were.
+        """
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT path, pages, chars, status, updated_at FROM ocr_text "
+                "ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "path": r[0],
+                "pages": r[1],
+                "chars": r[2],
+                "status": r[3],
+                "updated_at": r[4],
+            }
+            for r in rows
+        ]
+
     def known_paths(self) -> set[str]:
         conn = self._connect()
         try:

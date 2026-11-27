@@ -900,6 +900,12 @@ export function SettingsPage() {
                 label="定时识别扫描件"
                 hint="把扫描件里的字认出来，认完就能搜到、用智能助手读"
               />
+              <Toggle
+                checked={settings.ocr_images ?? true}
+                onChange={() => set({ ocr_images: !(settings.ocr_images ?? true) })}
+                label="照片也认"
+                hint="手机拍的会议纪要、收据也算文档，会一起认；只是照片的不会认。关掉就只认扫描件。"
+              />
               {settings.ocr_enabled && (
                 <Field
                   label="执行时间段"

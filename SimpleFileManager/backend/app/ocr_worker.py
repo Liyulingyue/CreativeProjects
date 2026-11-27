@@ -260,6 +260,8 @@ class OcrWorker:
                 # so there is nothing to render -- but most photographs
                 # are not documents, and the recognition must not chew
                 # through a photo album.
+                if not self._images_wanted():
+                    continue
                 if not looks_like_document_image(candidate):
                     continue
             elif not self._needs_recognising(candidate):
@@ -273,6 +275,22 @@ class OcrWorker:
             self._status["waiting"] = waiting
             self._status["waiting_paths"] = waiting_paths
         return chosen
+
+    def _images_wanted(self) -> bool:
+        """Whether the photographs are to be read as well.
+
+        Some pictures are documents photographed on a phone -- a
+        meeting, a receipt -- and some are just pictures. The person
+        who owns the library decides whether the pictures are worth
+        the machine's time at all.
+        """
+        from .deps import state
+
+        try:
+            return bool(state.get_settings().ocr_images)
+        except Exception:
+            log.warning("could not read the settings", exc_info=True)
+            return True
 
     def _needs_recognising(self, path: Path) -> bool:
         """Whether this document has pages that have to be recognised.

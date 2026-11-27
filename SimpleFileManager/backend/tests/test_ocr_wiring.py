@@ -290,3 +290,48 @@ def test_recognising_a_file_that_is_not_there_says_so():
     result = ocr_recognise(RecogniseOne(path="根本没有这个.pdf"), _admin=None)
     assert result["success"] is False
     assert "找不到" in result["error"]
+
+
+# ---- what the recognition read is visible ----
+
+
+def test_the_recognised_text_can_be_looked_at():
+    """The person who waited for the recognition can see what came of it."""
+    path = _scanned_pdf("看看/认过了.pdf")
+    _put_recognised(path, "这是认出来的字：第一条预算三万。")
+
+    res = client.get("/api/ocr/document", params={"path": "看看/认过了.pdf"},
+                     headers=_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "认出来的字" in body["text"]
+    assert body["status"] == "done"
+
+
+def test_a_file_that_was_never_read_says_so():
+    """Rather than nothing at all, the interface says it has not been read."""
+    _scanned_pdf("看看/没认过.pdf")
+
+    res = client.get("/api/ocr/document", params={"path": "看看/没认过.pdf"},
+                     headers=_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "none"
+    assert body["text"] == ""
+
+
+def test_a_file_that_is_not_there_is_a_404():
+    res = client.get("/api/ocr/document", params={"path": "看看/根本没有.pdf"},
+                     headers=_headers())
+    assert res.status_code == 404, res.text
+
+
+def test_the_status_lists_what_has_been_read():
+    path = _scanned_pdf("看看/清单.pdf")
+    _put_recognised(path, "清单上的字")
+
+    res = client.get("/api/ocr/status", headers=_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "recognised" in body
+    assert any(d["path"].endswith("清单.pdf") for d in body["recognised"]), body["recognised"]

@@ -870,6 +870,36 @@ export interface OcrStatus {
   engine_ready: boolean;
   engine_error: string;
   documents_known: number;
+  recognised: OcrDocument[];
+}
+
+export interface OcrDocument {
+  path: string;
+  pages: number;
+  chars: number;
+  status: string;
+  updated_at: number;
+}
+
+export interface OcrDocumentText {
+  path: string;
+  status: string;
+  text: string;
+  pages: number;
+  chars: number;
+}
+
+export async function fetchOcrDocument(path: string): Promise<OcrDocumentText> {
+  const res = await authFetch(`${API_BASE}/ocr/document?path=${encodeURIComponent(path)}`);
+  if (!res.ok) throw await apiError(res, '读取识别结果失败');
+  const raw = await res.json() as Partial<OcrDocumentText>;
+  return {
+    path: raw.path ?? path,
+    status: raw.status ?? 'none',
+    text: raw.text ?? '',
+    pages: raw.pages ?? 0,
+    chars: raw.chars ?? 0,
+  };
 }
 
 export async function fetchOcrStatus(): Promise<OcrStatus> {
@@ -891,6 +921,7 @@ export async function fetchOcrStatus(): Promise<OcrStatus> {
     engine_ready: raw.engine_ready ?? false,
     engine_error: raw.engine_error ?? '',
     documents_known: raw.documents_known ?? 0,
+    recognised: raw.recognised ?? [],
   };
 }
 

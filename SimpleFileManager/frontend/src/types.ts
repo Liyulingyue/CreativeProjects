@@ -137,6 +137,7 @@ export interface AppSettings {
   image_index_window: string;
   ocr_enabled: boolean;
   ocr_window: string;
+  ocr_images: boolean;
   max_context_tokens: number;
   max_output_tokens: number;
   digest_max_tokens: number;

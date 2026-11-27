@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrStatus, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
+import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrDocument, fetchOcrStatus, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
 import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { ConfirmDialog, Sheet } from './ui/Dialog';
 import { Icon } from './ui/Icon';
 import type { AutoIndexStatus } from '../types';
-import type { IndexSkipped, OcrStatus } from '../api';
+import type { IndexSkipped, OcrDocumentText, OcrStatus } from '../api';
 
 interface IndexedFile {
   id: string;
@@ -215,6 +215,8 @@ export function IndexPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [skipped, setSkipped] = useState<IndexSkipped | null>(null);
   const [ocr, setOcr] = useState<OcrStatus | null>(null);
+  const [ocrDoc, setOcrDoc] = useState<OcrDocumentText | null>(null);
+  const [ocrDocBusy, setOcrDocBusy] = useState(false);
   const skippedCount = skipped
     ? skipped.unsupported.length + skipped.failed.length + skipped.oversized.length
     : 0;
@@ -286,6 +288,17 @@ export function IndexPage() {
       await loadSkipped();
     }
     catch { toast('扫描失败', 'error'); } finally { setIsScanning(false); }
+  };
+
+  const handleLookAtOcr = async (path: string) => {
+    setOcrDocBusy(true);
+    try {
+      setOcrDoc(await fetchOcrDocument(path));
+    } catch {
+      setOcrDoc(null);
+    } finally {
+      setOcrDocBusy(false);
+    }
   };
 
   const handleStartOcr = async () => {
@@ -602,6 +615,58 @@ export function IndexPage() {
               )}
               {ocr.documents_known > 0 && !ocr.running && (
                 <div className="text-slate-400">已经认过 {ocr.documents_known} 个文件</div>
+              )}
+              {ocr.recognised.length > 0 && (
+                <div className="pt-1.5 border-t border-slate-100">
+                  <div className="text-slate-500 mb-1">认过的（最多列 20 个）</div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-50">
+                    {ocr.recognised.map(d => (
+                      <div key={d.path} className="py-1 flex items-center gap-2">
+                        <span className="text-slate-600 truncate flex-1" title={d.path}>
+                          {d.path.split('/').pop()}
+                        </span>
+                        <span className="flex-shrink-0 text-slate-400">
+                          {d.status === 'done'
+                            ? `${d.pages} 页 ${d.chars} 字`
+                            : d.status === 'poor' ? '字太少'
+                            : d.status === 'empty' ? '没认出字'
+                            : '没认成'}
+                        </span>
+                        <button
+                          onClick={() => handleLookAtOcr(d.path)}
+                          className="flex-shrink-0 px-2 py-0.5 rounded bg-slate-50 text-slate-600 text-xs hover:bg-slate-100 transition-colors">
+                          看看
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {ocrDoc && (
+                <div className="pt-1.5 border-t border-slate-100">
+                  <div className="text-slate-500 mb-1 flex items-center gap-2">
+                    <span className="truncate">{ocrDoc.path.split('/').pop()}</span>
+                    <button
+                      onClick={() => setOcrDoc(null)}
+                      className="flex-shrink-0 px-2 py-0.5 rounded bg-slate-50 text-slate-500 text-xs hover:bg-slate-100 transition-colors">
+                      收起
+                    </button>
+                  </div>
+                  {ocrDocBusy ? (
+                    <div className="text-slate-400">正在取…</div>
+                  ) : ocrDoc.text ? (
+                    <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded bg-slate-50 p-2 text-slate-700 text-xs leading-relaxed">
+                      {ocrDoc.text}
+                    </pre>
+                  ) : (
+                    <div className="text-slate-400">
+                      {ocrDoc.status === 'poor' ? '认出来的字太少，没往索引里放。'
+                        : ocrDoc.status === 'empty' ? '这一份没认出字来。'
+                        : ocrDoc.status === 'failed' ? '没认成。'
+                        : '还没认过。'}
+                    </div>
+                  )}
+                </div>
               )}
               {ocr.waiting_paths.length > 0 && (
                 <div className="pt-1.5 border-t border-slate-100">

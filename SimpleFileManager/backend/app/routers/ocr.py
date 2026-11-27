@@ -31,7 +31,39 @@ def ocr_status() -> dict:
     status["engine_ready"] = ocr_worker.engine.available
     status["engine_error"] = ocr_worker.engine.load_error
     status["documents_known"] = len(store.known_paths())
+    # The files that have been read, so that the person can look at
+    # what came out of them.
+    status["recognised"] = store.documents(limit=20)
     return status
+
+
+@ocr.get("/document")
+def ocr_document(path: str) -> dict:
+    """What the OCR read out of one file.
+
+    The person who waited for the recognition wants to see it: whether
+    the pages were read at all, and what the words were. The words are
+    the file's words, so whoever may read the file may read this.
+    """
+    from ..deps import resolve_under_root, state
+
+    try:
+        target = resolve_under_root(path, "read")
+    except Exception:
+        raise HTTPException(status_code=404, detail=f"找不到这个文件：{path}")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"找不到这个文件：{path}")
+    store = state.get_ocr_store()
+    row = store.get(str(target))
+    if row is None:
+        return {"path": str(target), "status": "none", "text": "", "pages": 0}
+    return {
+        "path": str(target),
+        "status": row.get("status", "done"),
+        "text": row.get("text", ""),
+        "pages": row.get("pages", 0),
+        "chars": row.get("chars", 0),
+    }
 
 
 @ocr.post("/recognise")
