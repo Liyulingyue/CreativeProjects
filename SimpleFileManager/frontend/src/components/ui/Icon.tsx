@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { FileNode } from '../../api';
 
 const PATHS: Record<string, ReactNode> = {
@@ -43,10 +43,13 @@ const PATHS: Record<string, ReactNode> = {
   eye: <><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></>,
   copy: <><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
   clock: <><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></>,
+  star: <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />,
   hardDrive: <><line x1="22" y1="12" x2="2" y2="12" /><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /><line x1="6" y1="16" x2="6.01" y2="16" /><line x1="10" y1="16" x2="10.01" y2="16" /></>,
   sparkles: <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />,
   inbox: <><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></>,
   zap: <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />,
+  link: <><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></>,
+  share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" /></>,
 };
 
 export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {
@@ -130,11 +133,43 @@ const FILE_ICON_MAP: Record<string, { icon: string; color: string }> = {
   '.apk': { icon: 'hardDrive', color: 'text-slate-600' },
 };
 
-export function FileIcon({ node, size = 18 }: { node: FileNode; size?: number }) {
+export function FileIcon({ node, size = 18, thumbnail = false, token }: { node: FileNode; size?: number; thumbnail?: boolean; token?: string | null }) {
   if (node.is_dir) {
     return <Icon name="folder" size={size} className="text-amber-500" />;
   }
   const ext = node.extension.toLowerCase();
   const meta = FILE_ICON_MAP[ext] || { icon: 'file', color: 'text-slate-400' };
+
+  if (thumbnail && IMAGE_EXTENSIONS.has(ext)) {
+    return <Thumbnail node={node} meta={meta} size={size} token={token} />;
+  }
   return <Icon name={meta.icon} size={size} className={meta.color} />;
+}
+
+const IMAGE_EXTENSIONS = new Set([
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff',
+]);
+
+/**
+ * A little picture of a big one.
+ *
+ * The server makes it once and keeps it. If there is not one -- the
+ * file is not a picture, or the server cannot make one -- the icon is
+ * shown as it always was.
+ */
+function Thumbnail({ node, meta, size, token }: { node: FileNode; meta: { icon: string; color: string }; size: number; token?: string | null }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return <Icon name={meta.icon} size={size} className={meta.color} />;
+  }
+  return (
+    <img
+      src={`/api/thumbnails?path=${encodeURIComponent(node.path)}&size=256${token ? `&tt=${encodeURIComponent(token)}` : ''}`}
+      alt=""
+      loading="lazy"
+      onError={() => setFailed(true)}
+      style={{ width: size, height: size }}
+      className="rounded object-cover"
+    />
+  );
 }
