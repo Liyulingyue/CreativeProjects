@@ -6,9 +6,24 @@ interface SidebarProps {
   tree: TreeNode | null;
   onNavigate: (path: string) => void;
   currentPath: string;
+  mobileOpen?: boolean;
+  /** Mobile drawer only: the scrim is not an obvious dismiss target. */
+  onClose?: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  /** Tree leaves are files; opening them means previewing, not browsing. */
+  onOpenFile?: (node: TreeNode) => void;
 }
 
-function TreeItem({ node, level, currentPath, onNavigate }: TreeItemProps) {
+interface TreeItemProps {
+  node: TreeNode;
+  level: number;
+  currentPath: string;
+  onNavigate: (path: string) => void;
+  onOpenFile?: (node: TreeNode) => void;
+}
+
+function TreeItem({ node, level, currentPath, onNavigate, onOpenFile }: TreeItemProps) {
   const [expanded, setExpanded] = useState(level < 2);
   const isActive = currentPath === node.path;
   const hasChildren = node.children && node.children.length > 0;
@@ -17,8 +32,8 @@ function TreeItem({ node, level, currentPath, onNavigate }: TreeItemProps) {
     if (node.is_dir) {
       if (hasChildren) setExpanded(!expanded);
       onNavigate(node.path);
-    } else {
-      onNavigate(node.path);
+    } else if (onOpenFile) {
+      onOpenFile(node);
     }
   };
 
@@ -28,13 +43,13 @@ function TreeItem({ node, level, currentPath, onNavigate }: TreeItemProps) {
         className={`flex items-center gap-1 py-1.5 pr-2 rounded-md cursor-pointer text-sm transition-colors ${
           isActive ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-slate-600 hover:bg-slate-100'
         }`}
-        style={{ paddingLeft: `${level * 12 + 8}px` }}
+        style={{ paddingLeft: `${level * 10 + 8}px` }}
         onClick={handleClick}
       >
         {hasChildren ? (
           <button
             onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}
-            className="w-4 flex items-center justify-center text-slate-400 flex-shrink-0 hover:text-slate-600"
+            className="w-4 -my-2 py-2 flex items-center justify-center text-slate-400 flex-shrink-0 hover:text-slate-600"
           >
             <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
           </button>
@@ -47,7 +62,7 @@ function TreeItem({ node, level, currentPath, onNavigate }: TreeItemProps) {
       {hasChildren && expanded && (
         <div>
           {node.children!.map((child) => (
-            <TreeItem key={child.path} node={child} level={level + 1} currentPath={currentPath} onNavigate={onNavigate} />
+            <TreeItem key={child.path} node={child} level={level + 1} currentPath={currentPath} onNavigate={onNavigate} onOpenFile={onOpenFile} />
           ))}
         </div>
       )}
@@ -55,27 +70,77 @@ function TreeItem({ node, level, currentPath, onNavigate }: TreeItemProps) {
   );
 }
 
-interface TreeItemProps {
-  node: TreeNode;
-  level: number;
-  currentPath: string;
-  onNavigate: (path: string) => void;
+export function Sidebar({ tree, onNavigate, currentPath, mobileOpen = false, onClose, collapsed = false, onToggleCollapse, onOpenFile }: SidebarProps) {
+  return (
+    <>
+      {/* Desktop: collapses to a narrow handle so the folder tree does not
+          compete with the app nav rail for width on 1280px screens. */}
+      {collapsed ? (
+        <button
+          onClick={onToggleCollapse}
+          title="展开文件夹栏"
+          aria-label="展开文件夹栏"
+          className="hidden lg:flex flex-shrink-0 w-7 items-start justify-center pt-3 text-slate-400 hover:text-indigo-600 transition-colors"
+        >
+          <Icon name="chevronRight" size={16} />
+        </button>
+      ) : (
+        <div className="hidden lg:flex w-56 bg-white border-r border-slate-200 flex-col overflow-hidden flex-shrink-0">
+          <SidebarContent
+            tree={tree}
+            onNavigate={onNavigate}
+            currentPath={currentPath}
+            onToggleCollapse={onToggleCollapse}
+            onOpenFile={onOpenFile}
+          />
+        </div>
+      )}
+
+      {/* Mobile drawer */}
+      {mobileOpen && (
+        <div className="fixed left-0 top-0 bottom-0 z-40 w-72 max-w-[85vw] bg-white border-r border-slate-200 flex flex-col lg:hidden shadow-popover">
+          {/* Tapping the scrim is not an obvious way to dismiss a drawer, so
+              give it a real close button. */}
+          <div className="flex items-center justify-end px-2 pt-2 lg:hidden">
+            <button
+              onClick={onClose}
+              aria-label="关闭文件夹栏"
+              className="p-2.5 -mr-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
+            >
+              <Icon name="x" size={18} />
+            </button>
+          </div>
+          <SidebarContent tree={tree} onNavigate={onNavigate} currentPath={currentPath} onOpenFile={onOpenFile} />
+        </div>
+      )}
+    </>
+  );
 }
 
-export function Sidebar({ tree, onNavigate, currentPath }: SidebarProps) {
+function SidebarContent({ tree, onNavigate, currentPath, onToggleCollapse, onOpenFile }: { tree: TreeNode | null; onNavigate: (p: string) => void; currentPath: string; onToggleCollapse?: () => void; onOpenFile?: (node: TreeNode) => void }) {
   return (
-    <div className="w-56 bg-white border-r border-slate-200 flex flex-col overflow-hidden flex-shrink-0">
+    <>
       <div className="px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-100 flex items-center gap-2">
         <Icon name="folder" size={14} />
-        文件夹
+        <span className="flex-1">文件夹</span>
+        {onToggleCollapse && (
+          <button
+            onClick={onToggleCollapse}
+            title="收起文件夹栏"
+            aria-label="收起文件夹栏"
+            className="hidden lg:flex p-1.5 rounded-lg hover:bg-slate-100 hover:text-indigo-600 transition-colors"
+          >
+            <Icon name="chevronRight" size={16} className="rotate-180" />
+          </button>
+        )}
       </div>
       <div className="flex-1 overflow-y-auto px-2 py-1.5">
         {!tree ? (
           <div className="flex items-center justify-center py-8 text-slate-400 text-sm">加载中...</div>
         ) : (
-          <TreeItem node={tree} level={0} currentPath={currentPath} onNavigate={onNavigate} />
+          <TreeItem node={tree} level={0} currentPath={currentPath} onNavigate={onNavigate} onOpenFile={onOpenFile} />
         )}
       </div>
-    </div>
+    </>
   );
 }

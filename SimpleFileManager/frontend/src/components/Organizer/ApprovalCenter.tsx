@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { approvePlan, deletePlan, executePlan, fetchPlans, rejectPlan } from '../../api';
+import { Fragment, useCallback, useEffect, useState } from 'react';
+import { approvePlan, deletePlan, executePlan, fetchPlanLog, fetchPlans, rejectPlan } from '../../api';
+import type { PlanLogEntry } from '../../api';
 import { useToast } from '../ui/Toast';
 import { ConfirmDialog } from '../ui/Dialog';
 import { Icon } from '../ui/Icon';
@@ -10,6 +11,7 @@ const ACTION_META: Record<string, { icon: string; label: string; color: string }
   rename: { icon: 'edit', label: '重命名', color: 'bg-violet-50 text-violet-600' },
   create_folder: { icon: 'folder', label: '新建文件夹', color: 'bg-green-50 text-green-600' },
   delete: { icon: 'trash', label: '删除', color: 'bg-red-50 text-red-600' },
+  run: { icon: 'code', label: '执行命令', color: 'bg-orange-50 text-orange-600' },
 };
 
 const STATUS_META: Record<PlanStatus, { label: string; className: string }> = {
@@ -23,6 +25,19 @@ const STATUS_META: Record<PlanStatus, { label: string; className: string }> = {
 
 function ActionRow({ action }: { action: PlanAction }) {
   const meta = ACTION_META[action.action_type] ?? ACTION_META.move;
+  // Every field carries a label. Two of them used to be bare text
+  // flowing after the labelled ones -- the reason and the error had no
+  // label at all, so a reader could not tell a long sentence apart
+  // from a failure message. They were four lines of prose with the
+  // first two prefixed and the last two not.
+  const fields: { label: string; value: string; className: string }[] = [];
+  if (action.command) fields.push({ label: '命令', value: action.command, className: 'font-mono text-slate-700' });
+  if (action.cwd) fields.push({ label: '目录', value: action.cwd, className: 'text-slate-600' });
+  if (action.source_path) fields.push({ label: '源', value: action.source_path, className: 'text-slate-600' });
+  if (action.target_path) fields.push({ label: '目标', value: action.target_path, className: 'text-slate-600' });
+  if (action.reason) fields.push({ label: '理由', value: action.reason, className: 'text-slate-400' });
+  if (action.result && action.status === 'failed') fields.push({ label: '错误', value: action.result, className: 'text-red-500' });
+
   return (
     <div className="flex items-start gap-3 p-3 rounded-lg bg-slate-50">
       <div className={`w-7 h-7 shrink-0 rounded-md flex items-center justify-center ${meta.color}`}>
@@ -34,11 +49,59 @@ function ActionRow({ action }: { action: PlanAction }) {
           {action.status === 'done' && <span className="text-xs text-green-600 flex items-center gap-0.5"><Icon name="check" size={12} />成功</span>}
           {action.status === 'failed' && <span className="text-xs text-red-600">失败</span>}
         </div>
-        {action.source_path && <div className="text-xs text-slate-600 truncate mt-0.5">源: {action.source_path}</div>}
-        {action.target_path && <div className="text-xs text-slate-600 truncate">目标: {action.target_path}</div>}
-        {action.reason && <div className="text-xs text-slate-400 mt-0.5">{action.reason}</div>}
-        {action.result && action.status === 'failed' && <div className="text-xs text-red-500 mt-0.5">{action.result}</div>}
+        {fields.length > 0 && (
+          <div className="mt-1 grid grid-cols-[2rem_1fr] gap-x-2 gap-y-1 items-start">
+            {fields.map((f) => (
+              <Fragment key={f.label}>
+                <span className="text-xs text-slate-400 leading-4">{f.label}</span>
+                <span
+                  className={`text-xs leading-4 break-words ${f.className} ${f.label === '理由' ? 'line-clamp-2' : ''}`}
+                  title={f.label === '理由' ? f.value : undefined}
+                >{f.value}</span>
+              </Fragment>
+            ))}
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** When each thing was actually tried, and what happened. */
+function ExecutionLog({ planId }: { planId: string }) {
+  const [entries, setEntries] = useState<PlanLogEntry[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchPlanLog(planId)
+      .then((rows) => { if (alive) setEntries(rows); })
+      .catch(() => { if (alive) setEntries([]); });
+    return () => { alive = false; };
+  }, [planId]);
+
+  if (!entries) {
+    return <div className="text-xs text-slate-400 px-3 py-2">正在读执行记录…</div>;
+  }
+  if (entries.length === 0) {
+    return <div className="text-xs text-slate-400 px-3 py-2">还没有执行记录</div>;
+  }
+  return (
+    <div className="px-3 py-2 space-y-1">
+      {entries.map((e) => (
+        <div key={e.id} className="flex items-start gap-2 text-xs">
+          <span className={e.success ? 'text-green-600' : 'text-red-600'}>
+            {e.success ? '成功' : '失败'}
+          </span>
+          <span className="text-slate-400 tabular-nums flex-shrink-0">
+            {new Date(e.timestamp).toLocaleString('zh-CN', { hour12: false })}
+          </span>
+          <span className="text-slate-600 break-words">
+            {e.action_type}
+            {e.source_path ? ` · ${e.source_path}` : ''}
+            {e.target_path ? ` → ${e.target_path}` : ''}
+            {e.message ? ` · ${e.message}` : ''}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -47,14 +110,27 @@ function PlanCard({ plan, onChanged }: { plan: AgentPlan; onChanged: () => void 
   const { toast } = useToast();
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [confirmExecute, setConfirmExecute] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const statusMeta = STATUS_META[plan.status] ?? STATUS_META.pending;
   const isPending = plan.status === 'pending';
-  const isApproved = plan.status === 'approved';
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     try { await fn(); onChanged(); } catch (e) { toast(e instanceof Error ? e.message : '操作失败', 'error'); } finally { setBusy(false); }
+  };
+
+  const handleApproveAndExecute = () => {
+    setConfirming(true);
+  };
+
+  const handleConfirmExecute = async () => {
+    setConfirming(false);
+    setBusy(true);
+    try {
+      await approvePlan(plan.id);
+      await executePlan(plan.id);
+      onChanged();
+    } catch (e) { toast(e instanceof Error ? e.message : '操作失败', 'error'); } finally { setBusy(false); }
   };
 
   return (
@@ -71,38 +147,51 @@ function PlanCard({ plan, onChanged }: { plan: AgentPlan; onChanged: () => void 
         <div className="flex flex-col gap-1.5 shrink-0">
           {isPending && (
             <>
-              <button onClick={() => run(() => approvePlan(plan.id))} disabled={busy}
+              <button onClick={handleApproveAndExecute} disabled={busy}
                 className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-green-600 text-white text-xs font-medium hover:bg-green-700 disabled:opacity-50 transition-colors">
-                <Icon name="check" size={14} />批准
+                <Icon name="check" size={14} />批准并执行
               </button>
               <button onClick={() => run(() => rejectPlan(plan.id))} disabled={busy}
                 className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-medium hover:bg-slate-200 disabled:opacity-50 transition-colors">拒绝</button>
             </>
           )}
-          {isApproved && (
-            <button onClick={() => setConfirmExecute(true)} disabled={busy}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors">
-              <Icon name="zap" size={14} />执行
-            </button>
-          )}
-          {!isPending && !isApproved && (
+          {!isPending && (
             <button onClick={() => run(() => deletePlan(plan.id))} disabled={busy}
               className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-500 text-xs font-medium hover:bg-slate-200 disabled:opacity-50 transition-colors">清除</button>
           )}
         </div>
       </div>
+      {expanded && (
+        <div className="px-4 pb-3 space-y-2">
+          {plan.actions.map(a => <ActionRow key={a.id} action={a} />)}
+          {/* The actions above say what the plan wanted to do; the log
+              says when each of them was actually tried, and what came
+              of it. A plan that was run twice has two stories, and only
+              the log keeps both. */}
+          <details className="text-xs">
+            <summary className="cursor-pointer text-slate-400 hover:text-slate-500 select-none">
+              执行记录
+            </summary>
+            <ExecutionLog planId={plan.id} />
+          </details>
+        </div>
+      )}
+      {/* The toggle sits below the details it controls. Above them it read
+          as a heading for the plan rather than a control over the list. */}
       <button onClick={() => setExpanded(v => !v)}
         className="w-full px-4 pb-3 text-left text-xs text-indigo-500 hover:text-indigo-600 transition-colors flex items-center gap-1">
         <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
-        {expanded ? '收起操作详情' : '展开操作详情'}
+        {expanded ? '收起操作详情' : `展开操作详情 (${plan.actions.length})`}
       </button>
-      {expanded && (
-        <div className="px-4 pb-4 space-y-2">
-          {plan.actions.map(a => <ActionRow key={a.id} action={a} />)}
-        </div>
-      )}
-      <ConfirmDialog open={confirmExecute} title="执行计划" message={`确认执行计划「${plan.title}」？该操作将真实修改文件系统。`}
-        onConfirm={() => { setConfirmExecute(false); run(() => executePlan(plan.id)); }} onCancel={() => setConfirmExecute(false)} danger />
+      <ConfirmDialog
+        open={confirming}
+        title="执行计划"
+        message={`确认执行计划「${plan.title}」？该操作将真实修改文件系统。`}
+        confirmText="执行"
+        danger
+        onConfirm={handleConfirmExecute}
+        onCancel={() => setConfirming(false)}
+      />
     </div>
   );
 }
@@ -122,13 +211,17 @@ export function ApprovalCenter() {
 
   return (
     <div className="bg-slate-50 rounded-lg border border-slate-200 p-4">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <Icon name="shield" size={18} className="text-indigo-500" />
-          <span className="text-base font-semibold text-slate-700">审批中心</span>
-          <span className="text-xs text-slate-400">所有文件变更必须经人工批准</span>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <Icon name="shield" size={18} className="text-indigo-500 flex-shrink-0" />
+          <span className="text-base font-semibold text-slate-700 whitespace-nowrap">审批中心</span>
+          {/* The title already says what this is. The sentence beside it
+              took 12 characters of the header on a phone and pushed the
+              whole row onto two lines; there is nothing to say here that
+              the heading does not. */}
+          <span className="text-xs text-slate-400 hidden lg:inline">所有文件变更必须经人工批准</span>
         </div>
-        <div className="flex gap-1">
+        <div className="flex gap-1 flex-shrink-0">
           <button onClick={() => setFilter('pending')}
             className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${filter === 'pending' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}>待审批</button>
           <button onClick={() => setFilter('all')}

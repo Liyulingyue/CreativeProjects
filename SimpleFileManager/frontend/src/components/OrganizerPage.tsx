@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { ApprovalCenter } from './Organizer/ApprovalCenter';
 import { createPlan } from '../api';
+import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { Icon } from './ui/Icon';
 import type { PlanActionType } from '../types';
@@ -21,7 +22,7 @@ export function OrganizerPage() {
   const loadSnapshots = async () => {
     setIsLoading(true);
     try {
-      const [snapRes, latestRes] = await Promise.all([fetch('/api/organizer/snapshots'), fetch('/api/organizer/latest')]);
+      const [snapRes, latestRes] = await Promise.all([authFetch('/api/organizer/snapshots'), authFetch('/api/organizer/latest')]);
       if (snapRes.ok) setSnapshots((await snapRes.json()).snapshots || []);
       if (latestRes.ok) setLatestSnapshot(await latestRes.json());
     } catch (e) { console.error('Failed:', e); } finally { setIsLoading(false); }
@@ -31,25 +32,37 @@ export function OrganizerPage() {
 
   const handleTakeSnapshot = async () => {
     setIsTakingSnapshot(true);
-    try { await fetch('/api/organizer/snapshot', { method: 'POST' }); await loadSnapshots(); toast('快照已拍摄', 'success'); }
+    try { await authFetch('/api/organizer/snapshot', { method: 'POST' }); await loadSnapshots(); toast('快照已拍摄', 'success'); }
     catch { toast('拍摄失败', 'error'); } finally { setIsTakingSnapshot(false); }
   };
 
   const handleCompare = async (dateFrom: string, dateTo: string) => {
     setIsLoading(true);
-    try { const res = await fetch(`/api/organizer/compare?date_from=${dateFrom}&date_to=${dateTo}`); if (res.ok) setCompareResult(await res.json()); }
+    try { const res = await authFetch(`/api/organizer/compare?date_from=${dateFrom}&date_to=${dateTo}`); if (res.ok) setCompareResult(await res.json()); }
     catch { toast('对比失败', 'error'); } finally { setIsLoading(false); }
   };
 
   const handleSuggestionToPlan = async (sug: Suggestion) => {
     try {
+      // "review" suggestions are informational (e.g. a new folder needs a
+      // decision, not an action). Turning them into a create_folder action
+      // would actually create the directory on approval.
+      if (sug.type === 'review') { toast('该建议仅供参考，无需生成计划', 'info'); return; }
       await createPlan({ title: sug.message, summary: sug.reason, source: 'suggestions',
         actions: [{ action_type: (sug.type === 'move' ? 'move' : 'create_folder') as PlanActionType, source_path: sug.source_path, target_path: sug.target_path, reason: sug.reason }] });
       toast('已生成整理计划，请在审批中心批准', 'success');
     } catch (e) { toast(e instanceof Error ? e.message : '生成失败', 'error'); }
   };
 
-  const formatDate = (d: string) => new Date(d).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', year: 'numeric' });
+  // Snapshots are keyed to the second, so showing only the date would render
+  // same-day entries identically and make them impossible to tell apart.
+  const formatDate = (d: string) => {
+    const dt = new Date(d);
+    if (Number.isNaN(dt.getTime())) return d;
+    const day = dt.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', year: 'numeric' });
+    const time = dt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    return `${day} ${time}`;
+  };
 
   return (
     <div className="flex flex-col h-full bg-slate-50">
@@ -112,7 +125,7 @@ export function OrganizerPage() {
             {compareResult && (
               <div className="bg-white rounded-lg border border-slate-200 p-5">
                 <div className="text-base font-semibold text-slate-700 mb-4">变化分析: {formatDate(compareResult.date_to)} vs {formatDate(compareResult.date_from)}</div>
-                <div className="grid grid-cols-4 gap-3 mb-5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
                   <div className="bg-green-50 rounded-lg p-3 text-center"><div className="text-xl font-bold text-green-600">{compareResult.added_files.length}</div><div className="text-xs text-slate-500">新增文件</div></div>
                   <div className="bg-blue-50 rounded-lg p-3 text-center"><div className="text-xl font-bold text-blue-600">{compareResult.added_dirs.length}</div><div className="text-xs text-slate-500">新增目录</div></div>
                   <div className="bg-red-50 rounded-lg p-3 text-center"><div className="text-xl font-bold text-red-600">{compareResult.deleted_files.length}</div><div className="text-xs text-slate-500">删除文件</div></div>
