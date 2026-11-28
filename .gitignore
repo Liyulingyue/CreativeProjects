@@ -9,6 +9,7 @@ __pycache__/
 .venv/
 .env
 references/
+.agents/
 
 
 # generated part previews / STL from generators/demo.py
