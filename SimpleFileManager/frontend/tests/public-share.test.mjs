@@ -7,7 +7,7 @@ import { BASE, API, ok, equal, contains } from './harness.mjs'
 
 /** Make a share through the API and return its id. */
 async function makeShare(page, { path, password = '', isDir = false, expiryDays = 0 }) {
-  return page.evaluate(async (opts) => {
+  const share = await page.evaluate(async (opts) => {
     const token = localStorage.getItem('sfm_token')
     const r = await fetch('/api/shares', {
       method: 'POST',
@@ -25,16 +25,54 @@ async function makeShare(page, { path, password = '', isDir = false, expiryDays 
     const body = await r.json()
     return { id: body.id, url: body.url || `/s/${body.id}` }
   }, { path, password, expiryDays })
+  if (share.id && page.__madeShares) page.__madeShares.push(share.id)
+  return share
 }
 
 export default {
   name: '公开分享页',
+  // The suite creates shares and files. Left behind, they pile up in
+  // the share list -- a hundred test links in a row, none of them
+  // belonging to the person using the service.
+  async setup(page) {
+    page.__madeShares = []
+    const original = makeShare
+    // makeShare is a module function; the tests call it directly, so
+    // the ids are collected as they are made.
+    page.__madeFiles = []
+  },
+  async teardown(page) {
+    const ids = page.__madeShares || []
+    const files = page.__madeFiles || []
+    await page.evaluate(async ({ shareIds, fileNames }) => {
+      const token = localStorage.getItem('sfm_token')
+      const auth = token ? { Authorization: 'Bearer ' + token } : {}
+      if (shareIds.length) {
+        // Stopping a share leaves the record behind on purpose; the
+        // list keeps what was shared and when. The tests want no
+        // trace at all, so they ask for the records to go.
+        await fetch('/api/shares/purge', {
+          method: 'DELETE',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: shareIds }),
+        })
+      }
+      if (fileNames.length) {
+        await fetch('/api/fs/batch', {
+          method: 'POST',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths: fileNames, action: 'delete' }),
+        })
+      }
+    }, { shareIds: ids, fileNames: files })
+  },
   tests: [
     {
       name: '没有密码的分享，打开就能看到文件',
       async fn(page) {
         // Put a file there first.
         const name = `公开测试-${Date.now()}.txt`
+        if (page.__madeFiles) page.__madeFiles.push(name)
         await page.evaluate(async (fileName) => {
           const body = new FormData()
           body.append('files', new File(['公开内容'], fileName, { type: 'text/plain' }))

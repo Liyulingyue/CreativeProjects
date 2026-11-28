@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, pauseAutoIndex, resumeAutoIndex, runAutoIndexNow, updateSettings } from '../api';
+import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrDocument, fetchOcrStatus, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
 import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { ConfirmDialog, Sheet } from './ui/Dialog';
 import { Icon } from './ui/Icon';
 import type { AutoIndexStatus } from '../types';
-import type { IndexSkipped } from '../api';
+import type { IndexSkipped, OcrDocumentText, OcrStatus } from '../api';
 
 interface IndexedFile {
   id: string;
@@ -214,6 +214,9 @@ export function IndexPage() {
   // that always fails is worse than no button.
   const [isAdmin, setIsAdmin] = useState(false);
   const [skipped, setSkipped] = useState<IndexSkipped | null>(null);
+  const [ocr, setOcr] = useState<OcrStatus | null>(null);
+  const [ocrDoc, setOcrDoc] = useState<OcrDocumentText | null>(null);
+  const [ocrDocBusy, setOcrDocBusy] = useState(false);
   const skippedCount = skipped
     ? skipped.unsupported.length + skipped.failed.length + skipped.oversized.length
     : 0;
@@ -243,6 +246,10 @@ export function IndexPage() {
     try { setSkipped(await fetchIndexSkipped()); } catch { /* non-fatal */ }
   }, []);
 
+  const loadOcr = useCallback(async () => {
+    try { setOcr(await fetchOcrStatus()); } catch { /* non-fatal */ }
+  }, []);
+
   const loadIndex = async () => {
     setIsLoading(true);
     try {
@@ -253,15 +260,15 @@ export function IndexPage() {
   };
 
   useEffect(() => {
-    loadIndex(); loadAutoStatus(); loadSkipped();
+    loadIndex(); loadAutoStatus(); loadSkipped(); loadOcr();
     // The 10s tick refreshes the dashboard counts and the per-file progress
     // list as well, so the user sees vectorisation progress update in place
     // rather than waiting for the next mount or manual scan. Without this the
     // "已向量化 X/Y" widget stays frozen at whatever value it had on first
     // load, even though the indexer is actively producing vectors.
-    const timer = setInterval(() => { loadIndex(); loadAutoStatus(); loadSkipped(); }, 10000);
+    const timer = setInterval(() => { loadIndex(); loadAutoStatus(); loadSkipped(); loadOcr(); }, 10000);
     return () => clearInterval(timer);
-  }, [loadAutoStatus]);
+  }, [loadAutoStatus, loadOcr, loadSkipped]);
 
   const handleToggleAuto = async () => {
     if (!autoStatus) return;
@@ -281,6 +288,52 @@ export function IndexPage() {
       await loadSkipped();
     }
     catch { toast('扫描失败', 'error'); } finally { setIsScanning(false); }
+  };
+
+  const handleLookAtOcr = async (path: string) => {
+    setOcrDocBusy(true);
+    try {
+      setOcrDoc(await fetchOcrDocument(path));
+    } catch {
+      setOcrDoc(null);
+    } finally {
+      setOcrDocBusy(false);
+    }
+  };
+
+  const handleStartOcr = async () => {
+    try {
+      await startOcr();
+      toast('已开始识别扫描件', 'success');
+      await loadOcr();
+    } catch (e) {
+      toast('开始识别失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
+  };
+
+  const handleRecogniseOne = async (path: string) => {
+    try {
+      const result = await recogniseOne(path);
+      if (result.success) {
+        toast('认完了，正在重新索引', 'success');
+      } else {
+        toast('认不了：' + (result.error || '未知错误'), 'error');
+      }
+      await loadOcr();
+      await loadSkipped();
+    } catch (e) {
+      toast('识别失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
+  };
+
+  const handleStopOcr = async () => {
+    try {
+      await stopOcr();
+      toast('已停止识别', 'success');
+      await loadOcr();
+    } catch (e) {
+      toast('停止失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
   };
 
   const handleClearIndex = async () => {
@@ -521,6 +574,122 @@ export function IndexPage() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {ocr && (
+          <div className="bg-white rounded-lg border border-sky-200 mb-4 overflow-hidden">
+            <div className="px-4 py-3 border-b border-sky-100 bg-sky-50/60 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium text-slate-700">扫描件识别</div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  扫描件里的字要一个一个认出来。认完的文件就能搜到，助手也能读。
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  onClick={ocr.running ? handleStopOcr : handleStartOcr}
+                  className="flex-shrink-0 items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 text-sky-700 text-xs font-medium hover:bg-sky-100 transition-colors">
+                  <Icon name={ocr.running ? 'stop' : 'play'} size={13} />
+                  {ocr.running ? '停止' : '开始识别'}
+                </button>
+              )}
+            </div>
+            <div className="px-4 py-3 text-xs text-slate-600 space-y-1.5">
+              {!ocr.engine_ready && (
+                <div className="text-amber-600">
+                  服务端没有装 OCR 依赖，扫描件认不了：{ocr.engine_error || '缺少 rapidocr-onnxruntime'}
+                </div>
+              )}
+              {ocr.running && (
+                <div>
+                  正在认：{ocr.current ? ocr.current.split('/').pop() : '（排队中）'}
+                  <span className="text-slate-400">（{ocr.pages_done}/{ocr.pages} 页）</span>
+                </div>
+              )}
+              {ocr.waiting > 0 && (
+                <div>
+                  等着认的文件：{ocr.waiting} 个
+                  <span className="text-slate-400">（在上面的「未索引的文件」里）</span>
+                </div>
+              )}
+              {ocr.documents_known > 0 && !ocr.running && (
+                <div className="text-slate-400">已经认过 {ocr.documents_known} 个文件</div>
+              )}
+              {ocr.recognised.length > 0 && (
+                <div className="pt-1.5 border-t border-slate-100">
+                  <div className="text-slate-500 mb-1">认过的（最多列 20 个）</div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-50">
+                    {ocr.recognised.map(d => (
+                      <div key={d.path} className="py-1 flex items-center gap-2">
+                        <span className="text-slate-600 truncate flex-1" title={d.path}>
+                          {d.path.split('/').pop()}
+                        </span>
+                        <span className="flex-shrink-0 text-slate-400">
+                          {d.status === 'done'
+                            ? `${d.pages} 页 ${d.chars} 字`
+                            : d.status === 'poor' ? '字太少'
+                            : d.status === 'empty' ? '没认出字'
+                            : '没认成'}
+                        </span>
+                        <button
+                          onClick={() => handleLookAtOcr(d.path)}
+                          className="flex-shrink-0 px-2 py-0.5 rounded bg-slate-50 text-slate-600 text-xs hover:bg-slate-100 transition-colors">
+                          看看
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {ocrDoc && (
+                <div className="pt-1.5 border-t border-slate-100">
+                  <div className="text-slate-500 mb-1 flex items-center gap-2">
+                    <span className="truncate">{ocrDoc.path.split('/').pop()}</span>
+                    <button
+                      onClick={() => setOcrDoc(null)}
+                      className="flex-shrink-0 px-2 py-0.5 rounded bg-slate-50 text-slate-500 text-xs hover:bg-slate-100 transition-colors">
+                      收起
+                    </button>
+                  </div>
+                  {ocrDocBusy ? (
+                    <div className="text-slate-400">正在取…</div>
+                  ) : ocrDoc.text ? (
+                    <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded bg-slate-50 p-2 text-slate-700 text-xs leading-relaxed">
+                      {ocrDoc.text}
+                    </pre>
+                  ) : (
+                    <div className="text-slate-400">
+                      {ocrDoc.status === 'poor' ? '认出来的字太少，没往索引里放。'
+                        : ocrDoc.status === 'empty' ? '这一份没认出字来。'
+                        : ocrDoc.status === 'failed' ? '没认成。'
+                        : '还没认过。'}
+                    </div>
+                  )}
+                </div>
+              )}
+              {ocr.waiting_paths.length > 0 && (
+                <div className="pt-1.5 border-t border-slate-100">
+                  <div className="text-slate-500 mb-1">等着认的（最多列 20 个）</div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-slate-50">
+                    {ocr.waiting_paths.map(p => (
+                      <div key={p} className="py-1 flex items-center gap-2">
+                        <span className="text-slate-600 truncate flex-1" title={p}>
+                          {p.split('/').pop()}
+                        </span>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleRecogniseOne(p)}
+                            className="flex-shrink-0 px-2 py-0.5 rounded bg-sky-50 text-sky-700 text-xs hover:bg-sky-100 transition-colors">
+                            认这一个
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

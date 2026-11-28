@@ -81,7 +81,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a file's text content. Plain text, Markdown, code, PDF and DOCX are supported; PDF text is extracted and scanned/image-only PDFs will fail. For large files prefer semantic_search, which finds the relevant passages instead of returning only the first couple of thousand characters.",
+            "description": "Read a file's text content. Plain text, Markdown, code, PDF and DOCX are supported; PDF text is extracted, and a scanned/image-only PDF is read once the OCR has recognised it (if it has not been recognised yet, it will fail). For large files prefer semantic_search, which finds the relevant passages instead of returning only the first couple of thousand characters.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -226,7 +226,7 @@ TOOL_DISPLAY: dict[str, dict] = {
     },
     "read_file": {
         "title": "读取文件",
-        "summary": "读取文本文件的内容，默认返回 4000 字，超长会截断，可用 offset 分批续读。支持纯文本、Markdown、代码、PDF 与 DOCX。文件很大、想了解整体内容时优先用 semantic_search。",
+        "summary": "读取文本文件的内容，默认返回 4000 字，超长会截断，可用 offset 分批续读。支持纯文本、Markdown、代码、PDF 与 DOCX；扫描件要等 OCR 认过才能读。文件很大、想了解整体内容时优先用 semantic_search。",
         "risk": "read",
         "params": {
             "path": "相对存储根目录的文件路径",
@@ -562,6 +562,25 @@ def tool_list_directory(path: str) -> dict:
     return {"success": True, "path": _rel(target) if target != get_storage_root() else ".", "items": items, "count": len(items)}
 
 
+def _recognised_document_text(target: Path) -> str:
+    """What the OCR read out of this document, if it has.
+
+    The OCR keeps what it recognised beside the other databases, and
+    knows whether it still describes the file. A document that was
+    recognised before it was replaced is no good.
+    """
+    try:
+        stat = target.stat()
+    except OSError:
+        return ""
+    try:
+        text = state.get_ocr_store().text_for(str(target), stat.st_mtime, stat.st_size)
+    except Exception:
+        log.warning("could not read the OCR cache for %s", target, exc_info=True)
+        return ""
+    return text or ""
+
+
 def tool_read_file(path: str, limit: int = 4000, offset: int = 0) -> dict:
     limit = min(max(limit, 1), 200000)
     try:
@@ -578,7 +597,14 @@ def tool_read_file(path: str, limit: int = 4000, offset: int = 0) -> dict:
     try:
         extracted = extract_text(target)
     except ExtractionError as e:
-        return {"success": False, "error": str(e)}
+        # A scanned document has no text layer. If the OCR has already
+        # read it, the model can still use it -- otherwise the person
+        # is told the file has no text and has to wait for a job that
+        # may not have run yet.
+        recognised = _recognised_document_text(target)
+        if not recognised:
+            return {"success": False, "error": str(e)}
+        extracted = recognised
 
     if extracted is not None:
         offset = max(0, offset)

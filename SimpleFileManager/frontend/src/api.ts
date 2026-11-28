@@ -854,6 +854,103 @@ export async function fetchIndexStats(): Promise<IndexStats> {
   return res.json();
 }
 
+/** What the OCR is doing, and what it has done. */
+export interface OcrStatus {
+  running: boolean;
+  paused: boolean;
+  documents: number;
+  documents_done: number;
+  documents_failed: number;
+  pages: number;
+  pages_done: number;
+  chars: number;
+  current: string;
+  waiting: number;
+  waiting_paths: string[];
+  engine_ready: boolean;
+  engine_error: string;
+  documents_known: number;
+  recognised: OcrDocument[];
+}
+
+export interface OcrDocument {
+  path: string;
+  pages: number;
+  chars: number;
+  status: string;
+  updated_at: number;
+}
+
+export interface OcrDocumentText {
+  path: string;
+  status: string;
+  text: string;
+  pages: number;
+  chars: number;
+}
+
+export async function fetchOcrDocument(path: string): Promise<OcrDocumentText> {
+  const res = await authFetch(`${API_BASE}/ocr/document?path=${encodeURIComponent(path)}`);
+  if (!res.ok) throw await apiError(res, '读取识别结果失败');
+  const raw = await res.json() as Partial<OcrDocumentText>;
+  return {
+    path: raw.path ?? path,
+    status: raw.status ?? 'none',
+    text: raw.text ?? '',
+    pages: raw.pages ?? 0,
+    chars: raw.chars ?? 0,
+  };
+}
+
+export async function fetchOcrStatus(): Promise<OcrStatus> {
+  const res = await authFetch(`${API_BASE}/ocr/status`);
+  if (!res.ok) throw await apiError(res, '读取识别状态失败');
+  const raw = await res.json() as Partial<OcrStatus>;
+  return {
+    running: raw.running ?? false,
+    paused: raw.paused ?? false,
+    documents: raw.documents ?? 0,
+    documents_done: raw.documents_done ?? 0,
+    documents_failed: raw.documents_failed ?? 0,
+    pages: raw.pages ?? 0,
+    pages_done: raw.pages_done ?? 0,
+    chars: raw.chars ?? 0,
+    current: raw.current ?? '',
+    waiting: raw.waiting ?? 0,
+    waiting_paths: raw.waiting_paths ?? [],
+    engine_ready: raw.engine_ready ?? false,
+    engine_error: raw.engine_error ?? '',
+    documents_known: raw.documents_known ?? 0,
+    recognised: raw.recognised ?? [],
+  };
+}
+
+export async function startOcr(limit = 0): Promise<{ started: boolean }> {
+  const res = await authFetch(`${API_BASE}/ocr/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ limit }),
+  });
+  if (!res.ok) throw await apiError(res, '开始识别失败');
+  return await res.json();
+}
+
+export async function recogniseOne(path: string): Promise<{ success: boolean; error?: string }> {
+  const res = await authFetch(`${API_BASE}/ocr/recognise`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw await apiError(res, '识别失败');
+  return await res.json();
+}
+
+export async function stopOcr(): Promise<{ running: boolean }> {
+  const res = await authFetch(`${API_BASE}/ocr/stop`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, '停止识别失败');
+  return await res.json();
+}
+
 export async function fetchIndexSkipped(): Promise<IndexSkipped> {
   const res = await authFetch(`${API_BASE}/settings/index_skipped`);
   if (!res.ok) throw await apiError(res, '读取跳过列表失败');
@@ -1696,6 +1793,17 @@ export async function fetchShares(): Promise<{ shares: Share[]; count: number }>
   const res = await authFetch(`${API_BASE}/shares`);
   if (!res.ok) throw new Error('加载分享列表失败');
   return res.json();
+}
+
+export async function purgeShares(ids?: string[]): Promise<number> {
+  const res = await authFetch(`${API_BASE}/shares/purge`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ids ? { ids } : {}),
+  });
+  if (!res.ok) throw new Error('清理失败');
+  const body = await res.json() as { removed?: number };
+  return body.removed ?? 0;
 }
 
 export async function revokeShare(id: string): Promise<void> {

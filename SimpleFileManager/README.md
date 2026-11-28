@@ -44,6 +44,8 @@
 - [x] LanceDB 向量库 + FTS5 关键词索引
 - [x] 混合检索：BM25 关键词 + 向量语义双路召回融合
 - [x] 一键「AI 总结」：LLM 基于命中文件生成回答
+- [x] 扫描件识别（OCR）：扫描件 PDF 和拍成照片的合同，认完就能搜（照片要不要认，可开关）
+      （纯 CPU，认一页约 0.8 秒；默认关着，在设置里开）
 
 ### 4. AI 问答 (RAG)
 - [x] 基于文件内容的问答
@@ -152,6 +154,10 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python run.py                      # http://localhost:8000
+
+# 扫描件识别（可选，纯 CPU）：不装也能跑，只是扫描件认不了
+pip install onnxruntime rapidocr-onnxruntime
+# 渲染 PDF 页面需要 poppler（Debian/Ubuntu: apt install poppler-utils）
 
 # 前端（新开终端）
 cd frontend
@@ -298,6 +304,16 @@ python3 scripts/restore.py <归档> [目标目录]
 | GET | `/api/plans` | 计划列表 |
 | POST | `/api/plans/{id}/approve` | 批准计划 |
 | POST | `/api/plans/{id}/execute` | 执行计划 |
+
+### 扫描件识别
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/ocr/status` | 认了多少、还剩多少、引擎在不在、认过哪些文件 |
+| GET | `/api/ocr/document?path=` | 看看某个文件被认成了什么 |
+| POST | `/api/ocr/start` | 开始认（管理员） |
+| POST | `/api/ocr/recognise` | 点名认某一个文件（管理员） |
+| POST | `/api/ocr/pause` / `/resume` / `/stop` | 停下来 / 接着来 / 停 |
 
 ### 整理 / 日报 / 设置 / 认证
 | 方法 | 路径 | 说明 |

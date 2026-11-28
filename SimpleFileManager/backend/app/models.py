@@ -132,6 +132,17 @@ class AppSettings(BaseModel):
     # "HH:MM-HH:MM"; "all" lets it run to the end.
     image_index_enabled: bool = False
     image_index_window: str = "09:00-09:30"
+    # Recognising the words on a scanned document uses the same cores as
+    # the model, so it gets the picture index's treatment: off by
+    # default, and run in a window rather than all day. The window is
+    # "HH:MM-HH:MM"; "all" lets it run to the end.
+    ocr_enabled: bool = False
+    ocr_window: str = "all"
+    # Photographs are read too, but only the ones that look like a
+    # document: a meeting photographed on a phone is worth reading, a
+    # sunset is not. Turning this off leaves the pictures alone
+    # altogether.
+    ocr_images: bool = True
     max_context_tokens: int = 32768
     # Ceiling on a single model reply. Left unset, llama-server generates until
     # EOS or until it exhausts the slot's context, which in the agent loop

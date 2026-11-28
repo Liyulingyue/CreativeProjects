@@ -162,3 +162,49 @@ class TestALinkFollowsItsFile:
         public = client.get(f"/api/share/{share_id}")
         assert public.status_code == 200, public.text
         assert public.json()["name"] == "搬走的文件.txt"
+
+
+# ---- clearing the dead ones off the list ----
+
+
+def test_the_dead_shares_can_be_cleared_off_the_list(tree):
+    """The list keeps what was shared and when, so it grows for ever
+    unless somebody can clear it.
+
+    The links that have been stopped are already no use; only the
+    record of them is left.
+    """
+    res = client.post("/api/shares", json={"path": str(tree.resolve()), "expiry_days": 1})
+    sid = res.json()["id"]
+
+    # Stop it, the way the interface does.
+    res = client.delete(f"/api/shares/{sid}")
+    assert res.status_code == 200, res.text
+
+    res = client.get("/api/shares")
+    assert any(s["id"] == sid for s in res.json()["shares"]), "停掉的链接应该还留着记录"
+
+    # Now clear the records.
+    res = client.request("DELETE", "/api/shares/purge", json={"ids": [sid]})
+    assert res.status_code == 200, res.text
+    assert res.json()["removed"] == 1, res.text
+
+    res = client.get("/api/shares")
+    assert not any(s["id"] == sid for s in res.json()["shares"]), "记录还在列表上"
+
+
+def test_clearing_without_ids_takes_the_ones_that_are_not_working(tree):
+    """Everything that has been stopped or has expired."""
+    dead = client.post("/api/shares", json={"path": str(tree.resolve()), "expiry_days": 1}).json()["id"]
+    client.delete(f"/api/shares/{dead}")
+
+    # A share that is still working must survive.
+    alive = client.post("/api/shares", json={"path": str(tree.resolve()), "expiry_days": 30}).json()["id"]
+
+    # No ids at all means "all of them that are not working".
+    res = client.request("DELETE", "/api/shares/purge", json={})
+    assert res.status_code == 200, res.text
+
+    ids = [s["id"] for s in client.get("/api/shares").json()["shares"]]
+    assert dead not in ids, "停掉的还在"
+    assert alive in ids, "还在生效的被误删了"

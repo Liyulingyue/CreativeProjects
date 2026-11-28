@@ -16,6 +16,7 @@ const PAGES = [
   { path: '/digest', name: '日报' },
   { path: '/trash', name: '回收站' },
   { path: '/duplicates', name: '重复文件' },
+  { path: '/uploads', name: '上传记录' },
   { path: '/favorites', name: '收藏' },
   { path: '/shares', name: '共享链接' },
   { path: '/settings', name: '设置' },
@@ -25,7 +26,7 @@ export default {
   name: '每个页面都打得开',
   tests: [
     {
-      name: '十二个页面都渲染出来，也不报错',
+      name: '十三个页面都渲染出来，也不报错',
       async fn(page) {
         const problems = []
 

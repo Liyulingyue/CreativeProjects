@@ -285,6 +285,12 @@ def _follow_the_move(src: Path, dest: Path) -> None:
         state.get_share_store().rename(str(src), str(dest))
     except Exception:  # noqa: BLE001
         log.warning("the share links did not follow the move", exc_info=True)
+    try:
+        # What the OCR read is about the file, not about its name, so
+        # it moves with it.
+        state.get_ocr_store().rename(str(src), str(dest))
+    except Exception:  # noqa: BLE001
+        log.warning("the recognised text did not follow the move", exc_info=True)
 
 
 @fs.post("/move")
@@ -509,6 +515,13 @@ def delete(req: DeleteRequest) -> FileOperation:
             except Exception:
                 log.warning("could not forget the versions of %s", target,
                             exc_info=True)
+            # Nor the words the OCR read out of it: the file is gone,
+            # and so is anything that was read out of it.
+            try:
+                state.get_ocr_store().forget(str(target))
+            except Exception:
+                log.warning("could not forget the recognised text of %s",
+                            target, exc_info=True)
             return FileOperation(success=True, message="已永久删除", path=str(target))
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"删除失败：{e}")

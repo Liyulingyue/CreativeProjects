@@ -126,6 +126,25 @@ def update_share(share_id: str, req: UpdateShareRequest, _admin=Depends(require_
     return share
 
 
+class PurgeShares(BaseModel):
+    # None means "all of them that are not working"; an empty list
+    # means "none of them".
+    ids: Optional[list[str]] = None
+
+
+@shares.delete("/purge")
+def purge_shares(body: PurgeShares | None = None, _admin=Depends(require_admin)) -> dict:
+    """Take the shares that are no longer working off the list.
+
+    The list keeps what was shared and when, so it grows for ever
+    unless somebody can clear it. Without `ids`, everything that has
+    been stopped or has expired goes.
+    """
+    ids = body.ids if body else None
+    removed = _store().purge(ids)
+    return {"success": True, "removed": removed}
+
+
 @shares.delete("/{share_id}")
 def revoke_share(share_id: str, _admin=Depends(require_admin)) -> dict:
     """Stop a share working, now."""

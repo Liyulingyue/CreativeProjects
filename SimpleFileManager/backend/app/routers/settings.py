@@ -24,8 +24,10 @@ def update_settings(updates: dict, _admin=Depends(require_admin)) -> AppSettings
     # A window that does not parse is treated as all-day, which for the
     # picture index means it never stops. Better to say so than to accept
     # a setting that quietly behaves the opposite of what was asked.
-    window = updates.get("image_index_window")
-    if window is not None and window != ACTIVE_HOURS_ALL:
+    for key in ("image_index_window", "ocr_window"):
+        window = updates.get(key)
+        if window is None or window == ACTIVE_HOURS_ALL:
+            continue
         # The same rule the scheduler applies: a window the scheduler
         # would refuse must not be accepted here either, or the setting
         # would be taken and then quietly replaced.

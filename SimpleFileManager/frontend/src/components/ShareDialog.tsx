@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { createShare, type Share } from '../api';
+import { copyToClipboard } from '../clipboard';
 import { Icon } from './ui/Icon';
 
 interface ShareDialogProps {
@@ -51,12 +52,14 @@ export function ShareDialog({ path, name, isDir, onClose, onCreated }: ShareDial
   };
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(shareUrl);
+    const ok = await copyToClipboard(shareUrl);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('复制失败，请手动选中链接');
+    } else {
+      // The link is in the box right above; say so rather than just
+      // "it failed".
+      setError('这个浏览器不让自动复制，点一下上面的链接框（会全选），复制走就行');
     }
   };
 
