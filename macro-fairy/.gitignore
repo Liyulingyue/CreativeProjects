@@ -1,0 +1,54 @@
+# ---------------------------------------------------------------- Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.env
+
+# ---------------------------------------------------------------- 编辑器前端
+editor/node_modules/
+editor/dist/
+editor/.vite/
+*.tsbuildinfo
+
+# ---------------------------------------------------------------- 用户资产（不入库）
+# 任务 = 你的流程（你的游戏、你的界面、你的账号），不是软件的一部分。
+# 别人的任务长得跟你的不一样，模板素材也各有各的 → 整目录不入库。
+tasks/*.json
+!tasks/.gitkeep
+# 迁移前的原件备份（macrofairy migrate 留的）
+tasks/*.bak
+
+# ---------------------------------------------------------------- 运行产物
+# 抓屏 / 录制帧：体积大、每次跑都在变，不入库
+shots/
+
+# 模板是各游戏自己的美术素材，不入库（只保留目录占位）
+assets/*
+!assets/.gitkeep
+
+# OCR 模型缓存（paddleocr / rapidocr 首次运行会下载）
+models/
+.paddleocr/
+
+# ---------------------------------------------------------------- 缓存 / 日志
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+
+# ---------------------------------------------------------------- IDE / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/

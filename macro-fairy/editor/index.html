@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>macro-fairy 任务编辑器</title>
+</head>
+<body>
+  <!-- ============================== 顶栏 ============================== -->
+  <header class="topbar">
+    <div class="brand">macro<span>-</span>fairy</div>
+    <span class="brand-sub">自动化流程编排</span>
+    <span class="sep"></span>
+    <select id="task-picker" title="选择任务"></select>
+    <button id="btn-delete" class="ghost" title="删除当前任务">🗑</button>
+    <span class="sep"></span>
+    <button id="btn-record" class="record" title="录一段真实操作，录完自动追加进当前任务（可反复录）">● 录制追加</button>
+    <span class="spacer"></span>
+    <span id="status" class="status"></span>
+    <button id="btn-save" class="primary">保存</button>
+    <button id="btn-validate">校验</button>
+    <button id="btn-run" class="run">▶ 运行</button>
+    <button id="btn-stop" disabled>■ 停止</button>
+  </header>
+
+  <div id="record-banner" class="record-banner hidden">
+    <span class="dot"></span> 录制中 <b id="rec-time">0:00</b>
+    · 已记录 <b id="rec-count">0</b> 个事件（点击 <b id="rec-clicks">0</b>）
+    <button id="btn-rec-stop" class="danger">■ 结束录制</button>
+    <span class="hint">现在去目标窗口正常操作，这里的操作会被记录；截屏会自动保存</span>
+  </div>
+
+  <!-- ============================== 外壳 ============================== -->
+  <div class="shell">
+    <nav class="rail">
+      <div class="rail-title">页面</div>
+      <button class="rail-btn active" data-view="overview"><span class="ri">▤</span><span>总览</span></button>
+      <button class="rail-btn" data-view="editor"><span class="ri">✎</span><span>编排</span></button>
+      <button class="rail-btn" data-view="run"><span class="ri">▶</span><span>运行</span></button>
+      <button class="rail-btn" data-view="help"><span class="ri">?</span><span>帮助</span></button>
+      <div class="rail-foot">
+        <button id="btn-new" class="primary">＋ 新建任务</button>
+      </div>
+    </nav>
+
+    <main class="views">
+      <!-- ------------------------- 页面 1：总览 ------------------------- -->
+      <section id="view-overview" class="view">
+        <div class="page-head">
+          <div>
+            <h1>任务总览</h1>
+            <p class="sub">挑一个任务进「编排」，或者从零新建一张空的节点表。</p>
+          </div>
+          <div class="page-actions">
+            <button id="btn-new-2" class="primary">＋ 新建任务</button>
+            <button id="btn-record-2" class="record">● 录制新任务</button>
+          </div>
+        </div>
+        <div id="task-cards" class="cards"></div>
+      </section>
+
+      <!-- ------------------------- 页面 2：编排 ------------------------- -->
+      <section id="view-editor" class="view nopad hidden">
+        <!-- 常驻任务状态条：任务本身就是主体，取材动作可以随时用 -->
+        <div class="taskbar">
+          <div class="tb-left">
+            <b id="tb-title">未加载任务</b>
+            <span id="tb-kind" class="badge"></span>
+            <div id="tb-stats" class="tb-stats"></div>
+          </div>
+          <div class="tb-right">
+            <span class="tb-hint" id="tb-target-hint">取材（作用于选中的步骤/节点）：</span>
+            <button id="btn-shot" class="mini" title="抓当前屏幕 → 在画面上拖框 → 作为条件模板">📷 抓屏</button>
+            <button id="btn-import" class="mini" title="导入一张图片 → 作为条件模板">🖼 导入图片</button>
+            <button id="btn-rec-node" class="mini" title="录一小段 → 用它重新配置选中的步骤/节点">● 录一段</button>
+            <button id="btn-append" class="mini" title="把之前录的一段追加进当前任务（任务级）">⚡ 从录制追加</button>
+          </div>
+        </div>
+
+        <div class="layout">
+          <aside class="col col-left">
+            <section class="panel grow">
+              <h2>流程顺序表 <span class="hint" id="flow-table-hint"></span></h2>
+              <div id="flow-table" class="tbl-wrap"></div>
+              <div id="flow-table-foot" class="tbl-foot"></div>
+            </section>
+            <section class="panel">
+              <h2>截图 / 模板</h2>
+              <div id="shots" class="thumbs"></div>
+              <div class="timeline-tip">点一张图放到「画面」，然后在图上拖框</div>
+            </section>
+          </aside>
+
+          <section class="col col-mid">
+            <div class="panel grow">
+              <h2>
+                画面
+                <span id="canvas-hint" class="hint"></span>
+                <span id="mode-switch" class="mode-switch"></span>
+              </h2>
+              <div id="canvas-wrap" class="canvas-wrap">
+                <canvas id="canvas"></canvas>
+                <div id="canvas-empty" class="empty">
+                  从左侧选一张截图（或「抓屏」截当前屏幕）<br>
+                  然后在图上<b>拖框</b>裁模板 / 设识别区域
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <aside class="col col-right">
+            <section class="panel grow">
+              <h2 id="inspector-title">任务</h2>
+              <div id="inspector" class="inspector"></div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ------------------------- 页面 3：运行 ------------------------- -->
+      <section id="view-run" class="view hidden">
+        <div class="page-head">
+          <div>
+            <h1>运行</h1>
+            <p class="sub" id="run-sub">把任务丢出去跑一遍，日志实时回传。</p>
+          </div>
+          <div class="page-actions">
+            <button id="btn-run-2" class="run">▶ 运行当前任务</button>
+            <button id="btn-stop-2" class="danger" disabled>■ 停止</button>
+          </div>
+        </div>
+        <div class="run-grid">
+          <div class="panel grow">
+            <h2>运行日志</h2>
+            <pre id="log" class="log"></pre>
+          </div>
+          <aside class="col">
+            <section class="panel">
+              <h2>快捷键</h2>
+              <div class="key-list">
+                <div class="key-row"><kbd>F12</kbd><span>急停（终止正在跑的任务）</span></div>
+                <div class="key-row"><kbd>F11</kbd><span>暂停 / 继续</span></div>
+                <div class="key-row"><kbd>F10</kbd><span>结束录制</span></div>
+                <div class="key-row"><kbd>Esc</kbd><span>感知超时的兜底键（回入口重同步）</span></div>
+              </div>
+            </section>
+            <section class="panel grow">
+              <h2>排错提示</h2>
+              <div class="hint" style="line-height:1.9">
+                · 「模板没命中」→ 回到编排页，把阈值调低，或重新裁一张更有纹理的模板<br>
+                · 「一直超时」→ 条件要等的元素还没出现，检查是否需要更长 timeout<br>
+                · 「页面切换失败」→ 给切换步骤加双条件：锚 A 消失 + 锚 B 出现<br>
+                · 全程无响应 → 确认游戏是<b>无边框窗口</b>，且脚本与游戏同权限运行
+              </div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ------------------------- 页面 4：帮助 ------------------------- -->
+      <section id="view-help" class="view hidden">
+        <div class="page-head">
+          <div>
+            <h1>使用指南</h1>
+            <p class="sub">任务 = 一张可反复编辑的表。录入只是往里填料的方式之一。</p>
+          </div>
+        </div>
+        <div class="help-cols">
+          <section class="panel">
+            <h2>核心：任务是主体，取材是手段</h2>
+            <p class="hint">打开一个任务，它就是<b>一张表</b>（步骤表或节点表）——
+              你可以一直改、一直加、一直删。往表里填料有<b>好几种方式</b>，
+              随时可用、用多少次都行。</p>
+            <ul class="help-list">
+              <li><b>手写</b>：表底部「＋ 添加步骤 / ＋ 新节点」</li>
+              <li><b>抓屏</b>：📷 抓屏 → 在画面上拖框 → 配成条件模板</li>
+              <li><b>导入图片</b>：🖼 导入图片 → 直接当条件模板</li>
+              <li><b>录一段</b>：● 录一段 → 录到的<b>完整一段</b>变成这个节点的动作（组合动作）</li>
+              <li><b>追加录制</b>：● 录制追加 → 录完追加进当前任务（任务级）</li>
+              <li><b>翻旧账</b>：⚡ 从录制追加 → 挑一段之前的录制追加进来</li>
+            </ul>
+            <p class="hint">前三样是<b>配置节点</b>的手段，不是初始化流程的手段：
+              先有任务、先有节点，再去配它。没选中节点时它们会退回成任务级动作。</p>
+          </section>
+          <section class="panel">
+            <h2>条件：点击 / 识别 / 感知</h2>
+            <p class="hint">每个步骤都能挂一个<b>条件</b>——执行动作前先等它成立。
+              条件是<b>一组条件项</b>，三类：</p>
+            <ul class="help-list">
+              <li><b>识别</b>：模板出现 / 文字出现 / 色块出现</li>
+              <li><b>感知</b>：模板消失 / 画面连续几帧不变 / 画面有变化</li>
+              <li><b>触发</b>：先点一下（点掉弹窗，然后等它消失）</li>
+            </ul>
+            <p class="hint">多项之间可以「<b>全部成立</b>」或「<b>任一成立</b>」；
+              超时后可以跳过这一步或中止整个任务。</p>
+          </section>
+          <section class="panel">
+            <h2>① 建一个任务，往里填料</h2>
+            <ol class="help-list">
+              <li>「总览」页 → <b>＋ 新建任务</b>（一张空的节点表）</li>
+              <li>「编排」页 → 底部<b>＋ 新节点</b>，或直接「● 录一段」让它自己长出来</li>
+              <li>点<b>节点名</b>或 ✎ → 弹窗里改名称 / 动作 / 条件 / 转移</li>
+              <li>画面上：<b>配模板</b>模式拖框 = 裁条件模板；<b>配坐标</b>模式点一下 = 配点击坐标</li>
+              <li>「运行」页 → ▶ 运行，看日志验证</li>
+            </ol>
+          </section>
+          <section class="panel">
+            <h2>② 让流程「看得懂」页面</h2>
+            <p class="hint">每个步骤都可以挂一个条件：执行前先在屏幕上等它成立，
+              等不到就按超时策略跳过或中止。</p>
+            <ol class="help-list">
+              <li>在流程顺序表里选中步骤 → 编辑弹窗 → 「条件」</li>
+              <li>切到「裁条件」模式，在截图上拖框 → 自动加一条「模板出现」</li>
+              <li>条件项可以再加：文字 / 色块 / 模板消失 / 画面稳定 / 先点一下</li>
+            </ol>
+          </section>
+          <section class="panel">
+            <h2>③ 状态条：一眼看出哪里还没加固</h2>
+            <p class="hint">顶部状态条实时统计当前任务：多少节点、多少有条件、
+              多少还「无条件」直接执行。带颜色的小标签可以直接点，
+              点了就跳到出问题的那个节点。</p>
+            <p class="hint">它不是一次性的进度条——任务随时可以继续改、
+              继续录、继续追加，状态条也跟着变。</p>
+          </section>
+          <section class="panel">
+            <h2>④ 只有一种模型：节点图</h2>
+            <p class="hint">任务 = 一串节点，节点 = <b>动作 + 条件 + 转移</b>。
+              从 entry 的候选节点开始，等其中一个「就绪」就执行它，然后转到 next。</p>
+            <ul class="help-list">
+              <li>没有条件 → 立刻就绪 → 线性的一串动作</li>
+              <li>有条件 → 等条件成立 → 「等到了再做」</li>
+              <li>条件超时 → <b>next</b>（跳过）/ <b>fallback</b>（回入口）/ <b>abort</b>（中止）</li>
+            </ul>
+            <p class="hint">以前的三种模型（事件流 / 感知流程 / 录制产物）都是它的特例，
+              载入时会自动迁移成节点图。</p>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- 轻量模态框：输入 / 确认 -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="modal-title">输入</h3>
+      <div class="modal-body">
+        <input id="modal-input" type="text" autocomplete="off" />
+        <div id="modal-note" class="hint" style="margin-top:8px"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="modal-cancel">取消</button>
+        <button id="modal-ok" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 富模态框：步骤编辑 / 新建任务 -->
+  <div id="dialog" class="modal hidden">
+    <div class="modal-card wide">
+      <h3 id="dialog-title">编辑</h3>
+      <div id="dialog-body" class="modal-body"></div>
+      <div class="modal-actions">
+        <button id="dialog-cancel">取消</button>
+        <button id="dialog-ok" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

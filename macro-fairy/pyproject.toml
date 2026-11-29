@@ -1,0 +1,26 @@
+[project]
+name = "macrofairy"
+version = "1.0.0"
+description = "按键精灵式自动化框架：键鼠录制 + 屏幕特征感知 + JSON 任务管线 + 可视化编辑器"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "opencv-python",
+    "pydirectinput",
+    "pynput",
+    "bettercam; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+ocr = ["paddlepaddle", "paddleocr"]
+
+[project.scripts]
+macrofairy = "macrofairy.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["macrofairy"]

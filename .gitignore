@@ -10,6 +10,7 @@ __pycache__/
 .env
 references/
 .agents/
+.zcode/
 
 
 # generated part previews / STL from generators/demo.py
