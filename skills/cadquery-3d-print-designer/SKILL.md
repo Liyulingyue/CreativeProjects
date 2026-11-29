@@ -5,9 +5,9 @@ description: Parameterized 3D printing design pipeline using CadQuery (CSG) + Py
 
 # CadQuery 3D Print Designer
 
-A specialized workflow for generating parametric 3D models for additive manufacturing (3D printing) **and** for modifying existing Bambu Studio / OrcaSlicer 3MF projects in place. Combines three engines, each used for the one thing it does best:
+A specialized workflow for generating parametric 3D models for additive manufacturing (3D printing) **and** for modifying existing Bambu Studio / OrcaSlicer 3MF projects in place. Combines three libraries, each used for the one thing it does best:
 
-| Engine | Job |
+| Library | Job |
 | --- | --- |
 | **CadQuery** | Parameterised CSG geometry generation (screw bosses, grilles, ribs, enclosures) |
 | **PyVista** | Off-screen multi-view preview rendering (PNG) of the resulting solids |
@@ -40,7 +40,7 @@ for a one-off request.** That only happens when the user asks for it. The
 engines and the existing generators are not a starting point to be reshaped
 per task.
 
-## Architecture: Three Engines, Not One
+## Architecture: Three Libraries, Not One
 
 There are two distinct pipelines. Use the one that fits the task; do not mix them.
 
@@ -407,13 +407,31 @@ python -m pipeline.three_mf_demo      # 3MF round-trip demo
 
 ## Layering
 
-The skill has three layers, and the dependency only ever points one way:
+Three layers, and the dependency only ever points one way:
 
 ```
-checks/     the runners          ──▶  examples/   generators
-                                    ──▶  pipeline/   engines
-examples/   self-contained generators  ──▶  pipeline/   engines
+checks/     the runners          ──▶  examples/   the part layer
+                                    ──▶  pipeline/   the method layer
+examples/   the part layer            ──▶  pipeline/   the method layer
 ```
+
+The split is one of **abstraction level**, not of generality:
+
+- **`pipeline/` — the method layer.** Code about *how* to work with
+  geometry: `verify()` (is this solid printable?), `render()` (how do I
+  look at it?), `load()` / `write_3mf()` (how do I move it in and out of a
+  slicer project?), the lattice maths. Nothing in here knows what part it
+  is making — it would be equally at home on a bracket.
+- **`examples/` — the part layer.** Code about *what* to make: one
+  parameterised recipe per family of parts (a vent panel, a LEGO-compatible
+  baseplate, a clothes-hook tip cap). Each file encodes one family's
+  geometry and parameters, and knows nothing about its siblings.
+- **`checks/` — the runners.** Purely mechanical: discovery and execution.
+  No part knowledge at all.
+
+The one-line test: **would this code still make sense for a completely
+different part?** If yes, it is method. If it encodes one family's shape,
+it is a part.
 
 **`examples/` contains nothing but self-contained generators.** No file in
 it imports another file in it, and each one is a complete unit you can copy
@@ -429,18 +447,20 @@ adding one file and touching nothing else**. There is no registry to
 forget to update.
 
 `pipeline/` is a **leaf**: no module in it may import `examples/`, at runtime
-or otherwise. The engines are generic machinery — lattice maths, the
-analytic-volume oracle, the manifold gate, the renderer, the 3MF round-trip
-— and they must be testable without dragging in any one generator.
+or otherwise. The method layer must be testable without dragging in any one
+part — the volume oracle is checked against a solid built by the method
+layer's own `slotted_plate()`, so the method proves itself with no part in
+sight.
 
 That is why the tests are split:
 
 | suite | what it proves |
 | --- | --- |
-| `pipeline/selftest.py` | the engines are correct on their own (the oracle is checked against a solid built by the engine's own `slotted_plate()`) |
-| `checks/selftest.py` | each generator produces a verified, watertight solid — discovered, not listed |
+| `pipeline/selftest.py` | the method layer is correct on its own (the oracle is checked against a solid built by the method layer's own `slotted_plate()`) |
+| `checks/selftest.py` | each part recipe produces a verified, watertight solid — discovered, not listed |
 
 `run_tests.py` at the skill root runs all of it and returns one exit code.
+
 
 ## Dependencies
 

@@ -4,9 +4,9 @@
 
 ## 这是什么
 
-一个用于 **3D 打印参数化建模** **和** **就地修改拓竹/Orca 3MF 项目** 的工作流 skill，结合三个开源引擎，每个引擎只做自己最擅长的事：
+一个用于 **3D 打印参数化建模** **和** **就地修改拓竹/Orca 3MF 项目** 的工作流 skill，结合三个开源库，每个库只做自己最擅长的事：
 
-| 引擎 | 职责 |
+| 库 | 职责 |
 | --- | --- |
 | **CadQuery** | 参数化 CSG 几何生成（螺丝柱、栅格、筋板、外壳） |
 | **PyVista** | 基于 VTK 的离屏多视角渲染（PNG 预览） |
@@ -76,7 +76,7 @@ output.3mf <─ 重新打包：除了改过的文件，原 ZIP 其余字节原�
 下次就得从头重写一遍。
 
 **不要为了一个一次性需求去重构 skill**（目录结构、自测框架、分层约定、文档）。
-重构只在用户明确要求时做。引擎和已有生成器不是每个任务都该重新摆一遍的东西。
+重构只在用户明确要求时做。方法层和已有的零件配方不是每个任务都该重新摆一遍的东西。
 
 ## 30 秒上手
 
@@ -158,7 +158,7 @@ print(blade)
   用两个轮廓之间的环从上下两面切掉。
 - **宽度剖面的采样点必须单调递增**：一旦乱序，PCHIP 的二分查找会静默出错，轮廓会自己折回去。
 
-`checks.demo` 会把每个生成器的展示件渲染到 `out/`；`checks.selftest` 跑每个生成器自带的检查，`pipeline.selftest` 单独验证引擎。
+`checks.demo` 会把每个零件配方的展示件渲染到 `out/`；`checks.selftest` 跑每个配方自带的检查，`pipeline.selftest` 单独验证方法层。
 
 ## 美团 LongCat logo（三种构建方式）
 
@@ -215,10 +215,23 @@ parts["cat_head"].save("cat_head.stl")
 ## 分层（依赖只能单向）
 
 ```
-checks/     运行器        ──▶  examples/   生成器
-                          ──▶  pipeline/   引擎
-examples/   自成体系的生成器  ──▶  pipeline/   引擎
+checks/     运行器        ──▶  examples/   零件层
+                          ──▶  pipeline/   方法层
+examples/   零件层            ──▶  pipeline/   方法层
 ```
+
+分界线是**抽象层次**，不是"通用与否"：
+
+- **`pipeline/` —— 方法层。** 讲的是**怎么**跟几何打交道：`verify()`（这个实体能不能打印？）、
+  `render()`（怎么看它？）、`load()` / `write_3mf()`（怎么在切片工程里进出？）、
+  栅格数学。这里没有一个函数知道自己在造什么零件 —— 拿去做个支架也一样成立。
+- **`examples/` —— 零件层。** 讲的是**做什么**零件：每个文件是某一族零件的参数化配方
+  （带孔机箱板、乐高兼容底板、衣架钩尖保护套），编码的是这一族的几何和参数，
+  对同层的其他文件一无所知。
+- **`checks/` —— 运行器。** 纯机械：发现 + 执行，一点零件知识都没有。
+
+一句话判据：**这段代码换个完全不同的零件还成立吗？** 成立 → 方法层；
+它编码的是某一族零件的形状 → 零件层。
 
 **`examples/` 里只有自成一体的生成器。** 里面没有任何文件 import 另一个文件，
 每个文件都是一个可以直接拷走用的完整单元：
@@ -227,31 +240,31 @@ examples/   自成体系的生成器  ──▶  pipeline/   引擎
 - 它自己的检查（模块级 `t_*` 函数）
 - 一个 `demo(outdir)` 函数，渲染自己的展示件
 
-**没有任何地方维护"生成器清单"。** `checks/` 按约定发现它们 ——
-有 `demo()` 的模块就算生成器 —— 所以**加一个生成器 = 加一个文件，别的地方一行都不用动**，
+**没有任何地方维护"配方清单"。** `checks/` 按约定发现它们 ——
+有 `demo()` 的模块就算一个配方 —— 所以**加一个配方 = 加一个文件，别的地方一行都不用动**，
 没有注册表会忘记更新。
 
 `pipeline/` 是**叶子层**：里面任何模块都**不许** import `examples/`（运行时也不行）。
-引擎是通用机械 —— 栅格数学、解析体积预言机、流形闸门、渲染器、3MF round-trip ——
-必须能脱离任何一个生成器单独测试。
+方法层必须能脱离任何一个零件单独测试 —— 解析体积预言机拿方法层自己的
+`slotted_plate()` 造出来的实体对照，所以方法层自己就成立，不需要零件在场。
 
 所以测试拆开：
 
 | 自测套件 | 证明什么 |
 | --- | --- |
-| `pipeline/selftest.py` | 引擎自己对（解析体积预言机拿引擎自己的 `slotted_plate()` 造出来的实体对照） |
-| `checks/selftest.py` | 每个生成器都产出通过校验的水密实体 —— 靠发现，不靠清单 |
+| `pipeline/selftest.py` | 方法层自己对（解析体积预言机拿方法层自己的 `slotted_plate()` 造出来的实体对照） |
+| `checks/selftest.py` | 每个零件配方都产出通过校验的水密实体 —— 靠发现，不靠清单 |
 
 根目录 `run_tests.py` 一次跑完所有，返回一个退出码。
 
 常用命令：
 
 ```bash
-python run_tests.py                   # 全部：引擎自测 + 生成器自测 + 3MF 自测
-python -m pipeline.selftest           # 只跑引擎自测
-python -m checks.selftest             # 只跑生成器自测
+python run_tests.py                   # 全部：方法层自测 + 零件层自测 + 3MF 自测
+python -m pipeline.selftest           # 只跑方法层自测
+python -m checks.selftest             # 只跑零件层自测
 python -m pipeline.three_mf_selftest  # 3MF round-trip 自测
-python -m checks.demo                 # 渲染所有生成器的展示件到 out/
+python -m checks.demo                 # 渲染所有零件配方的展示件到 out/
 python -m pipeline.three_mf_demo      # 3MF round-trip 演示
 ```
 
@@ -274,16 +287,16 @@ python -m pipeline.three_mf_demo      # 3MF round-trip 演示
 | `CONTRIBUTING.md` | 什么该放进 `examples/`、什么不该（写给想扩展的人） |
 | `pipeline/core.py` | 栅格排布 / 流形校验 / 解析体积公式 |
 | `pipeline/render.py` | PyVista 多视角渲染 |
-| `pipeline/three_mf.py` | 3MF round-trip 引擎（trimesh + 字节级 XML + zipfile） |
+| `pipeline/three_mf.py` | 3MF round-trip 引擎（trimesh + 字节级 XML + zipfile）—— 方法层 |
 | `pipeline/_testing.py` | 各套自测共用的小测试框架 |
-| `pipeline/selftest.py` | **引擎**自测（不依赖 examples） |
+| `pipeline/selftest.py` | **方法层**自测（不依赖 examples） |
 | `pipeline/three_mf_selftest.py` | 3MF round-trip 自测（不依赖 examples） |
 | `pipeline/three_mf_demo.py` | 3MF round-trip 演示（不依赖 examples） |
-| `checks/_discover.py` | 按约定发现生成器（有 `demo()` 的模块） |
-| `checks/selftest.py` | **生成器**自测运行器（跑每个生成器自带的 `t_*`） |
-| `checks/demo.py` | 渲染运行器（调每个生成器自带的 `demo()`） |
-| `run_tests.py` | 一次跑完引擎 + 生成器 + 3MF 自测 |
-| `examples/grid_panel.py` | 单向穿孔板生成器 |
+| `checks/_discover.py` | 按约定发现零件配方（有 `demo()` 的模块） |
+| `checks/selftest.py` | **零件层**自测运行器（跑每个配方自带的 `t_*`） |
+| `checks/demo.py` | 渲染运行器（调每个配方自带的 `demo()`） |
+| `run_tests.py` | 一次跑完方法层 + 零件层 + 3MF 自测 |
+| `examples/grid_panel.py` | 单向穿孔板配方 |
 | `examples/ribbed_plate.py` | 双向栅格（带基板、永为单体） |
 | `examples/hanger_hook.py` | 衣架挂钩末端保护套 + 参考挂钩 |
 | `examples/blade.py` | 一体成型乒乓球底板（PCHIP 轮廓 / 斜接偏移 / 圆角边缘） |
@@ -291,9 +304,9 @@ python -m pipeline.three_mf_demo      # 3MF round-trip 演示
 | `examples/longcat_logo.py` | 美团 LongCat logo（平板 / 分色 / 3D 鼓头，三种构建） |
 | `examples/lego_baseplate.py` | 乐高风格带凸点底板（参数化尺寸 / 凹圆角 / 顶部倒角 / 3MF 导出） |
 
-每个 `examples/*.py` 都是一个完整单元：**生成器 + 自带的检查（`t_*`）+ 自带的展示（`demo()`）**，
+每个 `examples/*.py` 都是一个完整单元：**零件配方 + 自带的检查（`t_*`）+ 自带的展示（`demo()`）**，
 互相之间零 import，拷出去就能用。
 
-**两个目录的分工**：`pipeline/` 是这个 skill 真正的引擎（校验、渲染、3MF 往返），
-`examples/` 是参考实现的零件生成器。两者都是顶层包，没有 `__init__.py`，
+**两个目录的分工**：`pipeline/` 是这个 skill 的方法层（校验、渲染、3MF 往返），
+`examples/` 是零件层，一族零件一个参数化配方。两者都是顶层包，没有 `__init__.py`，
 直接 `from examples.grid_panel import grid_panel` 这样导入。
