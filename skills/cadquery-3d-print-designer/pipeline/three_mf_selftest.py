@@ -28,7 +28,6 @@ def _cq_module():
 
 import numpy as np
 
-from examples.grid_panel import grid_panel
 from .three_mf import Bundle, ThreeMFError, load
 
 
@@ -183,9 +182,10 @@ def t_bbox_aggregate(tmp: Path):
 def t_replace_mesh_preserves_metadata(tmp: Path):
     p = _make_fixture(tmp)
     b = load(p)
-    grid = grid_panel(40, 20, 3, rib=4, gap=5, direction="u")
+    # a plain cylinder: the engine's fixture must not depend on an example
+    disc = _cq_module().Workplane("XY").circle(10).extrude(3)
     out = tmp / "replaced.3mf"
-    b.replace_mesh(object_id=1, shape=grid, save_as=out)
+    b.replace_mesh(object_id=1, shape=disc, save_as=out)
     assert out.exists()
     # Metadata files must be byte-identical
     with zipfile.ZipFile(out, "r") as z:
@@ -196,7 +196,7 @@ def t_replace_mesh_preserves_metadata(tmp: Path):
     two = new.get_part(object_id=2)
     assert two.size[0] == 10.0  # unchanged: 50..60
     # And the replaced object id=1 should now have many more triangles
-    # than the original 12 (a 40x20 grid with 4mm ribs is lots of slots).
+    # than the original 12 (a tessellated cylinder is not a 12-triangle box).
     one = new.get_part(object_id=1)
     assert one.mesh is not None
     assert len(one.mesh.faces) > 12
@@ -228,9 +228,9 @@ def t_replace_missing_object_raises(tmp: Path):
 def t_add_modifier_appends_object(tmp: Path):
     p = _make_fixture(tmp)
     b = load(p)
-    grid = grid_panel(40, 20, 3, rib=4, gap=5, direction="u")
+    disc = _cq_module().Workplane("XY").circle(8).extrude(2)
     out = tmp / "modifier.3mf"
-    b.add_modifier(shape=grid, save_as=out)
+    b.add_modifier(shape=disc, save_as=out)
     new = load(out)
     parts = new.list_parts()
     ids = sorted(p.object_id for p in parts)

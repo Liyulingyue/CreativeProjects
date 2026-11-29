@@ -137,7 +137,7 @@ ribs.save("cross_grille.stl")
 
 ### Step 1b: Worked Examples
 
-`examples/` holds six complete, working generators. They exist as **reference
+`examples/` holds seven complete, working generators. They exist as **reference
 implementations** — each one shows a different modelling technique — not as
 products. Read the module's own docstring for its parameters; the table below
 only says which technique each one demonstrates.
@@ -150,6 +150,7 @@ only says which technique each one demonstrates.
 | `examples/blade.py` | one-piece table-tennis blade | a width profile → **PCHIP** spline, mitred inward offset for the bevelled rim |
 | `examples/paddle.py` | quick-release table-tennis paddle | a **multi-part assembly** with a dovetail joint and two screws |
 | `examples/longcat_logo.py` | the Meituan LongCat logo, three ways | SVG path parsing, colour splits, a domed 3D head |
+| `examples/lego_baseplate.py` | LEGO-style studded baseplate | a **grid of bosses** fused onto a plate, concave fillet + top chamfer, 3MF export |
 
 ```python
 from examples.hanger_hook import hanger_hook_cap, hanger_hook
@@ -376,10 +377,50 @@ Whether generated from scratch or spliced into a 3MF, every part must be:
 Run the tests:
 
 ```bash
-python -m pipeline.selftest          # CSG generators (CadQuery required)
-python -m pipeline.three_mf_selftest # 3MF round-trip (CadQuery required for shape bridges; trimesh-only paths also covered)
-python -m pipeline.demo               # render the sample parts into out/
+python run_tests.py                   # everything: engine + generator + 3MF suites
+python -m pipeline.selftest           # the engines only (layout / volume / verify / render)
+python -m checks.selftest             # the generators only (each generator's own checks)
+python -m pipeline.three_mf_selftest  # 3MF round-trip (CadQuery required for shape bridges; trimesh-only paths also covered)
+python -m checks.demo                 # render every generator's showcase into out/
+python -m pipeline.three_mf_demo      # 3MF round-trip demo
 ```
+
+## Layering
+
+The skill has three layers, and the dependency only ever points one way:
+
+```
+checks/     the runners          ──▶  examples/   generators
+                                    ──▶  pipeline/   engines
+examples/   self-contained generators  ──▶  pipeline/   engines
+```
+
+**`examples/` contains nothing but self-contained generators.** No file in
+it imports another file in it, and each one is a complete unit you can copy
+out of the repo:
+
+* the generator itself,
+* its own checks, as module-level `t_*` functions,
+* a `demo(outdir)` function that renders its showcase.
+
+Nothing indexes the generators. `checks/` discovers them by convention —
+a module with a `demo()` is a generator — so **adding a generator means
+adding one file and touching nothing else**. There is no registry to
+forget to update.
+
+`pipeline/` is a **leaf**: no module in it may import `examples/`, at runtime
+or otherwise. The engines are generic machinery — lattice maths, the
+analytic-volume oracle, the manifold gate, the renderer, the 3MF round-trip
+— and they must be testable without dragging in any one generator.
+
+That is why the tests are split:
+
+| suite | what it proves |
+| --- | --- |
+| `pipeline/selftest.py` | the engines are correct on their own (the oracle is checked against a solid built by the engine's own `slotted_plate()`) |
+| `checks/selftest.py` | each generator produces a verified, watertight solid — discovered, not listed |
+
+`run_tests.py` at the skill root runs all of it and returns one exit code.
 
 ## Dependencies
 

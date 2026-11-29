@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cadquery as cq
 
@@ -274,3 +275,101 @@ def hanger_hook(
         tip_angle_deg=tip_angle_deg,
     )
     return Hook(shape, stats, params)
+
+
+def t_basic():
+    cap = hanger_hook_cap()
+    assert cap.stats["solids"] == 1
+    assert cap.stats["shells"] == 1
+    assert cap.stats["valid"] is True
+    assert cap.stats["volume"] > 0
+
+
+def t_cavity_fits_the_wire():
+    """The cap must sit on the wire without interference.
+
+    Every point of the wire that the cap covers has to stay outside the
+    cap's material, and the gap between wire and cavity must be positive.
+    """
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN
+
+    cap = hanger_hook_cap()
+    solid = cap.shape.solids().val().wrapped
+
+    def inside(x, y):
+        c = BRepClass3d_SolidClassifier(solid, gp_Pnt(x, y, 0.0), 1e-6)
+        return c.State() == TopAbs_IN
+
+    R = cap.params["hook_r"]
+    wire = cap.params["wire_dia"] / 2
+    a_tip = cap.params["tip_angle_deg"]
+    a_open = a_tip + cap.params["cap_deg"]
+
+    for i in range(41):
+        a = a_tip + (a_open - a_tip) * i / 40
+        base = _arc_pt(R, a)
+        tan = _arc_tangent(a)
+        for s in (-1, 1):
+            # a point on the wire's own surface must not be inside the cap
+            x = base[0] + s * wire * tan[0]
+            y = base[1] + s * wire * tan[1]
+            assert not inside(x, y), f"wire interferes with the cap at {a:.1f} deg"
+            # just outside the wire there must still be clearance
+            x = base[0] + s * (wire + 0.1) * tan[0]
+            y = base[1] + s * (wire + 0.1) * tan[1]
+            assert not inside(x, y), f"no clearance at {a:.1f} deg"
+
+    # the cap has to cover PAST the wire's rounded tip, otherwise it does
+    # not protect anything
+    tip = _arc_pt(R, a_tip)
+    tan = _arc_tangent(a_tip)
+    assert not inside(tip[0], tip[1]), "the wire tip is buried in the cap wall"
+    past = wire + cap.params["clearance"] + 0.2
+    x = tip[0] + past * tan[0]
+    y = tip[1] + past * tan[1]
+    assert inside(x, y), "the cap stops short of the wire tip"
+
+
+def t_rejects_bad_input():
+    for kw in ({"wire_dia": 0}, {"hook_r": 2.0}, {"cap_len": 0},
+               {"wall": 0}, {"clearance": -1}):
+        args = dict(wire_dia=4.0, hook_r=15.0, cap_len=12.0)
+        args.update(kw)
+        try:
+            hanger_hook_cap(**args)
+        except ValueError:
+            continue
+        raise AssertionError(f"{kw} should raise ValueError")
+
+
+def t_scales_with_the_wire():
+    """Thicker wire must give a proportionally bigger cavity."""
+    thin = hanger_hook_cap(wire_dia=3.0)
+    thick = hanger_hook_cap(wire_dia=5.0)
+    assert thick.inner_r > thin.inner_r
+    assert thick.outer_r > thin.outer_r
+    assert thick.stats["volume"] > thin.stats["volume"]
+
+
+def t_reference_builds():
+    h = hanger_hook()
+    assert h.stats["solids"] == 1
+    assert h.stats["valid"] is True
+
+
+# ---------------------------------------------------------------- demo ----
+
+def demo(outdir: str = "out") -> list[Path]:
+    """Render this generator's showcase parts into `outdir`.
+
+    The cap is drawn over the reference hook, so the fit is visible.
+    """
+    from pipeline.render import render
+
+    cap = hanger_hook_cap()
+    hook = hanger_hook()
+    print(cap)
+    return render(cap, "hanger_hook_cap", views=("iso", "side", "top"),
+                  extra=hook.shape, edges=30, outdir=outdir)

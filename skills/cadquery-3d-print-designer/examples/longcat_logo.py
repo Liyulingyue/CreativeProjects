@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import math
 import re
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -99,6 +98,7 @@ _SAMPLES = 24  # curve subdivisions per Bezier segment
 
 
 # ----------------------------------------------------------------- parsing --
+
 def _parse_path(d: str, samples: int = _SAMPLES) -> list[list[tuple[float, float]]]:
     """Parse SVG path data (M/L/C/Q/Z) into a list of closed subpaths."""
     tokens = re.findall(r"[MLCQZ]|-?\d*\.?\d+(?:[eE][-+]?\d+)?", d)
@@ -282,6 +282,7 @@ class HeadSpec:
 
 
 # ------------------------------------------------------- monolithic (flat) --
+
 def longcat_logo(spec: LogoSpec | None = None) -> cq.Workplane:
     """Build the Meituan LongCat logo as a single watertight solid.
 
@@ -323,6 +324,7 @@ def longcat_logo_info(spec: LogoSpec | None = None) -> str:
 
 
 # ------------------------------------------------------------ split (flat) --
+
 def longcat_logo_split(spec: SplitSpec | None = None) -> dict[str, cq.Workplane]:
     """Build the three flat colour components of the Meituan LongCat logo.
 
@@ -366,6 +368,7 @@ def longcat_logo_split(spec: SplitSpec | None = None) -> dict[str, cq.Workplane]
 
 
 # ------------------------------------------------------------- 3D (domed) --
+
 def _ellipsoid(cx: float, cy: float, cz: float,
                rx: float, ry: float, rz: float, n: int = 40) -> cq.Workplane:
     """A general ellipsoid (three independent semi-axes) at (cx, cy, cz).
@@ -477,6 +480,7 @@ def longcat_logo_3d(spec: HeadSpec | None = None) -> dict[str, cq.Workplane]:
 
 
 # ------------------------------------------------------------------ export --
+
 def save_split(
     parts: dict[str, cq.Workplane],
     outdir: str | Path = "out/longcat_split",
@@ -492,72 +496,79 @@ def save_split(
     return written
 
 
-def _model_xml(parts: dict[str, cq.Workplane]) -> str:
-    """Assemble a minimal 3MF model with one object per component."""
-    from pipeline.three_mf import _cq_to_trimesh, _mesh_xml
-
-    objects: list[str] = []
-    items: list[str] = []
-    for i, (name, part) in enumerate(parts.items(), start=1):
-        mesh = _cq_to_trimesh(part)
-        objects.append(
-            f'    <object id="{i}" type="model">\n'
-            f'      <metadatagroup>\n'
-            f'        <metadata name="Name" type="xs:string">{name}</metadata>\n'
-            f'      </metadatagroup>\n'
-            f'{_mesh_xml(mesh, indent="      ")}\n'
-            f'    </object>\n'
-        )
-        items.append(
-            f'    <item objectid="{i}" '
-            f'transform="1 0 0 0 0 1 0 0 0 0 1 0" printable="1"/>\n'
-        )
-
-    return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<model unit="millimeter" xml:lang="en-US" '
-        'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
-        '  <metadata name="Application">opencode longcat_logo</metadata>\n'
-        '  <metadata name="Title">LongCat logo (split, 3 colours)</metadata>\n'
-        '  <resources>\n'
-        + "".join(objects) +
-        '  </resources>\n'
-        '  <build>\n'
-        + "".join(items) +
-        '  </build>\n'
-        '</model>\n'
-    )
-
-
-_CONTENT_TYPES = (
-    '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
-    '  <Default Extension="rels" '
-    'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
-    '  <Default Extension="model" '
-    'ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
-    '</Types>\n'
-)
-
-_RELS = (
-    '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
-    '  <Relationship Target="/3D/3dmodel.model" Id="rel0" '
-    'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
-    '</Relationships>\n'
-)
-
-
 def save_split_3mf(
     parts: dict[str, cq.Workplane],
     path: str | Path = "out/longcat_split/longcat_logo_3colours.3mf",
 ) -> Path:
     """Write the components as a 3-object 3MF for the slicer's colour picker."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    model = _model_xml(parts)
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", _CONTENT_TYPES)
-        z.writestr("_rels/.rels", _RELS)
-        z.writestr("3D/3dmodel.model", model)
-    return path
+    from pipeline.three_mf import write_3mf
+
+    return write_3mf(
+        parts,
+        path,
+        title="LongCat logo (split, 3 colours)",
+        application="opencode longcat_logo",
+    )
+
+
+# ---------------------------------------------------------------- checks ----
+
+def t_logo_builds():
+    """The flat build must be one watertight solid."""
+    stats = verify(longcat_logo())
+    assert stats["solids"] == 1, stats
+    assert stats["shells"] == 1, stats
+    assert stats.get("valid") is True, stats
+    assert stats["volume"] > 0, stats
+
+
+def t_logo_split_parts():
+    """The split build must give one part per colour.
+
+    The eyes are two separate solids - that is the design, they are two
+    little discs - so `eyes` is expected to come out as two solids, not
+    one.  Everything else must be a single printable solid.
+    """
+    parts = longcat_logo_split()
+    assert len(parts) == 3, sorted(parts)
+    expected_solids = {"m_shell": 1, "cat_head": 1, "eyes": 2}
+    for name, part in parts.items():
+        stats = verify(part, require_solid=False)
+        assert stats["solids"] == expected_solids[name], (name, stats)
+        assert stats.get("valid") is True, (name, stats)
+
+
+def t_logo_3d_head_stands_out():
+    """The 3D head must rise above the flat shell."""
+    parts = longcat_logo_3d()
+    assert set(parts) >= {"cat_head"}, sorted(parts)
+    shell_z = max(p.val().BoundingBox().zmax for n, p in parts.items()
+                  if n != "cat_head")
+    head_z = parts["cat_head"].val().BoundingBox().zmax
+    assert head_z > shell_z, (head_z, shell_z)
+
+
+def t_logo_3d_parts_are_solids():
+    """Same part breakdown as the flat split build, with a domed head."""
+    expected_solids = {"m_shell": 1, "cat_head": 1, "eyes": 2}
+    for name, part in longcat_logo_3d().items():
+        stats = verify(part, require_solid=False)
+        assert stats["solids"] == expected_solids[name], (name, stats)
+        assert stats.get("valid") is True, (name, stats)
+
+
+# ---------------------------------------------------------------- demo ----
+
+def demo(outdir: str = "out") -> list[Path]:
+    """Render this generator's showcase parts into `outdir`."""
+    from pipeline.render import render
+
+    written: list[Path] = []
+    logo = longcat_logo()
+    print(longcat_logo_info())
+    written += render(logo, "longcat_logo", views=("top", "iso"),
+                      edges=30, outdir=outdir)
+    for name, part in longcat_logo_split().items():
+        written += render(part, f"longcat_{name}", views=("top", "iso"),
+                          edges=30, outdir=outdir)
+    return written

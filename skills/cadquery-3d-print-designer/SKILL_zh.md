@@ -112,7 +112,7 @@ AI 会按上面"双流水线"选择 A 还是 B，并按选定流水线执行。
 
 ## 参考示例（examples/）
 
-`examples/` 里是 6 个完整可跑的生成器。它们的作用是**参考实现** —— 每个演示一种建模手法 —— 而不是成品。
+`examples/` 里是 7 个完整可跑的生成器。它们的作用是**参考实现** —— 每个演示一种建模手法 —— 而不是成品。
 参数看各自模块的 docstring，下表只说明每个例子演示了什么技术：
 
 | 示例 | 是什么 | 演示的技术 |
@@ -123,6 +123,7 @@ AI 会按上面"双流水线"选择 A 还是 B，并按选定流水线执行。
 | `examples/blade.py` | 一体成型乒乓球底板 | 宽度剖面 → **PCHIP** 样条，mitre 偏移做倒角 |
 | `examples/paddle.py` | 快拆乒乓球拍 | **多零件装配体**：燕尾榫 + 双螺丝 |
 | `examples/longcat_logo.py` | 美团 LongCat logo（三种构建） | SVG 路径解析、分色拆分、鼓起的 3D 头 |
+| `examples/lego_baseplate.py` | 乐高风格带凸点底板 | **凸柱阵列**融合到底板、凹圆角 + 顶部倒角、3MF 导出 |
 
 ```python
 from examples.blade import table_tennis_blade, BladeSpec
@@ -141,7 +142,7 @@ print(blade)
   用两个轮廓之间的环从上下两面切掉。
 - **宽度剖面的采样点必须单调递增**：一旦乱序，PCHIP 的二分查找会静默出错，轮廓会自己折回去。
 
-`pipeline.demo` 会把样例产物渲染到 `out/`；`pipeline.selftest` 验证所有生成器。
+`checks.demo` 会把每个生成器的展示件渲染到 `out/`；`checks.selftest` 跑每个生成器自带的检查，`pipeline.selftest` 单独验证引擎。
 
 ## 美团 LongCat logo（三种构建方式）
 
@@ -195,6 +196,49 @@ parts["cat_head"].save("cat_head.stl")
 6. **`generators/three_mf.py` 里 cadquery 是懒加载**：纯 trimesh 的读 / 检查 / round-trip 不依赖 CadQuery，方便 CI smoke test。
 7. **渲染边的坑**：在 STL 上 `show_edges=True` 画的是**三角面片的边**，不是零件的特征边 —— 一块平板会渲染成一片小方格，看起来像几何错了，其实只是画法骗人。要真边线用 `extract_feature_edges(feature_angle=30)` 单独提取再叠加（渲染器的 `edges=30` 就是这么做的）。**注意 `add_mesh(feature_angle=...)` 没用** —— 在 PyVista 0.49 里它只管平滑着色的锐边拆分，跟边线叠加无关。
 
+## 分层（依赖只能单向）
+
+```
+checks/     运行器        ──▶  examples/   生成器
+                          ──▶  pipeline/   引擎
+examples/   自成体系的生成器  ──▶  pipeline/   引擎
+```
+
+**`examples/` 里只有自成一体的生成器。** 里面没有任何文件 import 另一个文件，
+每个文件都是一个可以直接拷走用的完整单元：
+
+- 生成器本体
+- 它自己的检查（模块级 `t_*` 函数）
+- 一个 `demo(outdir)` 函数，渲染自己的展示件
+
+**没有任何地方维护"生成器清单"。** `checks/` 按约定发现它们 ——
+有 `demo()` 的模块就算生成器 —— 所以**加一个生成器 = 加一个文件，别的地方一行都不用动**，
+没有注册表会忘记更新。
+
+`pipeline/` 是**叶子层**：里面任何模块都**不许** import `examples/`（运行时也不行）。
+引擎是通用机械 —— 栅格数学、解析体积预言机、流形闸门、渲染器、3MF round-trip ——
+必须能脱离任何一个生成器单独测试。
+
+所以测试拆开：
+
+| 自测套件 | 证明什么 |
+| --- | --- |
+| `pipeline/selftest.py` | 引擎自己对（解析体积预言机拿引擎自己的 `slotted_plate()` 造出来的实体对照） |
+| `checks/selftest.py` | 每个生成器都产出通过校验的水密实体 —— 靠发现，不靠清单 |
+
+根目录 `run_tests.py` 一次跑完所有，返回一个退出码。
+
+常用命令：
+
+```bash
+python run_tests.py                   # 全部：引擎自测 + 生成器自测 + 3MF 自测
+python -m pipeline.selftest           # 只跑引擎自测
+python -m checks.selftest             # 只跑生成器自测
+python -m pipeline.three_mf_selftest  # 3MF round-trip 自测
+python -m checks.demo                 # 渲染所有生成器的展示件到 out/
+python -m pipeline.three_mf_demo      # 3MF round-trip 演示
+```
+
 ## 依赖项
 
 - Python >= 3.9
@@ -215,16 +259,24 @@ parts["cat_head"].save("cat_head.stl")
 | `pipeline/core.py` | 栅格排布 / 流形校验 / 解析体积公式 |
 | `pipeline/render.py` | PyVista 多视角渲染 |
 | `pipeline/three_mf.py` | 3MF round-trip 引擎（trimesh + 字节级 XML + zipfile） |
-| `pipeline/selftest.py` | CadQuery 生成器自测 |
-| `pipeline/three_mf_selftest.py` | 3MF round-trip 自测 |
-| `pipeline/demo.py` | 渲染样例零件到 `out/` |
-| `pipeline/three_mf_demo.py` | 3MF round-trip 演示 |
+| `pipeline/_testing.py` | 各套自测共用的小测试框架 |
+| `pipeline/selftest.py` | **引擎**自测（不依赖 examples） |
+| `pipeline/three_mf_selftest.py` | 3MF round-trip 自测（不依赖 examples） |
+| `pipeline/three_mf_demo.py` | 3MF round-trip 演示（不依赖 examples） |
+| `checks/_discover.py` | 按约定发现生成器（有 `demo()` 的模块） |
+| `checks/selftest.py` | **生成器**自测运行器（跑每个生成器自带的 `t_*`） |
+| `checks/demo.py` | 渲染运行器（调每个生成器自带的 `demo()`） |
+| `run_tests.py` | 一次跑完引擎 + 生成器 + 3MF 自测 |
 | `examples/grid_panel.py` | 单向穿孔板生成器 |
 | `examples/ribbed_plate.py` | 双向栅格（带基板、永为单体） |
 | `examples/hanger_hook.py` | 衣架挂钩末端保护套 + 参考挂钩 |
 | `examples/blade.py` | 一体成型乒乓球底板（PCHIP 轮廓 / 斜接偏移 / 圆角边缘） |
 | `examples/paddle.py` | 快拆乒乓球拍（燕尾榫 + 双螺丝夹紧） |
 | `examples/longcat_logo.py` | 美团 LongCat logo（平板 / 分色 / 3D 鼓头，三种构建） |
+| `examples/lego_baseplate.py` | 乐高风格带凸点底板（参数化尺寸 / 凹圆角 / 顶部倒角 / 3MF 导出） |
+
+每个 `examples/*.py` 都是一个完整单元：**生成器 + 自带的检查（`t_*`）+ 自带的展示（`demo()`）**，
+互相之间零 import，拷出去就能用。
 
 **两个目录的分工**：`pipeline/` 是这个 skill 真正的引擎（校验、渲染、3MF 往返），
 `examples/` 是参考实现的零件生成器。两者都是顶层包，没有 `__init__.py`，
