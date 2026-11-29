@@ -154,7 +154,18 @@ generator. It has no reuse value and it dilutes the library.
 `render_the_thing_the_user_asked_for.py`.
 
 **Instead:** if the part is genuinely reusable, turn it into an example with a
-spec. If it is not, write it in the user's project directory, not here.
+spec. If it is not, write the build script in `out/` — it is gitignored, it
+never enters the repo, and the skill stays untouched. The rule of thumb:
+
+| the part | where the code goes |
+| --- | --- |
+| parameterised, the next request will want a different size | `examples/<name>.py` |
+| one specific thing, one specific request | `out/<name>.py`, not committed |
+
+Getting this wrong is expensive in both directions: a one-off script promoted
+into `examples/` adds dead weight to a library meant to stay small, and a
+reusable generator buried in `out/` means the next request rebuilds it from
+scratch.
 
 ### 2. Versioned copies of the same generator
 
@@ -173,8 +184,9 @@ blade and a quick-release paddle are different things, not versions.
 
 ### 3. Generated output
 
-`out/` is **not** source. It is build output: STLs, PNGs, 3MFs. It is
-gitignored, and it should never be committed.
+`out/` is **not** source. It is build output: STLs, PNGs, 3MFs — plus, when a
+request is genuinely one-off, the throwaway build script that produced them.
+It is gitignored, and it should never be committed.
 
 **Do not add:** anything under `out/`, any `.stl`, any `.png`, any `.3mf`.
 
