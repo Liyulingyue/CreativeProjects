@@ -144,6 +144,7 @@ show something different:
 | `paddle.py` | a multi-part assembly with a dovetail joint |
 | `longcat_logo.py` | SVG path parsing, colour splits, a domed 3D head |
 | `lego_baseplate.py` | a grid of bosses fused onto a plate, concave fillet + top chamfer |
+| `lego_battery_holder.py` | mixed-diameter pockets in a symmetric pyramid, row pitch derived from the cell offsets |
 
 **If your new example does not teach a technique, it does not need to be here.**
 
@@ -237,6 +238,7 @@ example's docstring, not in the skill's main document.
 | `examples/paddle.py` | part recipe | yes |
 | `examples/longcat_logo.py` | part recipe (3 builds) | yes |
 | `examples/lego_baseplate.py` | part recipe | yes |
+| `examples/lego_battery_holder.py` | part recipe | yes |
 | `examples/selftest.py` | generator self-test index | **removed** — the checks moved into each generator |
 | `examples/demo.py` | generator demo index | **removed** — the demo moved into each generator |
 | `out/` | build output | **gitignored** |
