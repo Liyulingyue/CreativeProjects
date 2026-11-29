@@ -1,0 +1,15 @@
+{
+  "name": "macro-fairy-editor",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "macro-fairy 可视化任务编辑器（Vite 前端 + Python 后端）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "^8.4.0"
+  }
+}
