@@ -21,7 +21,6 @@ from pathlib import Path
 
 import numpy as np
 
-from examples.grid_panel import grid_panel
 from .three_mf import load
 
 
@@ -86,6 +85,24 @@ def _make_sample(out: Path) -> Path:
     return p
 
 
+def _grille(length: float, width: float, thickness: float):
+    """A slotted plate, sized to the part.
+
+    Built from plain CadQuery on purpose: the 3MF engine's demo must not
+    depend on an example - the engine layer is a leaf.
+    """
+    import cadquery as cq
+
+    plate = cq.Workplane("XY").box(length, width, thickness)
+    n = max(1, int(length // 10))
+    pitch = length / (n + 1)
+    for i in range(n):
+        x = -length / 2 + pitch * (i + 1)
+        slot = cq.Workplane("XY").box(3, width * 1.2, thickness * 2)
+        plate = plate.cut(slot.translate((x, 0, 0)))
+    return plate
+
+
 def main(out_dir: str | Path | None = None) -> int:
     out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="threemf_demo_"))
     out.mkdir(parents=True, exist_ok=True)
@@ -99,11 +116,10 @@ def main(out_dir: str | Path | None = None) -> int:
           f"bbox_min={info.bbox[0].tolist()}  bbox_max={info.bbox[1].tolist()}")
 
     # Build a grille sized to the part
-    grille = grid_panel(
-        length=info.size[0], width=info.size[1],
-        thickness=info.size[2], rib=4, gap=5, direction="u",
+    grille = _grille(
+        length=info.size[0], width=info.size[1], thickness=info.size[2],
     )
-    print(f"  grille: {grille}")
+    print(f"  grille: {grille.val().Volume():,.1f} mm^3")
 
     replaced = out / "sample_replaced.3mf"
     bundle.replace_mesh(object_id=1, shape=grille, save_as=replaced)

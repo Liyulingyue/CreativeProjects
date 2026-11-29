@@ -11,25 +11,66 @@ Read this before adding a file, moving a file, or deleting one.
 
 ---
 
-## The two directories
+## The three directories
 
 | directory | what it is | who uses it |
 | --- | --- | --- |
 | `pipeline/` | the skill's **engines**: manifold verification, the PyVista renderer, the 3MF unpack/splice/repack round-trip | the AI, when it needs to verify, preview, or splice geometry |
-| `examples/` | **reference implementations**: six complete part generators, each demonstrating one modelling technique | the AI, as a template for writing a new generator |
+| `examples/` | **self-contained generators**: each one is a complete part generator *plus* its own checks *plus* its own demo | the AI, as a template for writing a new generator |
+| `checks/` | the **runners** that drive the generators — discovery-based, no registry | the AI and a human, to run the checks and eyeball the parts |
 
 The split matters. `three_mf.py` is a core capability of this skill — it would
 be wrong for it to live in a folder called `examples`. The table-tennis paddle
 is *not* a core capability; it is a worked example.
 
-There is deliberately **no `__init__.py`**. Both directories are implicit
-namespace packages, so imports are explicit about where a thing lives:
+### The dependency points one way
+
+```
+checks/     the runners          ──▶  examples/   generators
+                                  ──▶  pipeline/   engines
+examples/   self-contained generators  ──▶  pipeline/   engines
+```
+
+**`examples/` contains nothing but self-contained generators.** No file in it
+imports another file in it. Each one carries:
+
+* the generator itself,
+* its own checks, as module-level `t_*` functions,
+* a `demo(outdir)` function that renders its showcase.
+
+That means you can copy any one generator out of the repo and you have
+copied the generator *and* the proof that it works *and* a way to see it.
+It also means there is no registry: `checks/` discovers the generators by
+convention — a module with a `demo()` is a generator — so **adding a
+generator means adding one file and touching nothing else**.
+
+`pipeline/` is a **leaf**. No module in it may import `examples/` — not at
+runtime, not in a test, not in a demo. The engines are generic machinery
+and they have to be testable without dragging in any single generator:
+
+| want to check | put it in |
+| --- | --- |
+| the lattice maths, the volume oracle, the manifold gate, the renderer | `pipeline/selftest.py` |
+| that a generator returns a verified watertight solid | that generator's own file, as `t_*` functions |
+
+The oracle is checked against a solid built by the engine's own
+`slotted_plate()`, so the engine proves itself without a generator. The
+generator tests then prove the generators on top of an engine that is
+already known good.
+
+`run_tests.py` at the skill root runs all the suites and returns one exit
+code.
+
+There is deliberately **no `__init__.py`**. All three directories are
+implicit namespace packages, so imports are explicit about where a thing
+lives:
 
 ```python
 from pipeline.core import verify
 from pipeline.render import render
 from pipeline.three_mf import load
 from examples.grid_panel import grid_panel
+from checks._discover import generators
 ```
 
 The skill root must be on `sys.path` for this to work — run from the skill
@@ -47,21 +88,21 @@ to any one part:
 - `core.py` — lattice layout, manifold verification, analytic volume
 - `render.py` — the PyVista multi-view renderer
 - `three_mf.py` — the 3MF unpack / splice / repack engine
+- `_testing.py` — the tiny harness the two self-test suites share
 
 These are imported by the examples, so they must stay dependency-light and must
 not import the examples back.
 
-### 2. A self-test
+### 2. A self-test of the engines
 
-`selftest.py` and `three_mf_selftest.py` prove the engines and the generators
-actually work. **If you add an example, add a test.** A generator without a
-test is a liability — the next person to touch it has no way to know what
-"correct" looked like.
+`selftest.py` and `three_mf_selftest.py` prove the engines actually work.
+They build their fixtures from plain CadQuery, never from an example, so
+that the leaf-layer rule holds.
 
-### 3. A demo that exercises the generators
+### 3. A demo of the 3MF engine
 
-`demo.py` renders the sample parts into `out/` so a human can eyeball them.
-Keep it short: one render per part, not one render per parameter sweep.
+`three_mf_demo.py` shows the unpack → modify → repack round-trip. Its
+"grille" is built from plain CadQuery for the same reason.
 
 ---
 
@@ -79,11 +120,14 @@ The unit of this skill. It must have **all** of these properties:
 | Has a `validate()` that rejects impossible input | a bad spec should raise `ValueError`, not produce a broken solid |
 | Is deterministic | same numbers → same solid, every time |
 | Is documented with a docstring + a parameter table | the AI reads this to decide whether to use it |
+| Imports no other file in `examples/` | a generator is a unit you can copy out on its own |
+| Carries its own `t_*` checks | **a generator without a test is a liability** — the next person to touch it has no way to know what "correct" looked like |
+| Carries its own `demo(outdir)` | that is how `checks/` finds it; a generator that cannot show itself does not get rendered |
 
 ### 2. Demonstrates a technique worth copying
 
-An example earns its place by teaching a technique. The current six each show
-something different:
+An example earns its place by teaching a technique. The current seven each
+show something different:
 
 | example | technique |
 | --- | --- |
@@ -93,6 +137,7 @@ something different:
 | `blade.py` | width profile → PCHIP spline, mitred inward offset |
 | `paddle.py` | a multi-part assembly with a dovetail joint |
 | `longcat_logo.py` | SVG path parsing, colour splits, a domed 3D head |
+| `lego_baseplate.py` | a grid of bosses fused onto a plate, concave fillet + top chamfer |
 
 **If your new example does not teach a technique, it does not need to be here.**
 
@@ -158,16 +203,23 @@ example's docstring, not in the skill's main document.
 | `pipeline/core.py` | shared engine | yes |
 | `pipeline/render.py` | shared engine | yes |
 | `pipeline/three_mf.py` | shared engine | yes |
-| `pipeline/selftest.py` | self-test | yes |
-| `pipeline/three_mf_selftest.py` | self-test | yes |
-| `pipeline/demo.py` | demo | yes |
-| `pipeline/three_mf_demo.py` | demo | yes |
+| `pipeline/_testing.py` | shared test harness | yes |
+| `pipeline/selftest.py` | engine self-test | yes |
+| `pipeline/three_mf_selftest.py` | engine self-test | yes |
+| `pipeline/three_mf_demo.py` | engine demo | yes |
+| `checks/_discover.py` | generator discovery | yes |
+| `checks/selftest.py` | runs every generator's own checks | yes |
+| `checks/demo.py` | renders every generator's showcase | yes |
+| `run_tests.py` | runs all the suites, one exit code | yes |
 | `examples/grid_panel.py` | example generator | yes |
 | `examples/ribbed_plate.py` | example generator | yes |
 | `examples/hanger_hook.py` | example generator | yes |
 | `examples/blade.py` | example generator | yes |
 | `examples/paddle.py` | example generator | yes |
 | `examples/longcat_logo.py` | example generator (3 builds) | yes |
+| `examples/lego_baseplate.py` | example generator | yes |
+| `examples/selftest.py` | generator self-test index | **removed** — the checks moved into each generator |
+| `examples/demo.py` | generator demo index | **removed** — the demo moved into each generator |
 | `out/` | build output | **gitignored** |
 | `longcat_logo_v2/v3/v4/v5/v6.py` | versioned copies | **merged into `examples/longcat_logo.py`** |
 | `longcat_demo*.py` | one-off scripts | **removed** |
@@ -191,22 +243,27 @@ example's docstring, not in the skill's main document.
 6. **Is it deterministic?** No randomness, no time, no network.
 7. **Does it have a docstring?** What it is, what the parameters mean, what
    technique it demonstrates, and a short example.
-8. **Is there a test?** Add a `t_<name>_*` function to `pipeline/selftest.py`
-   and list it in `main()`'s `groups`.
-9. **Is it documented?** One row in the examples table in `SKILL.md` (and
-   `SKILL_zh.md`). Do **not** add a whole section unless the example teaches
-   something the AI will need at design time.
-10. **Did you run the tests?** `python -m pipeline.selftest` and
-    `python -m pipeline.three_mf_selftest` must both pass.
+8. **Is there a test?** Add `t_*` functions to the generator's own file. They
+   are discovered by `checks/selftest.py` — there is no list to register in.
+9. **Does it have a `demo(outdir)`?** That is how `checks/demo.py` finds it and
+   renders it. Keep it short: one render per part, not one render per
+   parameter sweep.
+10. **Is it documented?** One row in the examples table in `SKILL.md` (and
+    `SKILL_zh.md`). Do **not** add a whole section unless the example teaches
+    something the AI will need at design time.
+11. **Did you run the tests?** `python run_tests.py` (engine + generator +
+    3MF suites) must pass, and `python -m checks.demo` must render it.
 
 ---
 
 ## Removing something: checklist
 
-1. **Is anything importing it?** `grep -rn "<module>" pipeline/ examples/`.
-2. **Is it referenced in a docstring?** `grep -rn "<name>" pipeline/ examples/`.
-3. **Is it in `pipeline/selftest.py`?** Remove the test and the `groups` entry.
-4. **Is it in `pipeline/demo.py`?** Remove the render block.
+1. **Is anything importing it?** `grep -rn "<module>" pipeline/ examples/ checks/`.
+2. **Is it referenced in a docstring?** `grep -rn "<name>" pipeline/ examples/ checks/`.
+3. **Does it still have `t_*` checks?** If the file is going away, its checks
+   go with it — nothing else references them.
+4. **Does it still have `demo()`?** Same: `checks/` discovers generators by
+   convention, so deleting the file is all it takes.
 5. **Is it in `SKILL.md` / `SKILL_zh.md`?** Remove the row or section.
 6. **Did you run the tests?** Both self-tests must pass after the removal.
 

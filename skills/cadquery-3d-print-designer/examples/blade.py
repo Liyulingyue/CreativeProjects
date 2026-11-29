@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cadquery as cq
 
@@ -404,3 +405,77 @@ def table_tennis_blade(spec: BladeSpec | None = None) -> Blade:
     )
     params["mass_g"] = stats["volume"] / 1000.0 * 1.24
     return Blade(shape, stats, params)
+
+
+def t_builds():
+    b = table_tennis_blade(BladeSpec(edge_step=2.0))
+    assert b.stats["solids"] == 1, b.stats
+    assert b.stats["shells"] == 1, b.stats
+    assert b.stats.get("valid") is True, b.stats
+    assert b.stats["volume"] > 0, b.stats
+
+
+def t_dimensions():
+    """The blade must come out at the size that was asked for."""
+    spec = BladeSpec(edge_step=2.0)
+    b = table_tennis_blade(spec).shape.val().BoundingBox()
+    assert abs((b.xmax - b.xmin) - spec.head_w) < 0.05, (b.xmax - b.xmin)
+    assert abs((b.ymax - b.ymin) - spec.length) < 0.05, (b.ymax - b.ymin)
+    assert abs((b.zmax - b.zmin) - spec.thickness) < 1e-6, (b.zmax - b.zmin)
+
+
+def t_outline_is_symmetric():
+    """A blade that is not mirror symmetric would print lopsided."""
+    spec = BladeSpec(edge_step=1.0)
+    pts = _outline_points(spec)
+    mirror = [(-x, y) for x, y in pts]
+    for x, y in pts:
+        best = min(
+            math.hypot(mx - x, my - y) for mx, my in mirror
+        )
+        assert best < 0.05, (x, y, best)
+
+
+def t_rejects_bad_input():
+    for kw in ({"thickness": 0.0}, {"rim_r": -1.0}, {"rim_r": 99.0},
+               {"head_w": 0.0}, {"length": -5.0}, {"butt_w": 10.0},
+               {"grip_w": 0.0}):
+        spec = BladeSpec()
+        for k, v in kw.items():
+            setattr(spec, k, v)
+        try:
+            spec.validate()
+        except ValueError:
+            continue
+        raise AssertionError(f"{kw} should raise ValueError")
+
+
+def t_rim_is_beveled():
+    """The top face has to be smaller than the blade, or the rim is a
+    sharp 90 deg edge that catches the rubber."""
+    spec = BladeSpec(edge_step=2.0)
+    b = table_tennis_blade(spec).shape
+    top = b.faces(">Z").val().BoundingBox()
+    whole = b.val().BoundingBox()
+    assert (top.xmax - top.xmin) < (whole.xmax - whole.xmin) - 1.0, (
+        top.xmax - top.xmin, whole.xmax - whole.xmin)
+
+
+def t_scales():
+    a = table_tennis_blade(BladeSpec(edge_step=2.0)).stats["volume"]
+    b = table_tennis_blade(
+        BladeSpec(head_w=160.0, edge_step=2.0)
+    ).stats["volume"]
+    assert b > a, (a, b)
+
+
+# ---------------------------------------------------------------- demo ----
+
+def demo(outdir: str = "out") -> list[Path]:
+    """Render this generator's showcase part into `outdir`."""
+    from pipeline.render import render
+
+    b = table_tennis_blade(BladeSpec(edge_step=1.0))
+    print(b)
+    return render(b, "table_tennis_blade", views=("top", "iso", "front"),
+                  edges=30, outdir=outdir)

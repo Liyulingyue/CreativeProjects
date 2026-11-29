@@ -499,3 +499,86 @@ def load(path: str | Path) -> Bundle:
             f"{p} is not a 3MF archive (no 3D/3dmodel.model inside)"
         )
     return Bundle(source_path=p, _entries=entries)
+
+
+# ------------------------------------------------------------------- writer
+
+_CONTENT_TYPES = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+    '  <Default Extension="rels" '
+    'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+    '  <Default Extension="model" '
+    'ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
+    '</Types>\n'
+)
+
+_RELS = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+    'relationships">\n'
+    '  <Relationship Target="/3D/3dmodel.model" Id="rel0" '
+    'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+    '</Relationships>\n'
+)
+
+
+def _model_xml(parts: "dict[str, object]", title: str, application: str) -> str:
+    """A minimal 3MF model with one <object> per named part."""
+    objects: list[str] = []
+    items: list[str] = []
+    for i, (name, part) in enumerate(parts.items(), start=1):
+        mesh = _cq_to_trimesh(part)
+        objects.append(
+            f'    <object id="{i}" type="model">\n'
+            f'      <metadatagroup>\n'
+            f'        <metadata name="Name" type="xs:string">{name}</metadata>\n'
+            f'      </metadatagroup>\n'
+            f'{_mesh_xml(mesh, indent="      ")}\n'
+            f'    </object>\n'
+        )
+        items.append(
+            f'    <item objectid="{i}" '
+            f'transform="1 0 0 0 0 1 0 0 0 0 1 0" printable="1"/>\n'
+        )
+
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<model unit="millimeter" xml:lang="en-US" '
+        'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
+        f'  <metadata name="Application">{application}</metadata>\n'
+        f'  <metadata name="Title">{title}</metadata>\n'
+        '  <resources>\n'
+        + "".join(objects) +
+        '  </resources>\n'
+        '  <build>\n'
+        + "".join(items) +
+        '  </build>\n'
+        '</model>\n'
+    )
+
+
+def write_3mf(
+    parts: "dict[str, object]",
+    path: str | Path,
+    *,
+    title: str = "OpenCode part",
+    application: str = "opencode",
+) -> Path:
+    """Write a fresh .3MF from scratch - one object per named part.
+
+    This is the *from scratch* writer: it produces a valid but bare 3MF with
+    no slicer metadata.  Use it when there is no Bambu/Orca project to
+    preserve; use `Bundle` when there is.
+
+    parts  {name: cq.Workplane | cq.Shape} - the objects to write
+    path   where to write the .3mf
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    model = _model_xml(parts, title, application)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", _CONTENT_TYPES)
+        z.writestr("_rels/.rels", _RELS)
+        z.writestr("3D/3dmodel.model", model)
+    return path

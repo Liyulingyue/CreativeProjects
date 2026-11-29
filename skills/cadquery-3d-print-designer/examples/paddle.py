@@ -48,6 +48,7 @@ rubber         - cut from a commercial sheet, 1.9 mm sponge.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cadquery as cq
 
@@ -542,3 +543,199 @@ def paddle_assembly(spec: PaddleSpec | None = None) -> dict:
         "rubber_sheet": rubber_sheet(spec),
         "m3_screw": m3_screw(spec),
     }
+
+
+def t_clamp_top_clears_the_neck():
+    """Regression test.
+
+    The clamp outline is a spline, and a spline through a flat top edge
+    used to overshoot it by 7 mm and crash into the flared neck.
+    """
+    spec = PaddleSpec()
+    for which in ("front", "back"):
+        bb = handle_clamp(which, spec).shape.val().BoundingBox()
+        assert bb.ymax <= spec.handle_top + 0.5, (which, bb.ymax)
+
+
+def t_clamps_clear_the_blade():
+    """No part may foul another when the paddle is assembled."""
+    spec = PaddleSpec()
+    b1 = blade_half("front", spec).shape
+    b2 = blade_half("back", spec).shape
+    c1 = handle_clamp("front", spec).shape
+    c2 = handle_clamp("back", spec).shape
+    for a, b, n in ((b1, c1, "blade1/clamp1"), (b2, c1, "blade2/clamp1"),
+                    (b1, c2, "blade1/clamp2"), (b2, c2, "blade2/clamp2"),
+                    (c1, c2, "clamp1/clamp2")):
+        v = a.intersect(b).val().Volume()
+        assert v < 1e-6, f"{n} interferes by {v} mm^3"
+
+
+def t_dovetail_fits():
+    """At the assembled position the two blade halves must not touch."""
+    spec = PaddleSpec()
+    b1 = blade_half("front", spec).shape
+    b2 = blade_half("back", spec).shape
+    v = b1.intersect(b2).val().Volume()
+    assert v < 1e-6, f"the dovetail interferes by {v} mm^3"
+
+
+def t_dovetail_locks():
+    """Pulling the halves apart must run them into the dovetail walls.
+
+    A tongue that is the same width at the tip as at the root is a tenon:
+    it slides straight out.  The ridge has to get wider towards its tip so
+    that the wide part cannot pass back through the narrow mouth.
+    """
+    spec = PaddleSpec()
+    b1 = blade_half("front", spec).shape
+    b2 = blade_half("back", spec).shape
+    v = b1.translate((0.0, 0.0, 1.0)).intersect(b2).val().Volume()
+    assert v > 1.0, f"the dovetail does not lock: only {v} mm^3 of interference"
+    assert spec.tongue_tip > spec.tongue_mouth, spec
+
+
+def t_parts_build():
+    """Every part of the paddle must be one printable solid."""
+    for name, part in paddle_assembly().items():
+        assert part.stats["solids"] == 1, (name, part.stats)
+        assert part.stats["shells"] == 1, (name, part.stats)
+        assert part.stats.get("valid") is True, (name, part.stats)
+        assert part.stats["volume"] > 0, (name, part.stats)
+
+
+def t_rejects_bad_input():
+    for kw in ({"which": "middle"}, {"which": None}):
+        try:
+            blade_half(**kw)
+        except ValueError:
+            continue
+        raise AssertionError(f"{kw} should raise ValueError")
+    for kw in ({"which": "side"},):
+        try:
+            handle_clamp(**kw)
+        except ValueError:
+            continue
+        raise AssertionError(f"{kw} should raise ValueError")
+    for kw in ({"tongue_tip": 10.0}, {"tongue_depth": 99.0},
+               {"blade_t": 0.0}, {"neck_w": 5.0}, {"dish_d": 1.0},
+               {"cbore_d": 1.0}, {"handle_t": -1.0}):
+        spec = PaddleSpec()
+        for k, v in kw.items():
+            setattr(spec, k, v)
+        try:
+            spec.validate()
+        except ValueError:
+            continue
+        raise AssertionError(f"{kw} should raise ValueError")
+
+
+def t_ridge_belongs_to_half_one():
+    """Blade half 1 carries the ridge, blade half 2 the groove."""
+    spec = PaddleSpec()
+    a = blade_half("front", spec).stats["volume"]
+    b = blade_half("back", spec).stats["volume"]
+    assert a > b, (a, b)
+
+
+def t_rubber_fits_the_head():
+    """The rubber facing must not overhang the blade it sits on."""
+    spec = PaddleSpec()
+    rb = rubber_sheet(spec).shape.val().BoundingBox()
+    hb = blade_half("front", spec).shape.val().BoundingBox()
+    assert rb.xmin >= hb.xmin - 1e-6, (rb.xmin, hb.xmin)
+    assert rb.xmax <= hb.xmax + 1e-6, (rb.xmax, hb.xmax)
+    assert rb.ymax <= hb.ymax + 1e-6, (rb.ymax, hb.ymax)
+
+
+def t_scales():
+    """A bigger blade must give a bigger part."""
+    a = blade_half("front", PaddleSpec()).stats["volume"]
+    b = blade_half("front", PaddleSpec(head_h=150.0)).stats["volume"]
+    assert b > a, (a, b)
+
+
+def t_screw_holes_line_up():
+    """A rod at each screw position must pass through the blade and both
+    clamps without touching anything."""
+    import cadquery as cq
+
+    spec = PaddleSpec()
+    z0, z1 = -2 * spec.handle_t, 2 * spec.handle_t
+    r = spec.screw_d / 2.0 - 0.05
+    rod = (
+        cq.Workplane("XY")
+        .center(spec.screw_x, spec.screw_y)
+        .circle(r)
+        .extrude(z1 - z0)
+        .translate((0.0, 0.0, z0))
+    )
+    rod = rod.union(
+        cq.Workplane("XY")
+        .center(-spec.screw_x, spec.screw_y)
+        .circle(r)
+        .extrude(z1 - z0)
+        .translate((0.0, 0.0, z0))
+    )
+    for shape in (blade_half("front", spec).shape,
+                  blade_half("back", spec).shape,
+                  handle_clamp("front", spec).shape,
+                  handle_clamp("back", spec).shape):
+        v = shape.intersect(rod).val().Volume()
+        assert v < 1e-6, f"a screw hits material: {v} mm^3"
+
+
+def t_screw_is_recessed():
+    """Nothing may stand proud of the clamp's outer face where the palm
+    goes: the screw head has to sit down inside the counterbore."""
+    spec = PaddleSpec()
+    screw = m3_screw(spec).shape
+    for clamp in (handle_clamp("front", spec).shape,
+                  handle_clamp("back", spec).shape):
+        v = screw.intersect(clamp).val().Volume()
+        assert v < 1e-6, f"the screw fouls the clamp: {v} mm^3"
+    top = screw.val().BoundingBox().zmax
+    assert top <= spec.clamp_t + 1e-6, f"the screw head stands proud: {top}"
+
+
+# ---------------------------------------------------------------- demo ----
+
+def demo(outdir: str = "out") -> list[Path]:
+    """Render this generator's showcase parts into `outdir`.
+
+    The paddle gets its own folder so it does not drown the other parts.
+    """
+    from pipeline.render import render
+
+    written: list[Path] = []
+    spec = PaddleSpec()
+    parts = paddle_assembly(spec)
+    for name, part in parts.items():
+        print(part)
+    for name, part in parts.items():
+        if name == "m3_screw":
+            continue
+        written += render(part, name, views=("top", "iso"), edges=30,
+                          outdir=outdir)
+
+    asm = parts["blade_half_1"].shape
+    for name in ("blade_half_2", "handle_clamp_1", "handle_clamp_2"):
+        asm = asm.union(parts[name].shape)
+    asm = asm.union(parts["rubber_sheet"].shape)
+    asm = asm.union(
+        parts["rubber_sheet"].shape.translate(
+            (0, 0, -spec.blade_t - spec.rubber_t)
+        )
+    )
+    asm = asm.union(parts["m3_screw"].shape)
+    asm = asm.union(parts["m3_screw"].shape.translate((-2 * spec.screw_x, 0, 0)))
+    written += render(asm, "assembly", views=("top", "iso", "front"),
+                      edges=30, outdir=outdir)
+
+    neck = asm.intersect(
+        cq.Workplane("XY").box(200, 60, 200).translate((0, -20, 0))
+    )
+    cut = cq.Workplane("XY").box(200, 200, 200).translate((0, 90, 0))
+    written += render(neck.cut(cut), "neck_section", views=("front", "iso"),
+                      edges=30, zoom=1.6, outdir=outdir)
+    return written

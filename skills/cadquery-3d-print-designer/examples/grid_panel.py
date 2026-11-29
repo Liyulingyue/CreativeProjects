@@ -20,6 +20,7 @@ stays one solid while air still passes straight through.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cadquery as cq
 
@@ -177,3 +178,182 @@ def grid_panel(
         end_rail_u=info["end_rail_u"], end_rail_v=info["end_rail_v"],
     )
     return GridPanel(shape, stats, lat_u, lat_v, params)
+
+
+def t_analytic_volume_exact():
+    """analytic_volume() must equal the real solid for two-axis lattices."""
+    L, W, T = 266.0, 156.0, 3.0
+    lu = layout(L, 4, 5)
+    lv = layout(W, 4, 5)
+    for ru, rv in ((0.0, 0.0), (5.0, 5.0), (5.0, 30.0), (30.0, 5.0)):
+        expected = analytic_volume(L, W, T, lu, lv, True, True,
+                                   end_rail_u=ru, end_rail_v=rv)
+        p = grid_panel(L, W, T, rib=4, gap=5, direction="both",
+                       allow_disconnected=True, auto_rails=False,
+                       end_rail_u=ru, end_rail_v=rv)
+        assert abs(p.stats["volume"] - expected) < 1.0, (
+            f"end_rail_u={ru} end_rail_v={rv}: "
+            f"solid {p.stats['volume']} != analytic {expected}")
+
+
+def t_asymmetric_rails():
+    """Wide end rails on one axis only must not confuse the volume oracle.
+
+    When the rails are wide enough that the outermost slot of one family no
+    longer crosses the outermost slot of the other, not every u/v pair
+    overlaps.  The overlap term used to assume n_u * n_v and over-estimated
+    the material, which made verify() reject a perfectly good part.
+    """
+    for ru, rv in ((5, 5), (5, 30), (30, 5), (40, 40)):
+        p = grid_panel(266, 156, 3, rib=4, gap=5, direction="both",
+                       allow_disconnected=True, auto_rails=False,
+                       end_rail_u=ru, end_rail_v=rv)
+        assert abs(p.stats["ratio"] - 1.0) < 1e-4, (
+            f"end_rail_u={ru} end_rail_v={rv} -> ratio {p.stats['ratio']}")
+
+
+def t_basic():
+    p = grid_panel(266, 156, 3, rib=4, gap=5, direction="u")
+    assert p.stats["solids"] == 1
+    assert p.params["n_slots"] > 0
+
+
+def t_cross_allowed_explicitly():
+    """Opting out of the guard is possible, and then the part really is a
+    pile of blocks - we must not pretend otherwise."""
+    p = grid_panel(266, 156, 3, rib=4, gap=5, direction="both",
+                   allow_disconnected=True, end_rail_u=0, end_rail_v=0,
+                   auto_rails=False)
+    assert p.stats["solids"] > 1
+
+
+def t_cross_rejected():
+    """A both-direction lattice on a flat plate CANNOT be one solid.
+
+    This is geometry, not a bug, so the generator must refuse it loudly
+    instead of writing 365 loose blocks to disk."""
+    try:
+        grid_panel(266, 156, 3, rib=4, gap=5, direction="both")
+    except PartError:
+        return
+    raise AssertionError("direction='both' should raise PartError")
+
+
+def t_end_rails():
+    """A solid margin around the lattice is just a bigger end rail."""
+    narrow = grid_panel(266, 156, 3, rib=4, gap=5, direction="u",
+                        end_rail_u=5, auto_rails=False)
+    wide = grid_panel(266, 156, 3, rib=4, gap=5, direction="u",
+                      end_rail_u=40, auto_rails=False)
+    assert narrow.stats["solids"] == 1
+    assert wide.stats["solids"] == 1
+    assert wide.stats["volume"] > narrow.stats["volume"], "bigger rails = more material"
+    assert wide.open_ratio < narrow.open_ratio, "bigger rails = less open"
+
+
+def t_none():
+    p = grid_panel(266, 156, 3, direction="none")
+    assert abs(p.stats["volume"] - 266 * 156 * 3) < 1, p.stats["volume"]
+
+
+def t_open_ratio():
+    p = grid_panel(266, 156, 3, rib=4, gap=5, direction="u")
+    assert 0.0 < p.open_ratio < 1.0, p.open_ratio
+    assert p.open_ratio < 0.75, p.open_ratio
+
+
+def t_open_ratio_tracks_gap():
+    a = grid_panel(266, 156, 3, rib=4, gap=4, direction="u").open_ratio
+    b = grid_panel(266, 156, 3, rib=4, gap=10, direction="u").open_ratio
+    assert b > a, (a, b)
+
+
+def t_param_sensitivity():
+    """Widening a slot must remove material; widening a rib must add it."""
+    a = grid_panel(266, 156, 3, rib=4, gap=5, direction="u").stats["volume"]
+    b = grid_panel(266, 156, 3, rib=4, gap=8, direction="u").stats["volume"]
+    c = grid_panel(266, 156, 3, rib=8, gap=5, direction="u").stats["volume"]
+    assert b < a, (a, b)
+    assert c > a, (a, c)
+
+
+def t_rejects_bad_direction():
+    try:
+        grid_panel(100, 100, 3, direction="diagonal")
+    except ValueError:
+        return
+    raise AssertionError("bad direction should raise")
+
+
+def t_reproducible():
+    a = grid_panel(266, 156, 3, rib=4, gap=5, direction="u").stats["volume"]
+    b = grid_panel(266, 156, 3, rib=4, gap=5, direction="u").stats["volume"]
+    assert abs(a - b) < 1e-6, (a, b)
+
+
+def t_single_direction():
+    for d in ("u", "v"):
+        p = grid_panel(266, 156, 3, rib=4, gap=5, direction=d)
+        assert p.stats["solids"] == 1
+
+
+def t_single_solid():
+    """Every printable panel must come out as one piece.
+
+    A slot running edge to edge severs a flat plate, so each slot family
+    needs a solid end rail.  Cross patterns are rejected outright - see
+    t_panel_cross_rejected."""
+    for L, W in ((266, 156), (156, 156), (300, 200), (100, 80), (60, 40)):
+        for rib, gap in ((4, 5), (5, 5), (3, 8)):
+            for d in ("u", "v"):
+                p = grid_panel(L, W, 3, rib=rib, gap=gap, direction=d)
+                assert p.stats["solids"] == 1, (
+                    f"{L}x{W} rib{rib} gap{gap} dir={d} -> "
+                    f"{p.stats['solids']} disconnected pieces"
+                )
+
+
+def t_thicknesses():
+    for t in (2, 3, 4, 6):
+        p = grid_panel(200, 120, t, rib=4, gap=5, direction="u")
+        assert p.stats["solids"] == 1
+
+
+def t_tiny():
+    """Degenerate inputs must fail loudly, not silently produce junk."""
+    for bad in ((10, 10, 3, 8, 5), (12, 12, 3, 4, 20)):
+        try:
+            grid_panel(*bad)
+        except (PartError, ValueError):
+            continue
+        raise AssertionError(f"{bad} should have raised")
+
+
+def t_is_valid_brep():
+    """Every shipped part must be a valid, manifold BRep."""
+    for p in (grid_panel(266, 156, 3, rib=4, gap=5, direction="u"),
+              grid_panel(266, 156, 3, rib=4, gap=5, direction="v")):
+        assert p.stats.get("valid") is True, p.stats
+
+
+# ---------------------------------------------------------------- demo ----
+
+def demo(outdir: str = "out") -> list[Path]:
+    """Render this generator's showcase parts into `outdir`.
+
+    The generic runner in `checks/demo.py` calls this, so a generator that
+    can show itself needs no registration anywhere.
+    """
+    from pipeline.render import render
+
+    written: list[Path] = []
+    for d in ("u", "v"):
+        p = grid_panel(266, 156, 3, rib=4, gap=5, direction=d)
+        print(p)
+        written += render(p, f"grid_panel_{d}", views=("iso", "front", "top"),
+                          outdir=outdir)
+    # one dimensioned view, with axes
+    p = grid_panel(266, 156, 3, rib=4, gap=5, direction="u")
+    written += render(p, "grid_panel_u_measured", views=("iso",),
+                      edges=30, bounds=True, outdir=outdir)
+    return written
