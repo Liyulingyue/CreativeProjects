@@ -157,7 +157,7 @@ ribs.save("cross_grille.stl")
 
 ### Step 1b: Worked Examples
 
-`examples/` holds seven complete, working generators. They exist as **reference
+`examples/` holds eight complete, working generators. They exist as **reference
 implementations** — each one shows a different modelling technique — not as
 products. Read the module's own docstring for its parameters; the table below
 only says which technique each one demonstrates.
@@ -171,6 +171,7 @@ only says which technique each one demonstrates.
 | `examples/paddle.py` | quick-release table-tennis paddle | a **multi-part assembly** with a dovetail joint and two screws |
 | `examples/longcat_logo.py` | the Meituan LongCat logo, three ways | SVG path parsing, colour splits, a domed 3D head |
 | `examples/lego_baseplate.py` | LEGO-style studded baseplate | a **grid of bosses** fused onto a plate, concave fillet + top chamfer, 3MF export |
+| `examples/lego_battery_holder.py` | LEGO-style battery holder | **mixed-diameter pockets** in a symmetric pyramid, row pitch derived from the actual cell offsets |
 
 ```python
 from examples.hanger_hook import hanger_hook_cap, hanger_hook

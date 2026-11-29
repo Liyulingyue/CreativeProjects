@@ -128,7 +128,7 @@ AI 会按上面"双流水线"选择 A 还是 B，并按选定流水线执行。
 
 ## 参考示例（examples/）
 
-`examples/` 里是 7 个完整可跑的生成器。它们的作用是**参考实现** —— 每个演示一种建模手法 —— 而不是成品。
+`examples/` 里是 8 个完整可跑的生成器。它们的作用是**参考实现** —— 每个演示一种建模手法 —— 而不是成品。
 参数看各自模块的 docstring，下表只说明每个例子演示了什么技术：
 
 | 示例 | 是什么 | 演示的技术 |
@@ -140,6 +140,7 @@ AI 会按上面"双流水线"选择 A 还是 B，并按选定流水线执行。
 | `examples/paddle.py` | 快拆乒乓球拍 | **多零件装配体**：燕尾榫 + 双螺丝 |
 | `examples/longcat_logo.py` | 美团 LongCat logo（三种构建） | SVG 路径解析、分色拆分、鼓起的 3D 头 |
 | `examples/lego_baseplate.py` | 乐高风格带凸点底板 | **凸柱阵列**融合到底板、凹圆角 + 顶部倒角、3MF 导出 |
+| `examples/lego_battery_holder.py` | 乐高风格电池盒 | **两种直径**的电池井排成对称金字塔，行间距由实际水平距离反算 |
 
 ```python
 from examples.blade import table_tennis_blade, BladeSpec
@@ -303,6 +304,7 @@ python -m pipeline.three_mf_demo      # 3MF round-trip 演示
 | `examples/paddle.py` | 快拆乒乓球拍（燕尾榫 + 双螺丝夹紧） |
 | `examples/longcat_logo.py` | 美团 LongCat logo（平板 / 分色 / 3D 鼓头，三种构建） |
 | `examples/lego_baseplate.py` | 乐高风格带凸点底板（参数化尺寸 / 凹圆角 / 顶部倒角 / 3MF 导出） |
+| `examples/lego_battery_holder.py` | 乐高风格电池盒（5/7 号混排金字塔 / 行距自动求解 / 插座骑在圆点上） |
 
 每个 `examples/*.py` 都是一个完整单元：**零件配方 + 自带的检查（`t_*`）+ 自带的展示（`demo()`）**，
 互相之间零 import，拷出去就能用。
