@@ -13,22 +13,28 @@ Read this before adding a file, moving a file, or deleting one.
 
 ## The three directories
 
-| directory | what it is | who uses it |
-| --- | --- | --- |
-| `pipeline/` | the skill's **engines**: manifold verification, the PyVista renderer, the 3MF unpack/splice/repack round-trip | the AI, when it needs to verify, preview, or splice geometry |
-| `examples/` | **self-contained generators**: each one is a complete part generator *plus* its own checks *plus* its own demo | the AI, as a template for writing a new generator |
-| `checks/` | the **runners** that drive the generators — discovery-based, no registry | the AI and a human, to run the checks and eyeball the parts |
+The split is one of **abstraction level**, not of generality:
 
-The split matters. `three_mf.py` is a core capability of this skill — it would
-be wrong for it to live in a folder called `examples`. The table-tennis paddle
-is *not* a core capability; it is a worked example.
+| directory | layer | what it is | who uses it |
+| --- | --- | --- | --- |
+| `pipeline/` | **the method layer** | code about *how* to work with geometry: manifold verification, the PyVista renderer, the 3MF unpack/splice/repack round-trip, the lattice maths | the AI, when it needs to verify, preview, or splice geometry |
+| `examples/` | **the part layer** | code about *what* to make: one parameterised recipe per family of parts, each file a complete generator *plus* its own checks *plus* its own demo | the AI, as a template for writing a new generator |
+| `checks/` | the runners | discovery and execution — pure mechanism, no part knowledge at all | the AI and a human, to run the checks and eyeball the parts |
+
+The one-line test: **would this code still make sense for a completely
+different part?** If yes, it is method — `pipeline/`. If it encodes one
+family's shape, it is a part — `examples/`.
+
+`three_mf.py` is a core capability of this skill — it would be wrong for it
+to live in a folder called `examples`. The table-tennis paddle is *not* a
+core capability; it is a worked example.
 
 ### The dependency points one way
 
 ```
-checks/     the runners          ──▶  examples/   generators
-                                  ──▶  pipeline/   engines
-examples/   self-contained generators  ──▶  pipeline/   engines
+checks/     the runners          ──▶  examples/   the part layer
+                                   ──▶  pipeline/   the method layer
+examples/   the part layer            ──▶  pipeline/   the method layer
 ```
 
 **`examples/` contains nothing but self-contained generators.** No file in it
@@ -45,18 +51,18 @@ convention — a module with a `demo()` is a generator — so **adding a
 generator means adding one file and touching nothing else**.
 
 `pipeline/` is a **leaf**. No module in it may import `examples/` — not at
-runtime, not in a test, not in a demo. The engines are generic machinery
-and they have to be testable without dragging in any single generator:
+runtime, not in a test, not in a demo. The method layer has to be testable
+without dragging in any single part:
 
 | want to check | put it in |
 | --- | --- |
 | the lattice maths, the volume oracle, the manifold gate, the renderer | `pipeline/selftest.py` |
-| that a generator returns a verified watertight solid | that generator's own file, as `t_*` functions |
+| that a part recipe returns a verified watertight solid | that part's own file, as `t_*` functions |
 
-The oracle is checked against a solid built by the engine's own
-`slotted_plate()`, so the engine proves itself without a generator. The
-generator tests then prove the generators on top of an engine that is
-already known good.
+The oracle is checked against a solid built by the method layer's own
+`slotted_plate()`, so the method proves itself without a part in sight. The
+part tests then prove the parts on top of a method layer that is already
+known good.
 
 `run_tests.py` at the skill root runs all the suites and returns one exit
 code.
@@ -80,9 +86,9 @@ directory, or add it to `PYTHONPATH`.
 
 ## What belongs in `pipeline/`
 
-### 1. A shared engine
+### 1. The method layer
 
-Code the generators need in order to do their job, and that is not specific
+Code the part recipes need in order to do their job, and that is not specific
 to any one part:
 
 - `core.py` — lattice layout, manifold verification, analytic volume
@@ -90,14 +96,14 @@ to any one part:
 - `three_mf.py` — the 3MF unpack / splice / repack engine
 - `_testing.py` — the tiny harness the two self-test suites share
 
-These are imported by the examples, so they must stay dependency-light and must
-not import the examples back.
+These are imported by the part layer, so they must stay dependency-light and
+must not import the examples back.
 
-### 2. A self-test of the engines
+### 2. A self-test of the method layer
 
-`selftest.py` and `three_mf_selftest.py` prove the engines actually work.
-They build their fixtures from plain CadQuery, never from an example, so
-that the leaf-layer rule holds.
+`selftest.py` and `three_mf_selftest.py` prove the method layer actually
+works. They build their fixtures from plain CadQuery, never from an example,
+so that the leaf-layer rule holds.
 
 ### 3. A demo of the 3MF engine
 
@@ -108,9 +114,9 @@ that the leaf-layer rule holds.
 
 ## What belongs in `examples/`
 
-### 1. A parametric part generator
+### 1. A parametric part recipe
 
-The unit of this skill. It must have **all** of these properties:
+The part layer. It must have **all** of these properties:
 
 | property | why |
 | --- | --- |
@@ -126,7 +132,7 @@ The unit of this skill. It must have **all** of these properties:
 
 ### 2. Demonstrates a technique worth copying
 
-An example earns its place by teaching a technique. The current seven each
+A part recipe earns its place by teaching a technique. The current seven each
 show something different:
 
 | example | technique |
@@ -213,24 +219,24 @@ example's docstring, not in the skill's main document.
 
 | file | kind | keep? |
 | --- | --- | --- |
-| `pipeline/core.py` | shared engine | yes |
-| `pipeline/render.py` | shared engine | yes |
-| `pipeline/three_mf.py` | shared engine | yes |
+| `pipeline/core.py` | method layer | yes |
+| `pipeline/render.py` | method layer | yes |
+| `pipeline/three_mf.py` | method layer | yes |
 | `pipeline/_testing.py` | shared test harness | yes |
-| `pipeline/selftest.py` | engine self-test | yes |
-| `pipeline/three_mf_selftest.py` | engine self-test | yes |
-| `pipeline/three_mf_demo.py` | engine demo | yes |
+| `pipeline/selftest.py` | method-layer self-test | yes |
+| `pipeline/three_mf_selftest.py` | method-layer self-test | yes |
+| `pipeline/three_mf_demo.py` | method-layer demo | yes |
 | `checks/_discover.py` | generator discovery | yes |
 | `checks/selftest.py` | runs every generator's own checks | yes |
 | `checks/demo.py` | renders every generator's showcase | yes |
 | `run_tests.py` | runs all the suites, one exit code | yes |
-| `examples/grid_panel.py` | example generator | yes |
-| `examples/ribbed_plate.py` | example generator | yes |
-| `examples/hanger_hook.py` | example generator | yes |
-| `examples/blade.py` | example generator | yes |
-| `examples/paddle.py` | example generator | yes |
-| `examples/longcat_logo.py` | example generator (3 builds) | yes |
-| `examples/lego_baseplate.py` | example generator | yes |
+| `examples/grid_panel.py` | part recipe | yes |
+| `examples/ribbed_plate.py` | part recipe | yes |
+| `examples/hanger_hook.py` | part recipe | yes |
+| `examples/blade.py` | part recipe | yes |
+| `examples/paddle.py` | part recipe | yes |
+| `examples/longcat_logo.py` | part recipe (3 builds) | yes |
+| `examples/lego_baseplate.py` | part recipe | yes |
 | `examples/selftest.py` | generator self-test index | **removed** — the checks moved into each generator |
 | `examples/demo.py` | generator demo index | **removed** — the demo moved into each generator |
 | `out/` | build output | **gitignored** |
@@ -288,7 +294,7 @@ example's docstring, not in the skill's main document.
    after a repair pass". If OCCT's tessellation leaves a crack (the sphere
    pole is the classic case), build the shape differently — loft closed wires.
 2. **A generator must not depend on another generator's internals.** Use the
-   public function or the shared engine. If two examples need the same helper,
+   public function or the method layer. If two part recipes need the same helper,
    lift the helper into `pipeline/core.py` or into the module that owns the
    concept (e.g. `_logo_polygons` lives in `examples/longcat_logo.py`, not in
    `core.py`).
