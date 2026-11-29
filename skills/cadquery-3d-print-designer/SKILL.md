@@ -20,6 +20,26 @@ Activate this skill when the user requests:
 - Modifying an existing Bambu / Orca `.3mf`: add a vent grille to a part, append a modifier mesh, union a feature into a print job, recover a part's bounding box for further design.
 - Anything mentioning CadQuery, Trimesh, 3MF, STL generation, parametric CAD design, or Bambu/Orca round-trip.
 
+## Scope: does this request earn a place in the skill?
+
+A new part is **not** automatically a new generator. Decide before you write
+any code, because the two outcomes have very different costs:
+
+| the request | where the code goes |
+| --- | --- |
+| parameterised — the next request will want a different size | a new file in `examples/`: generator + its own `t_*` checks + its own `demo()` |
+| one specific thing, one specific request | a throwaway build script in `out/` — **do not touch the skill** |
+
+`out/` is gitignored, so a one-off script and its STL/3MF never enter the
+repo and the skill stays exactly as it was. Promoting a one-off into
+`examples/` adds dead weight to a library meant to stay small; burying a
+reusable generator in `out/` means the next request rebuilds it from scratch.
+
+**Do not restructure the skill (directories, test framework, layering, docs)
+for a one-off request.** That only happens when the user asks for it. The
+engines and the existing generators are not a starting point to be reshaped
+per task.
+
 ## Architecture: Three Engines, Not One
 
 There are two distinct pipelines. Use the one that fits the task; do not mix them.

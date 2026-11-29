@@ -154,8 +154,9 @@ generator. It has no reuse value and it dilutes the library.
 `render_the_thing_the_user_asked_for.py`.
 
 **Instead:** if the part is genuinely reusable, turn it into an example with a
-spec. If it is not, write the build script in `out/` — it is gitignored, it
-never enters the repo, and the skill stays untouched. The rule of thumb:
+spec. If it is not, write the build script in this skill's `out/` directory —
+it is gitignored, it never enters the repo, and the skill stays untouched.
+The rule of thumb:
 
 | the part | where the code goes |
 | --- | --- |
