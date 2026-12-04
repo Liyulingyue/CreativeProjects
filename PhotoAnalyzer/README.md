@@ -243,6 +243,37 @@ PhotoAnalyzer/
 | `PHOTO_ANALYZER_OPEN_BROWSER` | 是否自动打开浏览器（`serve` 子命令也认） | `true` |
 | `PHOTO_ANALYZER_EXPOSE_HTTP` | 桌面版是否额外暴露 HTTP 服务 | `false` |
 
+#### 去重
+
+```bash
+photoanalyzer dedup "D:\photos" --output dup.json
+```
+
+两个阶段按**顺序瀑布**执行（不是求交集）：
+
+| 阶段 | 条件 | 说明 |
+|---|---|---|
+| 1. EXIF 时间聚类 | 同相机品牌 + 同型号 + 拍摄时间差 `<= 5s` | 连拍检测，**不比较相似度** |
+| 2. 感知哈希 | pHash / aHash / dHash 中至少 2/3 的 Hamming 距离 `<= 5` | 只处理上一阶段漏掉的 |
+
+只有长度 > 1 的组才算「已处理」，所以 EXIF 阶段的落单项会流转到哈希阶段。
+
+- **分组是贪心锚点**：以输入顺序里第一个未访问的项为锚，只跟**锚点**比，
+  没有传递性。结果依赖输入顺序。
+- **失败的项直接丢弃**（读不到 EXIF / 解码失败），不会作为单元素组返回。
+- 同一张照片的不同格式（JPG + RAW）会归入同一个文件族，界面上显示
+  「同照片 N 个格式」；RAW 不参与哈希计算。
+- 特征会缓存到 `<目录>/.photoanalyzer/`，重跑很快。
+
+##### 与 Python 版的差异
+
+- **embedding 阶段未移植**（需要 ONNX 运行时 + 约 350MB 的 CLIP 权重），
+  设置页已标注「暂未实现」。
+- 缩放器不逐位对齐 Pillow：`image` crate 的 Lanczos3 与 Pillow 接近但不完全相同，
+  灰度转换和 DCT 是严格对齐的。实测 9 个哈希里 8 个逐位相同，
+  唯一差异是 1 位（远低于阈值 5，不影响分组）。
+- 缓存键统一成 `sha256`，与 Python 互通（原来 Rust 用 SipHash，两边缓存互不相通）。
+
 ## License
 
 MIT

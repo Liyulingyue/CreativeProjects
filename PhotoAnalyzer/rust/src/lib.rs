@@ -10,6 +10,7 @@ pub use clap::Parser;
 pub mod analysis;
 pub mod cli;
 pub mod console;
+pub mod dedup;
 pub mod handlers;
 pub mod models;
 pub mod paths;

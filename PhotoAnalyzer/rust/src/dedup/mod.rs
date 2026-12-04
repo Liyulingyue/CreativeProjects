@@ -1,0 +1,399 @@
+//! 去重管线。
+//!
+//! 移植自 Python 侧 `src/dedup/composite.py` 的 `CompositeDeduplicator`。
+//!
+//! 阶段是**顺序瀑布**，不是求交集：
+//!
+//! ```text
+//! 1. EXIF 时间聚类（同相机 + Δt <= 窗口）→ 只留 >1 张的组
+//! 2. 剩下的（不在任何 EXIF 组里）→ 感知哈希聚类 → 只留 >1 张的组
+//! 3. embedding —— 未移植
+//! ```
+//!
+//! 只有长度 > 1 的组才会被标记为「已处理」，所以 EXIF 阶段的落单项
+//! 会流转到哈希阶段；哈希阶段的落单项直接丢弃。
+//!
+//! ## 与 Python 的差异
+//!
+//! - **embedding 未移植**：需要 ONNX 运行时 + 约 350MB 的 CLIP 权重。
+//!   前端已标注「暂未实现」。
+//! - **文件族按目录作用域**：Python 的 `_get_stem` 只取文件名主干，
+//!   跨目录同名会串成一族；这里用 `(父目录, 主干)`。
+//! - **siblings 不含自身**：Python 的 `_get_all_siblings` 包含自身，
+//!   前端显示 `siblings.length + 1` 会多算 1。
+//! - **缩放器不逐位对齐 Pillow**：`image` crate 的 Lanczos3 与 Pillow 的
+//!   实现接近但不完全相同，所以 Rust 算出的哈希可能与 Python 侧有细微差异。
+//!   灰度转换和 DCT 是严格对齐的。
+
+pub mod cache;
+pub mod exif;
+pub mod family;
+pub mod hash;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use rayon::prelude::*;
+
+use crate::models::{DedupGroup, DedupItem};
+use cache::{mtime_of, FeatureCache};
+use exif::ExifFeature;
+use family::{build_families, representative_paths, siblings_of, FamilyKey};
+use hash::MultiHash;
+
+/// 管线配置。
+#[derive(Debug, Clone)]
+pub struct DedupConfig {
+    pub use_exif: bool,
+    pub use_phash: bool,
+    /// EXIF 时间窗口（秒）
+    pub exif_time_window: i64,
+    /// 感知哈希的 Hamming 距离阈值
+    pub phash_threshold: u32,
+    /// 是否启用特征缓存
+    pub use_cache: bool,
+}
+
+impl Default for DedupConfig {
+    fn default() -> Self {
+        Self {
+            use_exif: true,
+            use_phash: true,
+            exif_time_window: 5,
+            phash_threshold: 5,
+            use_cache: true,
+        }
+    }
+}
+
+/// 从设置里读出管线配置。
+pub fn config_from_settings(settings: &crate::models::AppSettings) -> DedupConfig {
+    let mut config = DedupConfig::default();
+    for stage in &settings.dedup_stages {
+        match stage.type_field.as_str() {
+            "exif" => {
+                config.use_exif = stage.enabled;
+                if let Some(w) = stage.params.get("time_window").and_then(|v| v.as_i64()) {
+                    config.exif_time_window = w;
+                }
+            }
+            "phash" => {
+                config.use_phash = stage.enabled;
+                if let Some(t) = stage.params.get("threshold").and_then(|v| v.as_u64()) {
+                    config.phash_threshold = t as u32;
+                }
+            }
+            // embedding 未移植，忽略
+            _ => {}
+        }
+    }
+    config
+}
+
+/// 跑完整条管线。
+///
+/// `paths` 应包含图片和 RAW —— RAW 只参与文件族（用于显示 siblings），
+/// 不参与哈希和聚类。
+pub fn run_pipeline(paths: &[PathBuf], config: &DedupConfig) -> Vec<DedupGroup> {
+    let families = build_families(paths);
+    let representatives = representative_paths(&families);
+
+    // 只有能解码的图片才参与聚类
+    let candidates: Vec<PathBuf> = representatives
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .map(|e| family::is_image_ext(&e.to_string_lossy()))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let cache_dir = cache::cache_dir(true, candidates[0].parent());
+    let mut cache = if config.use_cache {
+        Some(FeatureCache::open(cache_dir))
+    } else {
+        None
+    };
+
+    let mut groups: Vec<DedupGroup> = Vec::new();
+    let mut consumed: HashSet<String> = HashSet::new();
+
+    // ---- 阶段一：EXIF 时间聚类 ----
+    if config.use_exif {
+        let features: Vec<Option<ExifFeature>> = candidates
+            .par_iter()
+            .map(|p| {
+                let path_str = p.to_string_lossy().to_string();
+                let mtime = mtime_of(p);
+                if let Some(c) = cache.as_ref() {
+                    if let Some(f) = c.get_exif(&path_str, mtime) {
+                        return Some(f);
+                    }
+                }
+                let f = exif::extract(p)?;
+                Some(f)
+            })
+            .collect();
+
+        // 缓存要回写，但 rayon 并行时拿不到可变引用，收集完统一写
+        if let Some(c) = cache.as_mut() {
+            for (p, f) in candidates.iter().zip(features.iter()) {
+                if let Some(f) = f {
+                    c.set_exif(&p.to_string_lossy(), mtime_of(p), f);
+                }
+            }
+        }
+
+        for indices in exif::cluster(&features, config.exif_time_window) {
+            let items: Vec<PathBuf> = indices.iter().map(|&i| candidates[i].clone()).collect();
+            for p in &items {
+                consumed.insert(p.to_string_lossy().to_string());
+            }
+            // 组名用锚点的拍摄时间，对齐 Python 的 `burst_%Y%m%d_%H%M%S`。
+            // 界面上只显示组名前 8 位，用路径的话会全是 "exif_gro"，没有信息量。
+            let group_id = features[indices[0]]
+                .as_ref()
+                .and_then(|f| f.datetime)
+                .map(|dt| format!("exif_{}", dt.format("%Y%m%d_%H%M%S")))
+                .unwrap_or_else(|| format!("exif_group_{}", groups.len()));
+            groups.push(build_group(
+                &items,
+                &group_id,
+                "exif",
+                &families,
+                // EXIF 组不比较相似度，保持 0（前端会隐藏）
+                None,
+            ));
+        }
+    }
+
+    // ---- 阶段二：感知哈希 ----
+    if config.use_phash {
+        let remaining: Vec<PathBuf> = candidates
+            .iter()
+            .filter(|p| !consumed.contains(&p.to_string_lossy().to_string()))
+            .cloned()
+            .collect();
+
+        if !remaining.is_empty() {
+            let hashes: Vec<Option<MultiHash>> = remaining
+                .par_iter()
+                .map(|p| {
+                    let path_str = p.to_string_lossy().to_string();
+                    let mtime = mtime_of(p);
+                    if let Some(c) = cache.as_ref() {
+                        if let Some(h) = c.get_hashes(&path_str, mtime) {
+                            if !h.is_empty() {
+                                return Some(h);
+                            }
+                        }
+                    }
+                    let img = image::open(p).ok()?;
+                    Some(MultiHash::compute(&img))
+                })
+                .collect();
+
+            if let Some(c) = cache.as_mut() {
+                for (p, h) in remaining.iter().zip(hashes.iter()) {
+                    if let Some(h) = h {
+                        c.set_hashes(&p.to_string_lossy(), mtime_of(p), h);
+                    }
+                }
+            }
+
+            for indices in cluster_by_hash(&hashes, config.phash_threshold) {
+                let items: Vec<PathBuf> = indices.iter().map(|&i| remaining[i].clone()).collect();
+                // 相似度相对组内第一张（锚点）计算
+                let anchor_hash = hashes[indices[0]].as_ref();
+                let similarities: Vec<Option<f64>> = indices
+                    .iter()
+                    .map(|&i| match (anchor_hash, hashes[i].as_ref()) {
+                        (Some(a), Some(b)) => Some(a.similarity(b)),
+                        _ => None,
+                    })
+                    .collect();
+                let group_id = format!("phash_{}", groups.len());
+                groups.push(build_group_with_similarity(
+                    &items,
+                    &group_id,
+                    "phash",
+                    &families,
+                    &similarities,
+                ));
+            }
+        }
+    }
+
+    if let Some(c) = cache.as_mut() {
+        c.flush();
+    }
+
+    groups
+}
+
+/// 贪心锚点聚类（与 EXIF 阶段同一套语义）。
+fn cluster_by_hash(hashes: &[Option<MultiHash>], threshold: u32) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; hashes.len()];
+    let mut groups = Vec::new();
+
+    for i in 0..hashes.len() {
+        if visited[i] {
+            continue;
+        }
+        let Some(anchor) = hashes[i].as_ref() else {
+            continue; // 解码失败 → 丢弃
+        };
+        if anchor.is_empty() {
+            continue;
+        }
+        visited[i] = true;
+        let mut group = vec![i];
+
+        for j in 0..hashes.len() {
+            if visited[j] || j == i {
+                continue;
+            }
+            let Some(other) = hashes[j].as_ref() else {
+                continue;
+            };
+            if anchor.is_similar(other, threshold) {
+                group.push(j);
+                visited[j] = true;
+            }
+        }
+
+        if group.len() > 1 {
+            groups.push(group);
+        }
+    }
+    groups
+}
+
+fn build_group(
+    items: &[PathBuf],
+    group_id: &str,
+    stage: &str,
+    families: &std::collections::HashMap<FamilyKey, Vec<PathBuf>>,
+    similarity: Option<f64>,
+) -> DedupGroup {
+    let similarities = vec![similarity; items.len()];
+    build_group_with_similarity(items, group_id, stage, families, &similarities)
+}
+
+fn build_group_with_similarity(
+    items: &[PathBuf],
+    group_id: &str,
+    stage: &str,
+    families: &std::collections::HashMap<FamilyKey, Vec<PathBuf>>,
+    similarities: &[Option<f64>],
+) -> DedupGroup {
+    let dedup_items: Vec<DedupItem> = items
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let path_str = p.to_string_lossy().to_string();
+            DedupItem {
+                file_name: p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                thumbnail_url: Some(format!("/api/thumbnails?path={}", encode_uri(&path_str))),
+                file_size: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                similarity: similarities.get(i).and_then(|s| *s).unwrap_or(0.0),
+                siblings: siblings_of(p, families),
+                metadata: std::collections::HashMap::new(),
+                path: path_str,
+            }
+        })
+        .collect();
+
+    DedupGroup {
+        group_id: group_id.to_string(),
+        representative: dedup_items.first().map(|x| x.path.clone()),
+        items: dedup_items,
+        stage: stage.to_string(),
+    }
+}
+
+fn encode_uri(input: &str) -> String {
+    let mut result = String::new();
+    for c in input.chars() {
+        match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => result.push(c),
+            _ => {
+                for byte in c.to_string().as_bytes() {
+                    result.push_str(&format!("%{:02X}", byte));
+                }
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn config_defaults_match_python() {
+        let c = DedupConfig::default();
+        assert!(c.use_exif);
+        assert!(c.use_phash);
+        assert_eq!(c.exif_time_window, 5);
+        assert_eq!(c.phash_threshold, 5);
+    }
+
+    #[test]
+    fn cluster_by_hash_groups_similar_only() {
+        let a = MultiHash {
+            phash: Some(hash::ImageHash(0)),
+            ahash: Some(hash::ImageHash(0)),
+            dhash: Some(hash::ImageHash(0)),
+        };
+        let b = MultiHash {
+            phash: Some(hash::ImageHash(0b11)),
+            ahash: Some(hash::ImageHash(0b11)),
+            dhash: Some(hash::ImageHash(0b11)),
+        };
+        let c = MultiHash {
+            phash: Some(hash::ImageHash(u64::MAX)),
+            ahash: Some(hash::ImageHash(u64::MAX)),
+            dhash: Some(hash::ImageHash(u64::MAX)),
+        };
+        let hashes = vec![Some(a), Some(b), Some(c)];
+        let groups = cluster_by_hash(&hashes, 5);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], vec![0, 1], "完全不同的 c 应落单");
+    }
+
+    #[test]
+    fn cluster_by_hash_drops_undecodable() {
+        let a = MultiHash {
+            phash: Some(hash::ImageHash(0)),
+            ahash: Some(hash::ImageHash(0)),
+            dhash: Some(hash::ImageHash(0)),
+        };
+        let hashes = vec![Some(a.clone()), None, Some(a)];
+        let groups = cluster_by_hash(&hashes, 5);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], vec![0, 2], "None 应被跳过");
+    }
+
+    #[test]
+    fn empty_input_yields_no_groups() {
+        assert!(run_pipeline(&[], &DedupConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn raw_only_input_yields_no_groups() {
+        // 只有 RAW 的目录：建族没问题，但没有可解码的图片 → 无组
+        let paths = vec![PathBuf::from("D:/photos/a.CR3")];
+        assert!(run_pipeline(&paths, &DedupConfig::default()).is_empty());
+    }
+}

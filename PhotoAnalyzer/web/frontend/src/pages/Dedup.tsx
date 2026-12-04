@@ -205,6 +205,22 @@ export function Dedup() {
     const toDelete = Array.from(selectedForDeletion);
     if (toDelete.length === 0) return;
 
+    // 删除是硬删（服务端 std::fs::remove_file），没有回收站也没有备份，
+    // 所以必须让用户明确确认。照 Cache.tsx / Explorer.tsx 的既有写法。
+    const fileNames = toDelete
+      .slice(0, 10)
+      .map((p) => p.split(/[\\/]/).pop())
+      .join("\n");
+    const more = toDelete.length > 10 ? `\n... 等共 ${toDelete.length} 个文件` : "";
+    if (
+      !confirm(
+        `确定删除 ${toDelete.length} 个文件？\n${fileNames}${more}\n\n` +
+          "文件会被直接删除，不进回收站，无法恢复。",
+      )
+    ) {
+      return;
+    }
+
     try {
       for (const path of toDelete) {
         await deleteFile(path);
