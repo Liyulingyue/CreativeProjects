@@ -49,7 +49,9 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './PhotoAnalyzer/desktop/src-tauri/target'
+          workspaces: |
+            ./PhotoAnalyzer/desktop/target
+            ./PhotoAnalyzer/rust/target
 
       - name: Install frontend dependencies
         run: npm install
@@ -63,6 +65,10 @@ jobs:
         run: npm run tauri:build
         working-directory: ./PhotoAnalyzer/desktop
 
+      - name: Build standalone CLI
+        run: cargo build --release --features embed-frontend
+        working-directory: ./PhotoAnalyzer/rust
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -70,6 +76,7 @@ jobs:
           path: |
             PhotoAnalyzer/desktop/target/release/bundle/**
             PhotoAnalyzer/desktop/target/release/*.exe
+            PhotoAnalyzer/rust/target/release/photo_analyzer.exe
           if-no-files-found: error
 
   build-macos:
@@ -90,7 +97,9 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './PhotoAnalyzer/desktop/src-tauri/target'
+          workspaces: |
+            ./PhotoAnalyzer/desktop/target
+            ./PhotoAnalyzer/rust/target
 
       - name: Install frontend dependencies
         run: npm install
@@ -104,6 +113,10 @@ jobs:
         run: npm run tauri:build
         working-directory: ./PhotoAnalyzer/desktop
 
+      - name: Build standalone CLI
+        run: cargo build --release --features embed-frontend
+        working-directory: ./PhotoAnalyzer/rust
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -112,6 +125,7 @@ jobs:
             PhotoAnalyzer/desktop/target/release/bundle/**
             PhotoAnalyzer/desktop/target/release/photo_analyzer_tauri
             PhotoAnalyzer/desktop/target/release/*.app
+            PhotoAnalyzer/rust/target/release/photo_analyzer
           if-no-files-found: error
 
   build-linux:
@@ -137,7 +151,9 @@ jobs:
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './PhotoAnalyzer/desktop/src-tauri/target'
+          workspaces: |
+            ./PhotoAnalyzer/desktop/target
+            ./PhotoAnalyzer/rust/target
 
       - name: Install frontend dependencies
         run: npm install
@@ -151,6 +167,10 @@ jobs:
         run: npm run tauri:build
         working-directory: ./PhotoAnalyzer/desktop
 
+      - name: Build standalone CLI
+        run: cargo build --release --features embed-frontend
+        working-directory: ./PhotoAnalyzer/rust
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -158,6 +178,7 @@ jobs:
           path: |
             PhotoAnalyzer/desktop/target/release/bundle/**
             PhotoAnalyzer/desktop/target/release/photo_analyzer_tauri
+            PhotoAnalyzer/rust/target/release/photo_analyzer
           if-no-files-found: error
 
   release:
@@ -191,6 +212,8 @@ jobs:
             artifacts/**/photo_analyzer_tauri.exe
             artifacts/**/photo_analyzer_tauri
             artifacts/**/PhotoAnalyzer.app
+            artifacts/**/photo_analyzer.exe
+            artifacts/**/photo_analyzer
           draft: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

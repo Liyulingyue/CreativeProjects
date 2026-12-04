@@ -399,6 +399,13 @@ select {
   margin-bottom: 6px;
 }
 
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text-3);
+}
+
 .input-with-action {
   display: flex;
   gap: var(--space-2);

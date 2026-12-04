@@ -3,6 +3,7 @@
   "productName": "PhotoAnalyzer",
   "version": "0.1.0",
   "identifier": "com.photoanalyzer.app",
+  "mainBinaryName": "photoanalyzer",
   "build": {
     "beforeDevCommand": "npm --prefix ../web/frontend run dev",
     "beforeBuildCommand": "npm --prefix ../web/frontend run build",

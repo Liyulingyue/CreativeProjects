@@ -2,110 +2,78 @@
 
 这个目录放的是 PhotoAnalyzer 的打包脚本。
 
-## 脚本会做什么
+## 有哪些脚本
 
-两个脚本执行的是同一套 2 步流程：
+| 脚本 | 产物 | 说明 |
+|---|---|---|
+| `build_tauri_release.ps1` | `desktop/target/release/bundle/**` | 桌面应用（WebView 窗口）。**同时具备 GUI 和 CLI 两种用法** |
+| `build_cli_release.ps1` | `rust/target/release/photo_analyzer.exe` | 纯命令行版本，不依赖 WebView，适合服务器环境 |
+
+## 构建流程
+
+两个脚本都是 2 步：
 
 1. 构建前端资源
-   - 在 web/frontend 下执行 npm run build
-   - 生成 web/frontend/dist
-2. 构建内嵌前端的 Rust Release 可执行文件
-   - 在 rust 下执行 cargo build --release --features embed-frontend
-   - 生成 rust/target/release/photo_analyzer.exe
+   - 在 `web/frontend` 下执行 `npm run build`
+   - 生成 `web/frontend/dist`
+2. 构建 Rust Release 可执行文件
+   - `build_tauri_release.ps1` → 在 `desktop/` 下执行 `npm run tauri:build`
+   - `build_cli_release.ps1` → 在 `rust/` 下执行 `cargo build --release --features embed-frontend`
 
 任一步失败，脚本都会以非 0 状态退出。
 
 ## 行为说明
 
-- 脚本通过 Scripts/.. 自动推导项目根目录，所以你从任意当前目录执行都可以。
+- 脚本通过 `Scripts/..` 自动推导项目根目录，所以从任意当前目录执行都可以。
 - 前端构建必须先成功，否则不会继续 Rust 构建。
-- Rust 构建使用 --features embed-frontend，会把前端 dist 打进二进制。
-- Tauri 桌面版会直接把后端库编进桌面壳进程，不再额外复制 sidecar 可执行文件。
-- 结束时会校验 photo_analyzer.exe 是否存在，并输出文件大小。
-- 任一命令失败会立即退出，不会继续后续步骤。
+- Rust 构建使用 `--features embed-frontend`，会把前端 dist 打进二进制，
+  因此运行时不需要额外的资源目录。
+- Tauri 桌面版把后端库直接编进桌面壳进程，不额外复制 sidecar 可执行文件。
+
+## 环境要求
+
+- Node.js 和 npm 已安装，并在 PATH 中
+- Rust 工具链已安装，并在 PATH 中（可用 cargo）
+- 前端依赖已安装（`web/frontend/node_modules` 存在）
+
+## 桌面版：一个文件，两种用法
+
+`build_tauri_release.ps1` 产出的安装包里有**一个**可执行文件，两种方式都能用：
+
+```powershell
+# 1. 双击 / 直接运行 → 图形界面
+photoanalyzer.exe
+
+# 2. 命令行 → 子命令
+photoanalyzer.exe serve --port 8001 --no-open
+photoanalyzer.exe analyze "D:\photos" --csv
+photoanalyzer.exe dedup "D:\photos"
+```
+
+Release 构建用的是 console subsystem，GUI 模式启动时会主动释放自建的控制台，
+所以双击不会留黑窗；同时命令行下 Ctrl+C 能正常停掉服务。
+
+## 纯 CLI 版
+
+`build_cli_release.ps1` 产出的是没有图形界面能力的版本：
+
+```powershell
+# 不带子命令运行时退化为启动 HTTP 服务
+photo_analyzer.exe serve --port 8001
+```
+
+适合 Linux 服务器等没有图形环境的场合（不依赖 webkit2gtk）。
+
+## 典型发版流程
+
+1. 打开终端并进入 `PhotoAnalyzer/Scripts`
+2. 执行 `.\build_tauri_release.ps1`（桌面版）或 `.\build_cli_release.ps1`（纯 CLI）
+3. 等待出现 `Build complete`
+4. 到对应的 `target/release` 下取产物
 
 ## 关于 BAT 注释的编码兼容
 
 - Windows `cmd.exe` 对批处理文件编码比较敏感。
 - 在某些代码页下，`.bat` 里的中文注释即使写在 `REM` 后面，也可能被误解析为命令片段，出现乱码报错。
 - 因此本仓库里的 `.bat` 注释使用 ASCII，避免误解析。
-- 中文说明优先放在本 README 和 `build_embed_release.ps1` 里。
-
-## 文件说明
-
-- build_embed_release.bat
-  - 适用于 Windows 命令行，或双击执行。
-- build_embed_release.ps1
-  - 适用于 PowerShell 执行。
-- build_tauri_release.ps1
-  - 构建真正的 Tauri 桌面应用（WebView 窗口），后端代码直接编入同一进程。
-  - Tauri 壳目录位于项目根 `desktop/`。
-
-## 使用方式
-
-在 PhotoAnalyzer/Scripts 目录下执行：
-
-### 方式 A：BAT
-
-```bat
-build_embed_release.bat
-```
-
-### 方式 B：PowerShell
-
-```powershell
-.\build_embed_release.ps1
-```
-
-如果执行策略阻止 ps1，请用：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build_embed_release.ps1
-```
-
-## 环境要求
-
-- Node.js 和 npm 已安装，并在 PATH 中
-- Rust 工具链已安装，并在 PATH 中（可用 cargo）
-- 前端依赖已安装（web/frontend/node_modules 存在）
-
-## 输出产物
-
-主要输出文件：
-
-- rust/target/release/photo_analyzer.exe
-
-该可执行文件启动后会在根路径 / 提供内嵌前端页面。
-
-## 启动行为说明
-
-- Release 版在 Windows 下默认不显示控制台黑框。
-- 启动 exe 后会默认自动打开浏览器访问 `http://localhost:8001`。
-- 如需关闭自动打开，可设置环境变量：
-
-```powershell
-$env:PHOTO_ANALYZER_OPEN_BROWSER = "false"
-```
-
-## 典型发版流程
-
-1. 打开终端并进入 PhotoAnalyzer/Scripts
-2. 执行其中一个脚本（bat 或 ps1）
-3. 等待出现 Build complete
-4. 到 rust/target/release 下拿到 photo_analyzer.exe
-
-## Tauri 桌面版构建（真正桌面窗口）
-
-如果你希望像常规桌面软件一样运行（不是单纯打开浏览器），使用：
-
-```powershell
-.\build_tauri_release.ps1
-```
-
-脚本会执行：
-
-1. 执行 `npm run tauri:build`
-
-产物目录：
-
-- `desktop/target/release/bundle`
+- 中文说明优先放在本 README 和 `*.ps1` 里。
