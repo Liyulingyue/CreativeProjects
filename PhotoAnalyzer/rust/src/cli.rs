@@ -19,7 +19,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::analysis::{analyze_one, canonical_path, is_image_file};
 use crate::console::Output;
-use crate::handlers::dedup::group_by_stem;
+
 use crate::models::AnalysisResult;
 use crate::services::{load_settings, AppState};
 
@@ -463,21 +463,39 @@ fn print_progress(
 
 fn run_dedup(args: DedupArgs) -> Result<(), String> {
     let mut out = Output::detect();
-    let files = collect_image_files(&args.path, !args.no_recursive)?;
+    let files = collect_dedup_files(&args.path, !args.no_recursive)?;
     if files.is_empty() {
         return Err(format!("没有找到图片: {}", args.path.display()));
     }
 
-    out.write_line(&format!("共扫描 {} 张图片", files.len()));
+    let settings = load_settings();
+    let config = crate::dedup::config_from_settings(&settings);
 
-    let paths: Vec<String> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
-    let groups = group_by_stem(&paths);
+    out.write_line(&format!(
+        "共扫描 {} 个文件（含 RAW），开始提取特征...",
+        files.len()
+    ));
 
-    out.write_line(&format!("发现 {} 组疑似重复（同文件名）", groups.len()));
+    let groups = crate::dedup::run_pipeline(&files, &config);
+
+    out.write_line(&format!("发现 {} 组疑似重复", groups.len()));
     for group in &groups {
-        out.write_line(&format!("\n组 {}:", group.group_id));
+        out.write_line(&format!(
+            "\n组 {} [{}]:",
+            group.group_id, group.stage
+        ));
         for item in &group.items {
-            out.write_line(&format!("  - {}", item.path));
+            let sim = if item.similarity > 0.0 {
+                format!(" 相似度 {:.0}%", item.similarity * 100.0)
+            } else {
+                String::new()
+            };
+            let sib = if item.siblings.is_empty() {
+                String::new()
+            } else {
+                format!(" 同照片 {} 个格式", item.siblings.len() + 1)
+            };
+            out.write_line(&format!("  - {}{}{}", item.path, sim, sib));
         }
     }
 
@@ -534,6 +552,35 @@ fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
         }
     }
     PathBuf::from(format!("{}{}", name, suffix))
+}
+
+/// 收集去重要看的文件：图片 + RAW。
+///
+/// RAW 不参与哈希和聚类，但要算进文件族，这样输出里才能显示
+/// 「同照片 N 个格式」。管线内部会把 RAW 过滤掉。
+fn collect_dedup_files(path: &Path, recursive: bool) -> Result<Vec<PathBuf>, String> {
+    let mut files = collect_image_files(path, recursive)?;
+    if !path.is_file() {
+        let walker = if recursive {
+            walkdir::WalkDir::new(path)
+        } else {
+            walkdir::WalkDir::new(path).max_depth(1)
+        };
+        for entry in walker.into_iter().filter_map(Result::ok) {
+            let p = entry.path();
+            if p.is_file() {
+                let is_raw = p
+                    .extension()
+                    .map(|e| crate::dedup::family::is_raw_ext(&e.to_string_lossy()))
+                    .unwrap_or(false);
+                if is_raw {
+                    files.push(p.to_path_buf());
+                }
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// 收集图片文件。`path` 可以是单个文件或目录。

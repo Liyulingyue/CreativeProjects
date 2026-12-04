@@ -6,7 +6,6 @@ use std::fs;
 use std::path::Path as StdPath;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::models::{DedupGroup, DedupJob};
 use crate::paths::{features_dir, FOLDER_CACHE_DIR_NAME};
@@ -258,6 +257,11 @@ pub async fn import_cache_from_folder(
     Json(import_folder_cache_to_project(&state, body.dir_paths.as_deref()))
 }
 
+/// 收集去重要看的文件：图片 + RAW。
+///
+/// RAW 本身不参与哈希和聚类（`image` crate 解不了），
+/// 但要算进文件族，这样界面上才能显示「同照片 2 个格式」。
+/// 管线内部会把 RAW 过滤掉。
 fn collect_image_files(dir: &StdPath, recursive: bool) -> Vec<String> {
     let mut files = Vec::new();
     let walker = if recursive {
@@ -270,12 +274,15 @@ fn collect_image_files(dir: &StdPath, recursive: bool) -> Vec<String> {
         let path = entry.path();
         if path.is_file() {
             if let Some(ext) = path.extension().map(|s| s.to_string_lossy().to_lowercase()) {
-                if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tiff") {
+                if crate::dedup::family::is_image_ext(&ext)
+                    || crate::dedup::family::is_raw_ext(&ext)
+                {
                     files.push(path.to_string_lossy().to_string());
                 }
             }
         }
     }
+    files.sort();
     files
 }
 
@@ -284,54 +291,7 @@ fn is_image_file(path: &str) -> bool {
         .extension()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tiff")
-}
-
-/// 按文件名主干（stem）分组，同名文件视为疑似重复。
-///
-/// 这是一个简化实现：真实的 EXIF 时间聚类 / pHash / embedding 相似度引擎
-/// 目前只存在于 Python 版（`src/dedup/`），Rust 侧尚未移植。
-/// GUI 的去重页面与 CLI 的 `dedup` 子命令共用本函数，保证两边行为一致。
-pub fn group_by_stem(paths: &[String]) -> Vec<DedupGroup> {
-    let mut by_stem: HashMap<String, Vec<String>> = HashMap::new();
-    for p in paths {
-        let stem = StdPath::new(p)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        by_stem.entry(stem).or_default().push(p.clone());
-    }
-
-    let mut groups: Vec<DedupGroup> = Vec::new();
-    for (idx, items) in by_stem.values().filter(|v| v.len() > 1).enumerate() {
-        let mut dedup_items = Vec::new();
-        for p in items {
-            let path = PathBuf::from(p);
-            let file_name = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let file_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            dedup_items.push(crate::models::DedupItem {
-                path: p.clone(),
-                file_name,
-                thumbnail_url: Some(format!("/api/thumbnails?path={}", encode_uri(p))),
-                file_size,
-                similarity: 0.0,
-                metadata: HashMap::new(),
-                siblings: Vec::new(),
-            });
-        }
-
-        groups.push(DedupGroup {
-            group_id: format!("g_{}", idx),
-            representative: dedup_items.first().map(|x| x.path.clone()),
-            items: dedup_items,
-            stage: "composite".to_string(),
-        });
-    }
-
-    groups
+    crate::dedup::family::is_image_ext(&ext)
 }
 
 async fn run_dedup_job(state: Arc<AppState>, job_id: String, paths: Vec<String>) {
@@ -339,15 +299,39 @@ async fn run_dedup_job(state: Arc<AppState>, job_id: String, paths: Vec<String>)
         &job_id,
         DedupJobUpdate {
             status: Some("running".to_string()),
-            stage: Some("组合去重".to_string()),
+            stage: Some("提取特征".to_string()),
             groups: None,
             finished_at: None,
         },
     );
 
-    let groups = group_by_stem(&paths);
+    let settings = state.get_settings();
+    let config = crate::dedup::config_from_settings(&settings);
+    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // 特征提取要解码大图，是 CPU 密集型阻塞操作。
+    // 绝不能直接跑在 tokio worker 上（那会阻塞整个运行时），
+    // 必须丢到阻塞线程池。
+    let result = tokio::task::spawn_blocking(move || {
+        crate::dedup::run_pipeline(&path_bufs, &config)
+    })
+    .await;
+
+    let groups = match result {
+        Ok(groups) => groups,
+        Err(e) => {
+            state.update_dedup_job(
+                &job_id,
+                DedupJobUpdate {
+                    status: Some("failed".to_string()),
+                    stage: Some(format!("去重失败: {}", e)),
+                    groups: Some(Vec::new()),
+                    finished_at: Some(chrono::Utc::now().to_rfc3339()),
+                },
+            );
+            return;
+        }
+    };
 
     state.update_dedup_job(
         &job_id,
@@ -383,20 +367,6 @@ fn save_json(path: &StdPath, value: &serde_json::Value) {
     }
 }
 
-fn encode_uri(input: &str) -> String {
-    let mut result = String::new();
-    for c in input.chars() {
-        match c {
-            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => result.push(c),
-            _ => {
-                for byte in c.to_string().as_bytes() {
-                    result.push_str(&format!("%{:02X}", byte));
-                }
-            }
-        }
-    }
-    result
-}
 
 fn stats_project_mode() -> CacheStats {
     let mut result: CacheStats = HashMap::new();
