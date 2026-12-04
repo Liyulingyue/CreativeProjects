@@ -1,11 +1,19 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// 注意：这里不要加 `windows_subsystem = "windows"`。
+// 那是给最终可执行文件用的 PE 标记，写在 lib crate 上不生效；
+// 真正的标记写在 `main.rs`（二进制 crate）里。
+//
+// 本 crate 产出的可执行文件必须是 console subsystem，
+// 否则进程收不到控制台控制事件，Ctrl+C 停不掉正在跑的服务。
 
 pub use clap::Parser;
 
-mod models;
-mod services;
-mod handlers;
-mod paths;
+pub mod analysis;
+pub mod cli;
+pub mod console;
+pub mod handlers;
+pub mod models;
+pub mod paths;
+pub mod services;
 
 use axum::{
     body::{to_bytes, Body},
@@ -30,34 +38,8 @@ use rust_embed::RustEmbed;
 
 use services::AppState;
 
-#[derive(Parser)]
-#[command(name = "photoanalyzer", about = "Photo Analyzer - AI-powered photo analysis tool")]
-pub struct CliArgs {
-    #[arg(long, default_value = "8001", help = "Port to listen on")]
-    pub port: u16,
-
-    #[arg(long, default_value = "0.0.0.0", help = "Host address to bind")]
-    pub host: String,
-
-    #[arg(long, help = "Do not auto-open browser")]
-    pub no_open: bool,
-}
-
-impl CliArgs {
-    pub fn parse() -> Self {
-        Parser::parse()
-    }
-
-    pub fn parse_from<I, T>(iter: I) -> Self
-    where
-        I: IntoIterator<Item = T>,
-        T: Into<std::ffi::OsString> + Clone,
-    {
-        Parser::parse_from(iter)
-    }
-}
-
-fn should_open_browser() -> bool {
+/// 是否自动打开浏览器。CLI 的 `serve` 子命令也复用这个判断。
+pub fn should_open_browser() -> bool {
     std::env::var("PHOTO_ANALYZER_OPEN_BROWSER")
         .map(|v| {
             let v = v.trim().to_ascii_lowercase();
@@ -183,6 +165,12 @@ pub async fn run_server(host: &str, port: u16, open_browser: bool) -> Result<(),
         .map_err(|e| format!("无效地址 {host}:{port}: {e}"))?;
     tracing::info!("Starting PhotoAnalyzer server on http://{}:{}", host, port);
 
+    // 先绑定端口，成功之后再开浏览器。
+    // 反过来的话，端口被占用时浏览器照样会打开一个连不上的页面。
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("绑定端口失败: {e}"))?;
+
     if open_browser {
         let url = format!("http://localhost:{}", port);
         tokio::spawn(async move {
@@ -190,10 +178,6 @@ pub async fn run_server(host: &str, port: u16, open_browser: bool) -> Result<(),
             let _ = webbrowser::open(&url);
         });
     }
-
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("绑定端口失败: {e}"))?;
 
     axum::serve(listener, app)
         .await

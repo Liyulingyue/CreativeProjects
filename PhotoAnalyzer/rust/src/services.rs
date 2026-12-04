@@ -28,6 +28,13 @@ fn orphan_results_file() -> PathBuf {
     data_dir().join("orphan_results").join(RESULTS_FILE_NAME)
 }
 
+/// 读取磁盘上的设置，不构造完整的 `AppState`。
+///
+/// CLI 用它拿到与 GUI 共享的同一份 `settings.json`。
+pub fn load_settings() -> AppSettings {
+    load_json::<AppSettings>(&settings_file()).unwrap_or_default()
+}
+
 fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     if !path.exists() {
         return None;

@@ -287,20 +287,14 @@ fn is_image_file(path: &str) -> bool {
     matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tiff")
 }
 
-async fn run_dedup_job(state: Arc<AppState>, job_id: String, paths: Vec<String>) {
-    state.update_dedup_job(
-        &job_id,
-        DedupJobUpdate {
-            status: Some("running".to_string()),
-            stage: Some("组合去重".to_string()),
-            groups: None,
-            finished_at: None,
-        },
-    );
-
-    // Keep behavior deterministic and lightweight: group files with same stem as potential duplicates.
+/// 按文件名主干（stem）分组，同名文件视为疑似重复。
+///
+/// 这是一个简化实现：真实的 EXIF 时间聚类 / pHash / embedding 相似度引擎
+/// 目前只存在于 Python 版（`src/dedup/`），Rust 侧尚未移植。
+/// GUI 的去重页面与 CLI 的 `dedup` 子命令共用本函数，保证两边行为一致。
+pub fn group_by_stem(paths: &[String]) -> Vec<DedupGroup> {
     let mut by_stem: HashMap<String, Vec<String>> = HashMap::new();
-    for p in &paths {
+    for p in paths {
         let stem = StdPath::new(p)
             .file_stem()
             .map(|s| s.to_string_lossy().to_lowercase())
@@ -336,6 +330,22 @@ async fn run_dedup_job(state: Arc<AppState>, job_id: String, paths: Vec<String>)
             stage: "composite".to_string(),
         });
     }
+
+    groups
+}
+
+async fn run_dedup_job(state: Arc<AppState>, job_id: String, paths: Vec<String>) {
+    state.update_dedup_job(
+        &job_id,
+        DedupJobUpdate {
+            status: Some("running".to_string()),
+            stage: Some("组合去重".to_string()),
+            groups: None,
+            finished_at: None,
+        },
+    );
+
+    let groups = group_by_stem(&paths);
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
