@@ -579,10 +579,12 @@ export function Dedup() {
       <FolderPicker open={showPicker} onClose={() => setShowPicker(false)} onSelect={handlePickFolder} />
 
       <GroupCompare
-        group={job?.groups.find((g) => g.group_id === compareGroupId) ?? null}
+        groups={job?.groups ?? []}
+        currentGroupId={compareGroupId}
         results={results}
         selectedPaths={selectedForDeletion}
         onToggle={toggleItemSelection}
+        onChangeGroup={setCompareGroupId}
         onClose={() => setCompareGroupId(null)}
       />
 

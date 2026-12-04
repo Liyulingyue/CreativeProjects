@@ -2316,22 +2316,24 @@ select {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: rgba(0, 0, 0, 0.72);
+  background: rgba(0, 0, 0, 0.82);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-5);
+  align-items: stretch;
+  justify-content: stretch;
+  /* 只留很窄的边，让面板接近全屏 —— 挑片时图越大越好 */
+  padding: var(--space-3);
 }
 
 .group-compare__panel {
   background: var(--c-bg);
   border-radius: var(--radius-lg);
-  width: min(1400px, 100%);
-  max-height: 100%;
+  /* 撑满遮罩留出的全部空间 */
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
 }
 
 .group-compare__header {
@@ -2365,7 +2367,7 @@ select {
   padding: var(--space-5);
   overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   gap: var(--space-4);
 }
 
@@ -2457,4 +2459,14 @@ select {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.group-compare__nav {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.group-compare__nav .btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
