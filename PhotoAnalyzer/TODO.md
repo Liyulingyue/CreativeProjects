@@ -121,15 +121,93 @@
 5. ~~`desktop/Cargo.toml`~~ ✅ 已完成：启用 `embed-frontend` feature + `tokio`
 6. CI / GitHub Actions
    - 手动触发（`workflow_dispatch`），可选参数：构建目标（all / cli-only / tauri-only）
-   - 跨平台构建矩阵：`x86_64-linux-gnu`、`x86_64-apple-darwin`、`x86_64-pc-windows-msvc`
+   - 跨平台构建矩阵：`x86_64-linux-gnu`、`x86_64-apple-darwin`、`x86_64-windows-msvc`
    - Linux runner 预装 `libwebkit2gtk-4.1-dev`（Tauri 需要）
    - 产物上传至 GitHub Release
+   - ✅ 已完成：修复 rust-cache 路径（原指向不存在的 `desktop/src-tauri/target`，缓存从未命中）
+   - ✅ 已完成：三个平台均构建 `rust/` 独立 CLI 并上传
 7. 安装脚本
    - `install.sh`：检测平台 → 下载对应二进制 → 放入 `/usr/local/bin/`
 8. 打包
    - `cargo deb` 生成 .deb
    - Homebrew formula
    - 可选：`.rpm`、`aur`
+
+## CLI 能力补齐（2026-11-29）
+
+### 问题
+
+分发的 exe 之前只能当 GUI 应用用，CLI 能力没有真正交付出去：
+
+- `desktop/src/main.rs` 用了 `windows_subsystem = "windows"`，进程被标记为 GUI 程序，
+  **收不到控制台控制事件**。实测 `--serve` 起的服务 Ctrl+C 无效，只能开任务管理器杀进程。
+- `desktop/src/main.rs` 只检测 `--serve` 一个 flag，其余参数静默丢弃，
+  传 `analyze` 不会报错也不会执行，直接弹 GUI 窗口。
+- 独立 CLI 产物（`rust/` crate）从来没被构建和分发过，CI 只 build Tauri。
+- Rust 侧没有分析 CLI，所有分析逻辑封在 HTTP handler 里；
+  Python 版有的断点续传 / JSONL 增量落盘在 Rust 重写时整个丢了。
+
+### 方案：一个文件两种用法
+
+Windows 上 GUI subsystem 与 console subsystem 各缺一半。最终方案两者兼得。
+
+进一步地，**形态由「有没有交互式终端」决定，用途由「子命令」决定**：
+
+| 环境 | GUI 形态 | CLI 形态 |
+|---|---|---|
+| 有交互式终端（cmd / PowerShell） | 后台运行，终端立即返回 | 前台运行，输出可见，Ctrl+C 有效 |
+| 自建控制台（双击） | 释放控制台，无黑窗 | 释放控制台，输出转日志文件 |
+| 无控制台（服务 / 计划任务） | 释放控制台，无黑窗 | 输出转日志文件 |
+
+控制台归属用 `GetConsoleProcessList` 判断：只有自己 → 双击场景 → 释放；
+有其他进程 → 继承自用户终端 → 绝不动。
+
+排除的方案：GUI subsystem + `AttachConsole` —— 实测 `SetStdHandle` 在 GUI 进程里
+持续失败，Rust `println!` 仍走旧句柄，不可靠。
+
+### 改动
+
+1. `rust/src/analysis.rs`（新增）：从 `handlers/analysis.rs` 抽出分析核心逻辑，
+   HTTP handler 与 CLI 共用同一份实现。
+2. `rust/src/cli.rs`（新增）：clap 子命令 `serve` / `analyze` / `dedup`；
+   argv 归一化让旧的 `--serve` 写法继续可用。
+3. `rust/src/console.rs`（新增）：终端检测、控制台释放、输出重定向、后台拉起 GUI。
+4. `rust/src/handlers/dedup.rs`：抽出 `pub fn group_by_stem`，GUI 与 CLI 共用。
+5. `rust/src/lib.rs`：`models` / `services` / `paths` / `handlers` 改为 `pub mod`。
+6. `desktop/src/main.rs`：去掉 `windows_subsystem`，按终端环境决定形态。
+7. `rust/src/main.rs`：统一分发，无 GUI 能力时降级为 `serve`。
+8. `desktop/tauri.conf.json`：`mainBinaryName: "photoanalyzer"`，安装后文件名统一。
+9. 删除 `rust/src/services/state.rs`：死代码（`services.rs` 优先于它被解析），
+   且内含与现役定义冲突的旧版 `AppState`。
+
+### 顺带修掉的缺陷
+
+- **端口被占用时仍然打开浏览器**：`run_server` 原本先 `spawn` 打开浏览器的任务、
+  后 `bind` 端口。端口被占用时 `bind` 失败、进程退出，但浏览器任务照样执行，
+  于是浏览器打开一个连不上的页面（`ERR_CONNECTION_REFUSED`）。
+  现在改成先 `bind` 成功再开浏览器。
+- **`serve` 子命令不认 `PHOTO_ANALYZER_OPEN_BROWSER`**：只有不带参数的降级路径认，
+  `serve` 子命令只认 `--no-open`。现在统一。
+- **不带子命令直接给路径会报错**：资源管理器「打开方式」会这样调用
+  （`photoanalyzer.exe "D:\photos\a.jpg"`），原本报 `unrecognized subcommand`。
+  现在接受路径参数并把它登记进目录列表。
+
+### 验证
+
+- PE subsystem 从 2（GUI）变为 3（console）
+- Ctrl+Break 投递后干净退出（`0xC000013A`），修复前被忽略
+- 双击场景枚举进程窗口：无控制台窗口残留
+- 从 cmd 启动：用户终端未被隐藏，输出可见；跑 GUI 时 cmd 在 0.06s 内返回
+- 端口被占用：浏览器不再打开（msedge 进程数不变）
+- `PHOTO_ANALYZER_OPEN_BROWSER=false`：`serve` 子命令不再打开浏览器
+- `analyze` 端到端跑通真实 API，产出 JSON / CSV / JSONL / checkpoint
+- 断点续传：跳过已完成文件，且导出结果包含之前的记录
+- `cargo test`：14/14 通过
+
+### 已知限制
+
+- CLI 的 `dedup` 目前是简化版（按文件名分组），与 GUI 行为一致。
+  真实的 EXIF 时间聚类 / pHash / embedding 引擎仍在 Python 的 `src/dedup/`，尚未移植到 Rust。
 
 ### 分发策略
 | 平台 | 产物 | 安装方式 |

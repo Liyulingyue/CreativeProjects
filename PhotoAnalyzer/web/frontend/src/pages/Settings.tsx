@@ -136,6 +136,24 @@ export function Settings() {
             step={100}
           />
         </div>
+
+        <div className="form-group">
+          <label>图片长边上限 (px)</label>
+          <input
+            type="number"
+            value={settings.max_image_dim ?? ""}
+            placeholder="留空 = 不限制，直接发原图"
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              handleChange("max_image_dim", raw === "" ? undefined : Number(raw));
+            }}
+            min={256}
+            step={128}
+          />
+          <p className="form-hint">
+            填了才在发送前压缩；留空则直接发原图，请求失败时自动重试缩小。
+          </p>
+        </div>
       </div>
 
       <div className="card">

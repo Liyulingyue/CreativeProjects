@@ -138,6 +138,15 @@ pub struct AppSettings {
     pub storage_mode: String,
     #[serde(rename = "dedup_stages")]
     pub dedup_stages: Vec<DedupStageConfig>,
+    /// 上传前把长边压到这个像素上限。
+    ///
+    /// - `None`（默认）→ 不预设，直接发原图；请求失败时再重试缩小
+    /// - `Some(n)`     → 发送前检查，长边超过 `n` 就先压缩
+    ///
+    /// 有些视觉模型接口吃不下大图（实测 10MB 的 base64 请求会让服务端挂住），
+    /// 这时把它设成 1536 之类的值即可。
+    #[serde(rename = "max_image_dim", default, skip_serializing_if = "Option::is_none")]
+    pub max_image_dim: Option<u32>,
 }
 
 impl Default for AppSettings {
@@ -148,6 +157,7 @@ impl Default for AppSettings {
             model: "MiniMax-M3".to_string(),
             delay: 1000,
             storage_mode: "folder".to_string(),
+            max_image_dim: None,
             dedup_stages: vec![
                 DedupStageConfig {
                     type_field: "exif".to_string(),

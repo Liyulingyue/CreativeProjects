@@ -8,6 +8,7 @@
 - 输出结构化的 JSON/CSV 分析报告
 - 支持多种图片格式 (jpg, png, gif, bmp, webp, tiff)
 - 自定义分析维度和评分标准
+- **一个可执行文件，两种用法**：双击开图形界面，命令行跑子命令
 
 ## 安装
 
@@ -25,7 +26,124 @@ OPENAI_VISION_MODEL_NAME=MiniMax-M3
 
 ## 使用方法
 
-### 分析单张图片
+### 命令行（推荐）
+
+打包后的可执行文件 **一个文件两种用法**：
+
+```bash
+# 直接运行 → 图形界面（双击也一样，不会留黑窗）
+photoanalyzer
+
+# serve 子命令 → 启动 HTTP 服务，浏览器访问内嵌前端
+photoanalyzer serve --port 8001 --host 0.0.0.0 --no-open
+
+# analyze 子命令 → 分析照片并导出结果
+photoanalyzer analyze "D:\photos" --csv
+photoanalyzer analyze "D:\photos\a.jpg" --json --output my_report
+photoanalyzer analyze "D:\photos" --dry-run          # 只列出将要分析的图片
+
+# dedup 子命令 → 找出同名疑似重复文件
+photoanalyzer dedup "D:\photos" --output dup.json
+```
+
+命令行下 Ctrl+C 能正常停掉服务（早期版本用 GUI subsystem 编译，Ctrl+C 无效，
+只能开任务管理器杀进程）。
+
+#### 有没有终端，形态不一样
+
+程序根据「当前有没有交互式终端」自动选择行为：
+
+| 启动方式 | 图形界面 | CLI 子命令 |
+|---|---|---|
+| 在 cmd / PowerShell 里运行 | 后台启动，**终端立即返回**提示符 | 前台运行，输出可见，Ctrl+C 有效 |
+| 双击运行 | 释放控制台，**不留黑窗** | 释放控制台，输出转日志文件 |
+| 从 GUI 程序 / 计划任务启动 | 同上，无黑窗 | 输出转日志文件 |
+
+日志文件位置：`data/logs/photoanalyzer.log`。
+
+在终端里跑 `photoanalyzer` 打开界面时，程序会把自己放到后台，终端立刻交还给你，
+可以继续敲命令。
+
+#### analyze 的输出文件
+
+| 文件 | 内容 |
+|------|------|
+| `analysis_result.json` | 结构化结果数组 |
+| `analysis_result.csv` | 表格（UTF-8 BOM，Excel 直接打开中文不乱码） |
+| `analysis_result.jsonl` | 增量落盘，每行一条，用于断点续传 |
+| `analysis_result.checkpoint.json` | 已完成的文件清单 |
+
+CSV 列与 Python 版一致：
+`file_path, file_name, success, error, score, style, caption, main_objects, blurry, comments, recommendations`
+
+#### 断点续传
+
+```bash
+photoanalyzer analyze "D:\photos" --resume
+```
+
+复用已有的 `.jsonl`，跳过已成功的文件。中途 Ctrl+C 打断后重跑即可继续。
+
+**失败的图片不算「已完成」**，下次 `--resume` 会自动重试 —— 所以额度中途耗尽、
+或者遇到网络抖动导致部分图片失败时，额度恢复后直接重跑就能补齐，不用手动清理。
+
+#### API 凭据
+
+按以下优先级取值，三处都没有会明确报错：
+
+1. `--api-key` / `--base-url` / `--model` 命令行参数
+2. 环境变量 `PHOTO_ANALYZER_API_KEY` / `PHOTO_ANALYZER_BASE_URL` / `PHOTO_ANALYZER_MODEL`
+3. 图形界面设置页保存的配置（`data/settings.json`）
+
+```bash
+photoanalyzer analyze "D:\photos" --api-key sk-xxx
+```
+
+#### 大图处理（`max_image_dim`）
+
+有些视觉模型接口吃不下大图 —— 实测 10MB 的 base64 请求会让服务端挂住不返回。
+
+| 配置 | 行为 |
+|---|---|
+| **不填（默认）** | 直接发原图；请求失败时自动缩小一半重试（最多 3 次） |
+| 填了（如 `1536`） | 发送前检查，长边超过该值就先压缩到该值 |
+
+```bash
+photoanalyzer analyze "D:\photos" --max-image-dim 1536
+```
+
+也可以在设置页「图片长边上限 (px)」里配置，或用环境变量
+`PHOTO_ANALYZER_MAX_IMAGE_DIM`。
+
+对 4800×3200 的原图，设成 1536 后单张请求从「挂死超时」变成约 9 秒完成，
+评分结果不受影响。
+
+CLI 与图形界面**共用同一份设置**，CLI 跑出来的评分在图形界面里也能直接看到
+（结果写入照片目录下的 `.photoanalyzer/`，与图形界面行为一致）。
+不想要这个副作用可以加 `--no-persist`。
+
+#### 旧写法兼容
+
+`--serve` 仍然可用，等价于 `serve` 子命令：
+
+```bash
+photoanalyzer --serve --port 9000 --no-open
+```
+
+#### 直接打开某个文件或目录
+
+不写子命令、直接给路径，会在图形界面里打开那个位置
+（资源管理器「打开方式」就是这样调用的）：
+
+```bash
+photoanalyzer "D:\photos\a.jpg"
+```
+
+### Python 版（早期原型）
+
+仓库里还保留着 Python 实现，功能与上面的 CLI 有重叠，日常推荐用 Rust 版本。
+
+#### 分析单张图片
 
 ```bash
 python analyze_single.py "path/to/image.jpg"
@@ -86,14 +204,26 @@ python analyze_folder.py "path/to/folder" --dry-run
 
 ```
 PhotoAnalyzer/
-├── src/
-│   ├── __init__.py      # 模块入口
-│   ├── config.py        # 配置和常量
-│   ├── analyzer.py      # 核心分析器
-│   └── exporter.py      # 导出功能
-├── analyze_single.py    # 单文件分析入口
-├── analyze_folder.py    # 文件夹批量分析入口
-├── test_real_client_img.py  # 测试脚本
+├── rust/                # Rust 主干（HTTP 服务 + CLI）
+│   ├── src/
+│   │   ├── lib.rs       # axum 路由、服务启动
+│   │   ├── main.rs      # 独立 CLI 入口
+│   │   ├── cli.rs       # 子命令：serve / analyze / dedup
+│   │   ├── analysis.rs  # 分析核心逻辑（HTTP 与 CLI 共用）
+│   │   ├── models.rs    # 数据结构
+│   │   ├── services.rs  # 状态与持久化
+│   │   ├── paths.rs     # 数据目录解析
+│   │   └── handlers/    # HTTP handler
+│   └── Cargo.toml
+├── desktop/             # Tauri 桌面壳（GUI + CLI 两种用法）
+│   ├── src/main.rs
+│   └── tauri.conf.json
+├── web/frontend/        # React 前端
+├── src/                 # Python 早期原型
+├── app/                 # Python FastAPI 后端
+├── Scripts/             # 打包脚本
+├── analyze_single.py    # 单文件分析入口（Python 版）
+├── analyze_folder.py    # 文件夹批量分析入口（Python 版）
 ├── requirements.txt
 └── README.md
 ```
@@ -105,6 +235,13 @@ PhotoAnalyzer/
 | `OPENAI_API_KEY` | OpenAI API 密钥 | `your-api-key-here` |
 | `OPENAI_BASE_URL` | API 地址 | `https://api.minimaxi.com/v1` |
 | `OPENAI_VISION_MODEL_NAME` | 视觉模型名称 | `MiniMax-M3` |
+| `PHOTO_ANALYZER_API_KEY` | CLI 用的 API 密钥（覆盖设置页） | 空 |
+| `PHOTO_ANALYZER_BASE_URL` | CLI 用的 API 地址 | 空 |
+| `PHOTO_ANALYZER_MODEL` | CLI 用的模型名 | 空 |
+| `PHOTO_ANALYZER_MAX_IMAGE_DIM` | 上传前图片长边上限（像素） | 空 = 不限制 |
+| `PHOTO_ANALYZER_DATA_DIR` | 数据目录（设置、缓存、结果） | exe 同级 `data/` |
+| `PHOTO_ANALYZER_OPEN_BROWSER` | 是否自动打开浏览器（`serve` 子命令也认） | `true` |
+| `PHOTO_ANALYZER_EXPOSE_HTTP` | 桌面版是否额外暴露 HTTP 服务 | `false` |
 
 ## License
 

@@ -1,7 +1,17 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Tauri 桌面壳。
+//!
+//! 这是一个「一个文件两种用法」的入口：
+//! - 双击运行 → 图形界面（自动释放自建的控制台，不留黑窗）
+//! - 命令行带子命令 → 走 `photo_analyzer::cli`，输出可见、Ctrl+C 可停
+//!
+//! 注意：本 crate 没有加 `windows_subsystem = "windows"`。
+//! GUI subsystem 会让进程收不到控制台控制事件（Ctrl+C 无效），
+//! 那样 `--serve` 起的服务就停不掉了。改用 console subsystem +
+//! GUI 模式下主动 `FreeConsole()`，两个诉求同时满足。
 
 use base64::Engine;
-use photo_analyzer::Parser;
+use photo_analyzer::cli::{self, Cli, Command};
+use photo_analyzer::console::{self, Terminal};
 use std::sync::Mutex;
 use tauri::Manager;
 
@@ -102,21 +112,100 @@ fn encode_uri_component(input: &str) -> String {
     result
 }
 
-fn main() {
-    let raw_args: Vec<String> = std::env::args().collect();
-    let wants_serve = raw_args.iter().any(|a| a == "--serve");
+/// 把命令行传入的路径登记到目录列表，GUI 打开后就能看到它。
+///
+/// 资源管理器的「打开方式」会这样调用：
+/// `photoanalyzer.exe "D:\photos\a.jpg"`
+/// 这时不该报错，而应该把照片所在目录加进去。
+fn register_initial_path(path: &std::path::Path) {
+    // 文件 -> 取它所在的目录；目录 -> 用它自己
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => return,
+        }
+    };
 
-    if wants_serve {
-        let filtered: Vec<String> = raw_args.into_iter().filter(|a| a != "--serve").collect();
-        let args = photo_analyzer::CliArgs::parse_from(filtered);
-        let rt = tokio::runtime::Runtime::new().expect("创建运行时失败");
-        if let Err(error) = rt.block_on(photo_analyzer::run_server(&args.host, args.port, !args.no_open)) {
-            eprintln!("[photo_analyzer] server error: {error}");
-            std::process::exit(1);
+    let absolute = photo_analyzer::analysis::canonical_path(&dir.to_string_lossy());
+    let state = photo_analyzer::services::AppState::new();
+    state.add_dir(&absolute, None);
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let terminal = console::detect();
+
+    // 是不是 GUI 形态？CLI 子命令一律走 CLI 形态。
+    let is_gui = matches!(&cli.command, Some(Command::Gui) | None);
+
+    if is_gui {
+        // 初始路径：命令行参数优先，后台进程则从环境变量继承。
+        let initial_path = cli
+            .path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .or_else(console::initial_path);
+
+        // 资源管理器「打开方式」传进来的路径：登记成目录，GUI 打开后就能看到。
+        if let Some(path) = &initial_path {
+            register_initial_path(std::path::Path::new(path));
+        }
+
+        match terminal {
+            Terminal::Interactive => {
+                // 用户在 cmd / PowerShell 里敲的命令启动 GUI。
+                // 改成后台拉起 GUI，终端立刻返回提示符，
+                // 否则终端会被 GUI 进程一直占住。
+                if !console::is_detached_gui()
+                    && console::spawn_detached_gui(initial_path.as_deref())
+                {
+                    return;
+                }
+                // 拉起失败就退回前台跑，至少 GUI 能用。
+                run_gui();
+            }
+            Terminal::Owned | Terminal::None => {
+                // 双击运行：自己新建的控制台，释放掉，GUI 启动不留黑窗。
+                // 继承自用户终端的控制台绝不能释放 —— 那会把用户的窗口关掉。
+                if terminal == Terminal::Owned {
+                    console::release();
+                }
+                run_gui();
+            }
         }
         return;
     }
 
+    // CLI 形态。
+    // 注意：这里不建 tokio 运行时 —— analyze/dedup 用的是阻塞式 HTTP 客户端，
+    // 在 async 运行时里跑会累积线程并让进程 100% CPU 空转。
+    // serve 子命令自己会在内部建运行时。
+    match terminal {
+        Terminal::Interactive => {
+            // 有交互式终端：前台运行，输出可见，Ctrl+C 有效。
+            if let Err(error) = cli::run(cli) {
+                eprintln!("[photo_analyzer] {}", error);
+                std::process::exit(1);
+            }
+        }
+        Terminal::Owned | Terminal::None => {
+            // 没有交互式终端：释放控制台避免留黑窗，输出转日志文件。
+            if terminal == Terminal::Owned {
+                console::release();
+            }
+            if let Err(error) = cli::run(cli) {
+                // 这时 stdout 可能已不可见，把错误也写进日志
+                let mut out = photo_analyzer::console::Output::detect();
+                out.write_line(&format!("[photo_analyzer] {}", error));
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+fn run_gui() {
     tauri::Builder::default()
         .manage(ApiBaseState(Mutex::new("inproc".to_string())))
         .manage(InProcessApiState(Mutex::new(None)))
