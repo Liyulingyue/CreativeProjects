@@ -21,7 +21,14 @@ static THUMB_CACHE: Lazy<RwLock<HashMap<String, String>>> =
 static THUMB_JOBS: Lazy<AsyncRwLock<HashMap<String, ThumbnailJob>>> =
     Lazy::new(|| AsyncRwLock::new(HashMap::new()));
 
+/// 默认缩略图边长（列表/网格用）。
 const THUMBNAIL_SIZE: u32 = 200;
+/// 允许请求的最大边长。
+///
+/// 对比视图需要看清画质，200px 放大会糊；但也不能直接给原图 ——
+/// 6960×4640 的照片浏览器解码一张约 129MB，一个 21 张的组会到 2.7GB，
+/// 标签页必崩。所以给一个「够看清又不炸」的中间尺寸。
+const MAX_THUMBNAIL_SIZE: u32 = 2400;
 
 pub async fn get_thumbnail(
     Query(params): Query<ThumbnailQuery>,
@@ -47,7 +54,14 @@ pub async fn get_thumbnail(
             .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "读取原图失败"));
     }
 
-    let cache_key = format!("thumb_{}", &params.path);
+    // 请求的边长，夹在 [1, MAX] 之间
+    let target_size = params
+        .size
+        .unwrap_or(THUMBNAIL_SIZE)
+        .clamp(1, MAX_THUMBNAIL_SIZE);
+
+    // 缓存键要带上尺寸 —— 不同尺寸是不同文件，不能互相覆盖
+    let cache_key = format!("thumb_{}_{}", &params.path, target_size);
     if let Some(cached_path) = THUMB_CACHE.read().get(&cache_key).cloned() {
         let cached = PathBuf::from(cached_path);
         if cached.exists() {
@@ -60,12 +74,12 @@ pub async fn get_thumbnail(
     let thumb_dir = thumbs_dir();
     let _ = std::fs::create_dir_all(&thumb_dir);
 
-    let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+    let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("thumb");
-    let thumb_path = thumb_dir.join(format!("{}_{}.jpg", stem, size));
+    let thumb_path = thumb_dir.join(format!("{}_{}_{}.jpg", stem, file_size, target_size));
 
     if thumb_path.exists() {
         THUMB_CACHE
@@ -73,6 +87,32 @@ pub async fn get_thumbnail(
             .insert(cache_key, thumb_path.to_string_lossy().to_string());
         return read_file_response(&thumb_path, "image/jpeg")
             .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "读取缓存缩略图失败"));
+    }
+
+    // 大尺寸是按需的（对比视图点开才要），直接同步生成。
+    // 200px 的默认尺寸保持原有行为：没生成过就返回 204，让前端走批量任务。
+    if target_size != THUMBNAIL_SIZE {
+        // 解码 32MP 原图 + 缩放 + 编码要几秒，是 CPU 密集型阻塞操作。
+        // 绝不能直接跑在 tokio worker 上（会阻塞整个运行时，
+        // 并发请求一多服务就卡住）—— 丢到阻塞线程池。
+        let src = path.to_path_buf();
+        let dst = thumb_path.clone();
+        let size = target_size;
+        let generated = tokio::task::spawn_blocking(move || {
+            generate_thumbnail_sync(&src, &dst, size)
+        })
+        .await;
+
+        match generated {
+            Ok(Ok(())) => {
+                THUMB_CACHE
+                    .write()
+                    .insert(cache_key, thumb_path.to_string_lossy().to_string());
+                return read_file_response(&thumb_path, "image/jpeg")
+                    .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "读取缩略图失败"));
+            }
+            _ => return Err((StatusCode::INTERNAL_SERVER_ERROR, "生成大图失败")),
+        }
     }
 
     Ok(Response::builder()
@@ -85,6 +125,8 @@ pub async fn get_thumbnail(
 pub struct ThumbnailQuery {
     path: String,
     full: Option<String>,
+    /// 缩略图长边像素。不传则用默认的 200。
+    size: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -170,7 +212,7 @@ async fn run_thumbnail_batch(job_id: String, paths: Vec<String>) {
             .unwrap_or_default();
         let thumb_path = thumb_dir.join(format!("{}_{}.jpg", stem, size));
 
-        match generate_thumbnail_sync(img_path, &thumb_path) {
+        match generate_thumbnail_sync(img_path, &thumb_path, THUMBNAIL_SIZE) {
             Ok(_) => {
                 THUMB_CACHE
                     .write()
@@ -196,13 +238,13 @@ async fn run_thumbnail_batch(job_id: String, paths: Vec<String>) {
     }
 }
 
-fn generate_thumbnail_sync(path: &Path, thumb_path: &Path) -> Result<(), String> {
+fn generate_thumbnail_sync(path: &Path, thumb_path: &Path, target_size: u32) -> Result<(), String> {
     if thumb_path.exists() {
         return Ok(());
     }
 
     let img = image::open(path).map_err(|_| "无法打开图片")?;
-    let thumbnail = img.resize(THUMBNAIL_SIZE, THUMBNAIL_SIZE, FilterType::Triangle);
+    let thumbnail = img.resize(target_size, target_size, FilterType::Triangle);
 
     let mut bytes = Vec::new();
     let mut cursor = Cursor::new(&mut bytes);

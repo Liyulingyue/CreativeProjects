@@ -63,6 +63,7 @@ fn get_thumbnail_data_url(
     state: tauri::State<InProcessApiState>,
     path: String,
     full: bool,
+    size: Option<u32>,
 ) -> Result<String, String> {
     let guard = state
         .0
@@ -75,6 +76,9 @@ fn get_thumbnail_data_url(
     let mut query = format!("path={}", encode_uri_component(&path));
     if full {
         query.push_str("&full=1");
+    }
+    if let Some(size) = size {
+        query.push_str(&format!("&size={size}"));
     }
     let (status, bytes, content_type) = api.request(
         "GET",

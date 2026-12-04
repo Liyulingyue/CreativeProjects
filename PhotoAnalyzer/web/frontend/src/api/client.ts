@@ -127,19 +127,34 @@ function decodePathFromThumbnailUrl(thumbnailUrl: string): string | null {
   }
 }
 
-export async function getThumbnailSrc(path: string, full = false): Promise<string> {
+export async function getThumbnailSrc(
+  path: string,
+  full = false,
+  size?: number,
+): Promise<string> {
   if (isInProcessApi()) {
     const invoke = await getInvoke();
-    return invoke<string>("get_thumbnail_data_url", { path, full });
+    return invoke<string>("get_thumbnail_data_url", { path, full, size: size ?? null });
   }
-  return apiUrl(`/thumbnails?path=${encodeURIComponent(path)}${full ? "&full=1" : ""}`);
+  const sizeParam = size ? `&size=${size}` : "";
+  return apiUrl(
+    `/thumbnails?path=${encodeURIComponent(path)}${full ? "&full=1" : ""}${sizeParam}`,
+  );
 }
 
-export async function resolveThumbnailUrl(thumbnailUrl: string, path?: string): Promise<string> {
+export async function resolveThumbnailUrl(
+  thumbnailUrl: string,
+  path?: string,
+  size?: number,
+): Promise<string> {
   if (isInProcessApi()) {
     const resolvedPath = path ?? decodePathFromThumbnailUrl(thumbnailUrl);
     if (!resolvedPath) return "";
-    return getThumbnailSrc(resolvedPath, false);
+    return getThumbnailSrc(resolvedPath, false, size);
+  }
+  if (size) {
+    const resolvedPath = path ?? decodePathFromThumbnailUrl(thumbnailUrl);
+    if (resolvedPath) return getThumbnailSrc(resolvedPath, false, size);
   }
   return resolveApiUrl(thumbnailUrl);
 }
