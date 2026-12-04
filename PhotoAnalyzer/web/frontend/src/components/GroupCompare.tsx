@@ -19,6 +19,26 @@ function scoreClass(score: number): string {
   return "score--low";
 }
 
+/** 卡片尺寸档位。数值是卡片最小宽度，实际会拉伸铺满。 */
+const SIZE_PRESETS = [
+  { key: "s", label: "小", min: 220 },
+  { key: "m", label: "中", min: 360 },
+  { key: "l", label: "大", min: 520 },
+  { key: "xl", label: "特大", min: 760 },
+] as const;
+
+const SIZE_STORAGE_KEY = "photoanalyzer.dedupCompareSize";
+
+function loadSizeKey(): string {
+  try {
+    const saved = window.localStorage.getItem(SIZE_STORAGE_KEY);
+    if (saved && SIZE_PRESETS.some((p) => p.key === saved)) return saved;
+  } catch {
+    // localStorage 不可用（隐私模式等）就退回默认
+  }
+  return "m";
+}
+
 /**
  * 组内大图网格 —— 挑片时一眼看全组所有候选。
  *
@@ -39,7 +59,25 @@ export function GroupCompare({
   onClose,
 }: GroupCompareProps) {
   const [focusIndex, setFocusIndex] = useState(0);
+  const [sizeKey, setSizeKey] = useState<string>(loadSizeKey);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  const sizeIndex = Math.max(0, SIZE_PRESETS.findIndex((p) => p.key === sizeKey));
+  const minCardWidth = SIZE_PRESETS[sizeIndex].min;
+
+  const changeSize = (key: string) => {
+    setSizeKey(key);
+    try {
+      window.localStorage.setItem(SIZE_STORAGE_KEY, key);
+    } catch {
+      // 存不了就算了，不影响本次使用
+    }
+  };
+
+  const stepSize = (delta: number) => {
+    const next = Math.min(SIZE_PRESETS.length - 1, Math.max(0, sizeIndex + delta));
+    changeSize(SIZE_PRESETS[next].key);
+  };
 
   const groupIndex = groups.findIndex((g) => g.group_id === currentGroupId);
   const group = groupIndex >= 0 ? groups[groupIndex] : null;
@@ -65,6 +103,17 @@ export function GroupCompare({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      // +/- 调整卡片大小
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        stepSize(1);
+        return;
+      }
+      if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        stepSize(-1);
         return;
       }
       if (e.key === "PageUp") {
@@ -104,7 +153,7 @@ export function GroupCompare({
 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [group, groups, groupIndex, focusIndex, onToggle, onClose, onChangeGroup]);
+  }, [group, groups, groupIndex, focusIndex, sizeIndex, onToggle, onClose, onChangeGroup]);
 
   if (!group) return null;
 
@@ -139,15 +188,35 @@ export function GroupCompare({
               下一组 →
             </button>
           </div>
+          <div className="group-compare__sizes">
+            {SIZE_PRESETS.map((preset) => (
+              <button
+                key={preset.key}
+                className={`btn btn--sm ${preset.key === sizeKey ? "btn--active" : ""}`}
+                onClick={() => changeSize(preset.key)}
+                title={`卡片尺寸：${preset.label}（快捷键 +/-）`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
           <div className="group-compare__hint">
-            方向键移动 · Enter/空格勾选 · Esc 关闭
+            方向键移动 · Enter 勾选 · PgUp/PgDn 换组 · +/- 调大小 · Esc 关闭
           </div>
           <button className="btn btn--sm" onClick={onClose}>
             关闭
           </button>
         </div>
 
-        <div className="group-compare__grid">
+        <div
+          className="group-compare__grid"
+          style={{
+            // auto-fit 而不是 auto-fill：
+            // auto-fill 会保留空轨道（2 张图时卡片只占左边一小半），
+            // auto-fit 会折叠空轨道，让现有卡片拉伸铺满。
+            gridTemplateColumns: `repeat(auto-fit, minmax(${minCardWidth}px, 1fr))`,
+          }}
+        >
           {group.items.map((item, i) => {
             const selected = selectedPaths.has(item.path);
             const r = results.get(item.path);
