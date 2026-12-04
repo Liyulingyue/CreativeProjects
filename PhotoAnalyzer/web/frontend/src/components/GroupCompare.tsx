@@ -19,12 +19,19 @@ function scoreClass(score: number): string {
   return "score--low";
 }
 
-/** 卡片尺寸档位。数值是卡片最小宽度，实际会拉伸铺满。 */
+/**
+ * 卡片尺寸档位，按**每行列数**控制。
+ *
+ * 早先用的是「最小宽度 + auto-fit + 1fr」：1fr 表示拉伸填满，
+ * 所以最小宽度只在「卡片数 × 最小宽 > 面板宽」时才起作用 ——
+ * 组里只有 2~5 张时永远填不满，四档看起来完全一样。
+ * 改成固定列数后，任何张数下切换都有明确差异。
+ */
 const SIZE_PRESETS = [
-  { key: "s", label: "小", min: 220 },
-  { key: "m", label: "中", min: 360 },
-  { key: "l", label: "大", min: 520 },
-  { key: "xl", label: "特大", min: 760 },
+  { key: "s", label: "5 列", cols: 5 },
+  { key: "m", label: "4 列", cols: 4 },
+  { key: "l", label: "3 列", cols: 3 },
+  { key: "xl", label: "2 列", cols: 2 },
 ] as const;
 
 const SIZE_STORAGE_KEY = "photoanalyzer.dedupCompareSize";
@@ -66,7 +73,7 @@ export function GroupCompare({
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   const sizeIndex = Math.max(0, SIZE_PRESETS.findIndex((p) => p.key === sizeKey));
-  const minCardWidth = SIZE_PRESETS[sizeIndex].min;
+  const cols = SIZE_PRESETS[sizeIndex].cols;
 
   const changeSize = (key: string) => {
     setSizeKey(key);
@@ -197,7 +204,7 @@ export function GroupCompare({
                 key={preset.key}
                 className={`btn btn--sm ${preset.key === sizeKey ? "btn--active" : ""}`}
                 onClick={() => changeSize(preset.key)}
-                title={`卡片尺寸：${preset.label}（快捷键 +/-）`}
+                title={`每行 ${preset.cols} 张（快捷键 +/-）`}
               >
                 {preset.label}
               </button>
@@ -214,10 +221,9 @@ export function GroupCompare({
         <div
           className="group-compare__grid"
           style={{
-            // auto-fit 而不是 auto-fill：
-            // auto-fill 会保留空轨道（2 张图时卡片只占左边一小半），
-            // auto-fit 会折叠空轨道，让现有卡片拉伸铺满。
-            gridTemplateColumns: `repeat(auto-fit, minmax(${minCardWidth}px, 1fr))`,
+            // 固定列数：档位切换在任何张数下都有明确差异。
+            // minmax(0, 1fr) 而不是裸 1fr —— 防止超宽内容把轨道撑破。
+            gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
           }}
         >
           {group.items.map((item, i) => {
