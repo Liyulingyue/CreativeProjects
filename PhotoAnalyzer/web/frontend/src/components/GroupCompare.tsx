@@ -29,6 +29,9 @@ const SIZE_PRESETS = [
 
 const SIZE_STORAGE_KEY = "photoanalyzer.dedupCompareSize";
 
+/** 对比视图请求的图片长边像素。 */
+const COMPARE_IMAGE_SIZE = 1600;
+
 function loadSizeKey(): string {
   try {
     const saved = window.localStorage.getItem(SIZE_STORAGE_KEY);
@@ -297,7 +300,11 @@ function CompareThumb({
     // thumbnail_url 可能是 null（后端没生成缩略图地址）。
     // 传空串即可：in-process 模式会退回用 itemPath 解析，
     // HTTP 模式解析出空串后走占位符。
-    resolveThumbnailUrl(thumbnailUrl ?? "", itemPath)
+    //
+    // 请求 1600px 而不是默认的 200px：200px 放到大卡片里是 3.8 倍拉伸，
+    // 全是糊的，尺寸档位调再大也没用。1600px 足够判断画质，
+    // 单张约 300KB（解码约 9MB），21 张的大组也扛得住。
+    resolveThumbnailUrl(thumbnailUrl ?? "", itemPath, COMPARE_IMAGE_SIZE)
       .then((resolved) => {
         if (active) setSrc(resolved);
       })
