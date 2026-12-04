@@ -200,6 +200,51 @@ export function Dedup() {
     });
   };
 
+  /** 真正的反选：逐项翻转选中状态。 */
+  const invertSelection = () => {
+    setSelectedForDeletion((prev) => {
+      const next = new Set(prev);
+      for (const group of job?.groups ?? []) {
+        for (const item of group.items) {
+          if (next.has(item.path)) next.delete(item.path);
+          else next.add(item.path);
+        }
+      }
+      return next;
+    });
+  };
+
+  /**
+   * 每组只保留评分最高的那张，其余全部勾选待删。
+   *
+   * 没有评分（还没分析过）的照片按 0 分算，所以同组全都没分时
+   * 会保留第一张 —— 不会把整组都删掉。
+   */
+  const selectAllButBest = () => {
+    setSelectedForDeletion(() => {
+      const next = new Set<string>();
+      for (const group of job?.groups ?? []) {
+        if (group.items.length < 2) continue;
+
+        let best = group.items[0];
+        let bestScore = -1;
+        for (const item of group.items) {
+          const r = results.get(item.path);
+          const score = r?.success && r.data ? r.data.score : -1;
+          if (score > bestScore) {
+            bestScore = score;
+            best = item;
+          }
+        }
+
+        for (const item of group.items) {
+          if (item.path !== best.path) next.add(item.path);
+        }
+      }
+      return next;
+    });
+  };
+
   const handleResolve = async () => {
     if (!job) return;
     const toDelete = Array.from(selectedForDeletion);
@@ -326,10 +371,10 @@ export function Dedup() {
               <button className="btn btn--sm" onClick={() => toggleAllGroups(true)}>全部展开</button>
               <button className="btn btn--sm" onClick={() => toggleAllGroups(false)}>全部折叠</button>
               <span className="section-header__separator" />
-              <button className="btn btn--sm" onClick={() => {
-                const allSelected = job.groups.flatMap((g) => g.items).every((i) => selectedForDeletion.has(i.path));
-                job.groups.forEach((g) => selectAllInGroup(g, !allSelected));
-              }}>反选</button>
+              <button className="btn btn--sm" onClick={selectAllButBest} title="每组只保留评分最高的一张，其余勾选待删">
+                只留最高分
+              </button>
+              <button className="btn btn--sm" onClick={invertSelection}>反选</button>
               <span className={`dedup-selected-count ${selectedForDeletion.size > 0 ? "" : "btn--hidden"}`}>已选 {selectedForDeletion.size} 项</span>
               <button
                 className={`btn btn--danger ${selectedForDeletion.size > 0 ? "" : "btn--hidden"}`}
@@ -350,7 +395,10 @@ export function Dedup() {
                 <div className="dedup-group__header" onClick={() => toggleGroup(group.group_id)}>
                   <div className="dedup-group__header-info">
                     <span className="dedup-group__header-title">
-                      {expandedGroups.has(group.group_id) ? "▼" : "▶"} 组 {group.group_id.slice(0, 8)}
+                      {expandedGroups.has(group.group_id) ? "▼" : "▶"} 组{" "}
+                      {/* 组名现在是有意义的时间戳（exif_20261125_125334），
+                          截断到 8 位会让所有组都显示成 "exif_202"，看不出区别 */}
+                      {group.group_id}
                     </span>
                     <span className="dedup-group__header-meta">
                       {group.items.length} 张 · 可节省 {(sizeSaving / 1024 / 1024).toFixed(0)} MB
