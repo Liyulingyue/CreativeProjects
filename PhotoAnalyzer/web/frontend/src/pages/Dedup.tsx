@@ -7,6 +7,7 @@ import type { DirEntry, DedupJob, DedupGroup, BrowseResult, FileNode, AnalysisRe
 import { PathInput } from "@/components/PathInput";
 import { FolderPicker } from "@/components/FolderPicker";
 import { ImagePreview } from "@/components/ImagePreview";
+import { GroupCompare } from "@/components/GroupCompare";
 import { FileBrowser } from "@/components/FileBrowser";
 import { appendDirUnique, reportDuplicateDirs } from "@/utils/dirGuard";
 
@@ -32,6 +33,8 @@ export function Dedup() {
   const [loading, setLoading] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [previewItem, setPreviewItem] = useState<FileNode | null>(null);
+  // 组内大图网格：记录当前打开的组 id（null = 未打开）
+  const [compareGroupId, setCompareGroupId] = useState<string | null>(null);
   const [results, setResults] = useState<Map<string, AnalysisResult>>(new Map());
 
   useEffect(() => {
@@ -406,6 +409,13 @@ export function Dedup() {
                     {group.stage && <span className="dedup-group__header-stage">{group.stage}</span>}
                   </div>
                   <div className="dedup-group__header-actions" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      className="btn btn--sm"
+                      onClick={() => setCompareGroupId(group.group_id)}
+                      title="一屏并排查看组内所有照片，方便挑片"
+                    >
+                      对比
+                    </button>
                     <label className="dedup-group__select-all">
                       <input
                         type="checkbox"
@@ -567,6 +577,14 @@ export function Dedup() {
       )}
 
       <FolderPicker open={showPicker} onClose={() => setShowPicker(false)} onSelect={handlePickFolder} />
+
+      <GroupCompare
+        group={job?.groups.find((g) => g.group_id === compareGroupId) ?? null}
+        results={results}
+        selectedPaths={selectedForDeletion}
+        onToggle={toggleItemSelection}
+        onClose={() => setCompareGroupId(null)}
+      />
 
       <ImagePreview
         item={previewItem}
