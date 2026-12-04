@@ -85,6 +85,8 @@ export interface AppSettings {
   delay: number;
   storage_mode: "project" | "folder";
   dedup_stages: DedupStageConfig[];
+  /** 上传前把长边压到这个像素上限；不填表示不限制，直接发原图 */
+  max_image_dim?: number;
 }
 
 export interface DedupStageConfig {

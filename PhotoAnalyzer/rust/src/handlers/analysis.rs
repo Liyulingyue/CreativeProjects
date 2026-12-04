@@ -1,18 +1,10 @@
 use axum::{extract::{Path as AxumPath, State}, Json};
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
-use image::imageops::FilterType;
-use openaijsonwrapper::{
-    ChatOptions, ContentPart, Message, MessageContent, OpenAIClientBuilder, OpenAIJsonWrapper,
-};
-use serde_json::json;
+use std::{path::Path, sync::Arc, time::Duration};
 
-use crate::models::{AnalysisJob, AnalysisResult, PhotoAnalysis};
+use crate::analysis::{analyze_one, canonical_path, is_image_file, normalize_path};
+use crate::models::{AnalysisJob, AnalysisResult};
 use crate::paths::FOLDER_CACHE_DIR_NAME;
 use crate::services::{AnalysisJobUpdate, AppState};
-
-const MAX_RETRIES: usize = 3;
-const RETRY_DELAY_MS: u64 = 5000;
-const MIN_RESIZE_DIM: u32 = 100;
 
 #[derive(serde::Deserialize)]
 pub struct StartAnalysisRequest {
@@ -194,10 +186,7 @@ async fn run_analysis(state: Arc<AppState>, job_id: String, paths: Vec<String>, 
             }
         }
 
-        let abs_path = std::fs::canonicalize(path)
-            .map(|p| p.to_string_lossy().to_string())
-            .map(|p| strip_windows_verbatim_prefix(&p))
-            .unwrap_or_else(|_| path.clone());
+        let abs_path = canonical_path(path);
         let file_name = Path::new(path)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -228,16 +217,18 @@ async fn run_analysis(state: Arc<AppState>, job_id: String, paths: Vec<String>, 
                 let api_key = settings.api_key.clone();
                 let base_url = settings.base_url.clone();
                 let model = settings.model.clone();
+                let max_image_dim = settings.max_image_dim;
                 let path_owned = abs_path.clone();
                 let file_name_owned = file_name.clone();
 
                 match tokio::task::spawn_blocking(move || {
-                    analyze_with_wrapper_with_settings(
+                    analyze_one(
                         &api_key,
                         &base_url,
                         &model,
                         &path_owned,
                         &file_name_owned,
+                        max_image_dim,
                     )
                 })
                 .await
@@ -298,268 +289,4 @@ async fn run_analysis(state: Arc<AppState>, job_id: String, paths: Vec<String>, 
             finished_at: Some(chrono::Utc::now().to_rfc3339()),
         },
     );
-}
-
-fn analyze_with_wrapper_with_settings(
-    api_key: &str,
-    base_url: &str,
-    model: &str,
-    path: &str,
-    file_name: &str,
-) -> AnalysisResult {
-    let client = OpenAIClientBuilder::new(api_key.to_string())
-        .base_url(base_url.to_string())
-        .build();
-    let wrapper = OpenAIJsonWrapper::new(
-        Box::new(client),
-        model,
-        Some(build_target_structure()),
-        Some(vec![
-            "照片的评价评分需要基于照片的清晰度、构图、色彩和主题等因素综合评定。",
-            "请确保输出的 JSON 严格符合指定的结构和类型要求。",
-        ]),
-        Some("你是一名专业的旅行照片分析师，擅长从图片中分析出丰富的细节和信息。"),
-    );
-
-    let original_path = path.to_string();
-    let mut current_path = original_path.clone();
-    let mut temp_paths: Vec<PathBuf> = Vec::new();
-    let mut last_error: Option<String> = None;
-    let mut last_reasoning: String = String::new();
-
-    for attempt in 0..MAX_RETRIES {
-        let messages = build_messages(&current_path);
-
-        match wrapper.chat(messages, ChatOptions::default()) {
-            Ok(chat_result) => {
-                if !chat_result.reasoning.is_empty() {
-                    last_reasoning = chat_result.reasoning.clone();
-                }
-
-                if let Some(data_value) = chat_result.data {
-                    let result = build_success_result(
-                        path,
-                        file_name,
-                        data_value,
-                        &chat_result.reasoning,
-                    );
-                    cleanup_temp(&temp_paths);
-                    return result;
-                }
-
-                let err = chat_result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "模型未返回结构化 JSON".to_string());
-                last_error = Some(err.clone());
-                let action = handle_failure(
-                    &err,
-                    &mut current_path,
-                    &original_path,
-                    &mut temp_paths,
-                );
-
-                match action {
-                    RetryAction::GiveUp => break,
-                    RetryAction::ContinueImmediate => continue,
-                    RetryAction::SleepAndRetry => {
-                        if attempt + 1 < MAX_RETRIES {
-                            std::thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
-                            continue;
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                last_error = Some(e.clone());
-                let action = handle_failure(
-                    &e,
-                    &mut current_path,
-                    &original_path,
-                    &mut temp_paths,
-                );
-
-                match action {
-                    RetryAction::GiveUp => break,
-                    RetryAction::ContinueImmediate => continue,
-                    RetryAction::SleepAndRetry => {
-                        if attempt + 1 < MAX_RETRIES {
-                            std::thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    cleanup_temp(&temp_paths);
-    AnalysisResult {
-        file_path: path.to_string(),
-        file_name: file_name.to_string(),
-        success: false,
-        error: last_error.or(Some("分析失败".to_string())),
-        data: None,
-        reasoning: if last_reasoning.is_empty() {
-            None
-        } else {
-            Some(last_reasoning)
-        },
-    }
-}
-
-fn build_messages(path: &str) -> Vec<Message> {
-    vec![Message {
-        role: "user".to_string(),
-        content: MessageContent::Array(vec![
-            ContentPart::Text {
-                part_type: "text".to_string(),
-                text: "请仔细观察这张图片，按指定 JSON 结构输出。".to_string(),
-            },
-            ContentPart::ImagePath {
-                part_type: "image_path".to_string(),
-                image_path: path.to_string(),
-            },
-        ]),
-    }]
-}
-
-fn build_success_result(
-    path: &str,
-    file_name: &str,
-    data_value: serde_json::Value,
-    reasoning: &str,
-) -> AnalysisResult {
-    match serde_json::from_value::<PhotoAnalysis>(data_value) {
-        Ok(data) => AnalysisResult {
-            file_path: path.to_string(),
-            file_name: file_name.to_string(),
-            success: true,
-            error: None,
-            data: Some(data),
-            reasoning: if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning.to_string())
-            },
-        },
-        Err(e) => AnalysisResult {
-            file_path: path.to_string(),
-            file_name: file_name.to_string(),
-            success: false,
-            error: Some(format!("模型返回结构解析失败: {}", e)),
-            data: None,
-            reasoning: if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning.to_string())
-            },
-        },
-    }
-}
-
-#[derive(Debug)]
-enum RetryAction {
-    /// 已成功缩小，立即用新图重试（不 sleep）。
-    ContinueImmediate,
-    /// 用当前（原图）路径重试，需要 sleep 后再试。
-    SleepAndRetry,
-    /// 无法继续挽救，放弃。
-    GiveUp,
-}
-
-fn handle_failure(
-    err_msg: &str,
-    current_path: &mut String,
-    original_path: &str,
-    temp_paths: &mut Vec<PathBuf>,
-) -> RetryAction {
-    if err_msg.to_lowercase().contains("exceeds size") {
-        match resize_image_half(Path::new(current_path.as_str())) {
-            Some(resized) => {
-                *current_path = resized.to_string_lossy().to_string();
-                if !temp_paths.contains(&resized) {
-                    temp_paths.push(resized);
-                }
-                RetryAction::ContinueImmediate
-            }
-            None => RetryAction::GiveUp,
-        }
-    } else {
-        if *current_path != original_path {
-            *current_path = original_path.to_string();
-        }
-        RetryAction::SleepAndRetry
-    }
-}
-
-fn resize_image_half(path: &Path) -> Option<PathBuf> {
-    let img = image::open(path).ok()?;
-    let (w, h) = (img.width(), img.height());
-    let new_w = w / 2;
-    let new_h = h / 2;
-    if new_w < MIN_RESIZE_DIM || new_h < MIN_RESIZE_DIM {
-        return None;
-    }
-    let resized = img.resize(new_w, new_h, FilterType::Lanczos3);
-
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("jpg");
-    let parent = path.parent()?;
-    let temp_path = parent.join(format!("{}.half.{}", stem, ext));
-
-    let fmt = image::ImageFormat::from_extension(ext).unwrap_or(image::ImageFormat::Jpeg);
-    resized.save_with_format(&temp_path, fmt).ok()?;
-    Some(temp_path)
-}
-
-fn cleanup_temp(paths: &[PathBuf]) {
-    for p in paths {
-        let _ = std::fs::remove_file(p);
-    }
-}
-
-fn build_target_structure() -> serde_json::Value {
-    json!({
-        "score": "int, 0-100, 代表照片质量评分",
-        "style": "str, 照片风格描述",
-        "caption": "str, 用中文写一句话，不超过 30 字",
-        "main_objects": "list[str], 至少 2 个主要物体",
-        "blurry": "str, 照片是否模糊，'模糊'、'略微模糊'、'清晰' 三选一",
-        "comments": "str, 对照片的详细评价，至少 50 字",
-        "recommendations": "str, 对拍摄者的改进建议，至少 30 字"
-    })
-}
-
-fn is_image_file(path: &str) -> bool {
-    let ext = Path::new(path)
-        .extension()
-        .map(|s| s.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    matches!(
-        ext.as_str(),
-        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tiff"
-    )
-}
-
-fn normalize_path(path: &str) -> String {
-    let replaced = strip_windows_verbatim_prefix(path).replace('/', "\\");
-    #[cfg(windows)]
-    {
-        replaced.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        replaced
-    }
-}
-
-fn strip_windows_verbatim_prefix(path: &str) -> String {
-    if let Some(stripped) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{}", stripped);
-    }
-    if let Some(stripped) = path.strip_prefix(r"\\?\") {
-        return stripped.to_string();
-    }
-    path.to_string()
 }
