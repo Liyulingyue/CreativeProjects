@@ -95,7 +95,18 @@ pub fn config_from_settings(settings: &crate::models::AppSettings) -> DedupConfi
 /// `paths` 应包含图片和 RAW —— RAW 只参与文件族（用于显示 siblings），
 /// 不参与哈希和聚类。
 pub fn run_pipeline(paths: &[PathBuf], config: &DedupConfig) -> Vec<DedupGroup> {
-    let families = build_families(paths);
+    // 路径先规范化。
+    //
+    // 调用方可能传 `G:/合肥`（正斜杠）也可能是 `G:\合肥`，walkdir 拼出来的
+    // 子路径分隔符会跟着变（`G:/合肥\102EOSR7\a.JPG`）。而分析结果的
+    // file_path 是规范化过的全反斜杠 —— 两者对不上，界面上就查不到分数，
+    // 「只留最高分」也会退化成「保留第一张」。
+    let normalized: Vec<PathBuf> = paths
+        .iter()
+        .map(|p| PathBuf::from(crate::analysis::canonical_path(&p.to_string_lossy())))
+        .collect();
+
+    let families = build_families(&normalized);
     let representatives = representative_paths(&families);
 
     // 只有能解码的图片才参与聚类
