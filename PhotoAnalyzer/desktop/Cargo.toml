@@ -3,6 +3,18 @@ name = "photo_analyzer_tauri"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# 生产构建必须启用。
+#
+# tauri 的 build.rs 用 `let dev = !custom_protocol;` 判断运行模式：
+# 不启用这个 feature 时 dev = true，窗口会去加载 `devUrl`
+# （tauri.conf.json 里的 http://localhost:5173，开发服务器地址），
+# 而不是内嵌的前端资源 —— 双击运行就变成 ERR_CONNECTION_REFUSED。
+#
+# `npm run tauri:build` 会自动带上；手动构建时务必显式启用：
+#   cargo build --release --features custom-protocol
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
