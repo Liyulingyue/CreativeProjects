@@ -3,10 +3,13 @@ import type { AnalysisResult, DedupGroup } from "@/api/types";
 import { resolveThumbnailUrl } from "@/api/client";
 
 interface GroupCompareProps {
-  group: DedupGroup | null;
+  /** 全部分组，用于在组之间切换 */
+  groups: DedupGroup[];
+  currentGroupId: string | null;
   results: Map<string, AnalysisResult>;
   selectedPaths: Set<string>;
   onToggle: (path: string) => void;
+  onChangeGroup: (groupId: string) => void;
   onClose: () => void;
 }
 
@@ -22,22 +25,31 @@ function scoreClass(score: number): string {
  * 现有的 ImagePreview 是「顺序翻看」（方向键一张张切），适合看单张细节；
  * 这里补的是「并排总览」：一屏看到组内全部照片，直接勾选要删的。
  *
- * 键盘：方向键移动焦点，Enter / 空格勾选，Esc 关闭。
+ * 键盘：
+ * - 方向键移动焦点，Enter / 空格勾选，Esc 关闭
+ * - PageUp / PageDown 切到上一组 / 下一组
  */
 export function GroupCompare({
-  group,
+  groups,
+  currentGroupId,
   results,
   selectedPaths,
   onToggle,
+  onChangeGroup,
   onClose,
 }: GroupCompareProps) {
   const [focusIndex, setFocusIndex] = useState(0);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  // 打开新组时焦点回到第一张
+  const groupIndex = groups.findIndex((g) => g.group_id === currentGroupId);
+  const group = groupIndex >= 0 ? groups[groupIndex] : null;
+  const hasPrev = groupIndex > 0;
+  const hasNext = groupIndex >= 0 && groupIndex < groups.length - 1;
+
+  // 切组时焦点回到第一张
   useEffect(() => {
     setFocusIndex(0);
-  }, [group?.group_id]);
+  }, [currentGroupId]);
 
   // 键盘移动焦点时把卡片滚进可视区。
   // 网格靠滚动预览，焦点不跟滚的话会跑到屏幕外看不见。
@@ -55,6 +67,17 @@ export function GroupCompare({
         onClose();
         return;
       }
+      if (e.key === "PageUp") {
+        e.preventDefault();
+        if (groupIndex > 0) onChangeGroup(groups[groupIndex - 1].group_id);
+        return;
+      }
+      if (e.key === "PageDown") {
+        e.preventDefault();
+        if (groupIndex < groups.length - 1) onChangeGroup(groups[groupIndex + 1].group_id);
+        return;
+      }
+
       const count = group.items.length;
       if (count === 0) return;
 
@@ -81,7 +104,7 @@ export function GroupCompare({
 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [group, focusIndex, onToggle, onClose]);
+  }, [group, groups, groupIndex, focusIndex, onToggle, onClose, onChangeGroup]);
 
   if (!group) return null;
 
@@ -94,8 +117,27 @@ export function GroupCompare({
           <div className="group-compare__title">
             <strong>{group.group_id}</strong>
             <span className="group-compare__meta">
-              {group.items.length} 张 · 已选 {selectedCount} 张待删
+              第 {groupIndex + 1} / {groups.length} 组 · {group.items.length} 张 · 已选{" "}
+              {selectedCount} 张待删
             </span>
+          </div>
+          <div className="group-compare__nav">
+            <button
+              className="btn btn--sm"
+              disabled={!hasPrev}
+              onClick={() => hasPrev && onChangeGroup(groups[groupIndex - 1].group_id)}
+              title="上一组 (PageUp)"
+            >
+              ← 上一组
+            </button>
+            <button
+              className="btn btn--sm"
+              disabled={!hasNext}
+              onClick={() => hasNext && onChangeGroup(groups[groupIndex + 1].group_id)}
+              title="下一组 (PageDown)"
+            >
+              下一组 →
+            </button>
           </div>
           <div className="group-compare__hint">
             方向键移动 · Enter/空格勾选 · Esc 关闭
