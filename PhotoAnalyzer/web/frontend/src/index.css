@@ -2307,3 +2307,154 @@ select {
   white-space: nowrap;
   flex: 1;
 }
+
+/* ---------------------------------------------------------------
+   组内大图网格（去重挑片用）
+   --------------------------------------------------------------- */
+
+.group-compare {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+}
+
+.group-compare__panel {
+  background: var(--c-bg);
+  border-radius: var(--radius-lg);
+  width: min(1400px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+}
+
+.group-compare__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--c-border);
+}
+
+.group-compare__title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.group-compare__meta {
+  font-size: 12px;
+  color: var(--c-text-3);
+}
+
+.group-compare__hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--c-text-3);
+  white-space: nowrap;
+}
+
+.group-compare__grid {
+  padding: var(--space-5);
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--space-4);
+}
+
+.group-compare__card {
+  border: 2px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  cursor: pointer;
+  background: var(--c-bg);
+  transition: border-color 0.12s ease, transform 0.12s ease;
+}
+
+.group-compare__card:hover {
+  transform: translateY(-1px);
+}
+
+/* 勾选待删：整张卡片变红，和列表视图的红色一致 */
+.group-compare__card--selected {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.06);
+}
+
+/* 键盘焦点：单独一圈描边，和「已选」区分开 */
+.group-compare__card--focused {
+  outline: 3px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+.group-compare__image {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  background: var(--c-bg-hover);
+  overflow: hidden;
+}
+
+.group-compare__image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #111;
+}
+
+.group-compare__placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  color: var(--c-text-3);
+}
+
+.group-compare__check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 4px;
+  padding: 2px 4px;
+  display: flex;
+}
+
+.group-compare__info {
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.group-compare__name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--c-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-compare__sub {
+  font-size: 11px;
+  color: var(--c-text-3);
+}
+
+.group-compare__caption {
+  font-size: 12px;
+  color: var(--c-text-2);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
