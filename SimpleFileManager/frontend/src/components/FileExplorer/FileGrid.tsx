@@ -5,6 +5,8 @@ import { FileIcon, Icon } from '../ui/Icon';
 
 interface FileGridProps {
   items: FileNode[];
+  /** A key for the little pictures of this folder. */
+  thumbnailToken?: string | null;
   selectedPaths: Set<string>;
   onSelect: (node: FileNode, e: MouseEvent) => void;
   onDoubleClick: (node: FileNode) => void;
@@ -26,7 +28,7 @@ interface FileGridProps {
 }
 
 export default function FileGrid({
-  items, selectedPaths, onSelect, onDoubleClick, onContextMenu,
+  items, thumbnailToken, selectedPaths, onSelect, onDoubleClick, onContextMenu,
   onDragStart, onDrop, onRename, onDelete, onDownload, dragOverFolder, setDragOverFolder,
   isCreatingFolder, newFolderName, setNewFolderName, onCreateFolder, onCancelCreateFolder,
   onBack, hasParent
@@ -34,11 +36,11 @@ export default function FileGrid({
   const folders = items.filter(i => i.is_dir);
   const files = items.filter(i => !i.is_dir);
 
-  const hoverBtn = 'p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors';
-  const hoverBtnDanger = 'p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors';
+  const hoverBtn = 'p-2.5 sm:p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors';
+  const hoverBtnDanger = 'p-2.5 sm:p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors';
 
   return (
-    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10 gap-3 p-4">
+    <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-2 sm:gap-3 p-3 sm:p-4">
       {/* Back */}
       {hasParent && (
         <div
@@ -65,7 +67,7 @@ export default function FileGrid({
               if (e.key === 'Escape') onCancelCreateFolder();
             }}
             placeholder="文件夹名称"
-            className="w-full bg-transparent text-center text-xs text-slate-700 outline-none border-b border-indigo-300 pb-0.5"
+            className="w-full bg-transparent text-center text-base sm:text-xs text-slate-700 outline-none border-b border-indigo-300 pb-0.5"
           />
           <button
             onClick={onCancelCreateFolder}
@@ -106,8 +108,11 @@ export default function FileGrid({
             <span className="text-xs text-slate-700 truncate w-full text-center px-1" title={folder.name}>
               {folder.name}
             </span>
+            {folder.size > 0 && (
+              <span className="text-[10px] text-slate-400 mt-0.5">{formatSize(folder.size)}</span>
+            )}
 
-            <div className="absolute -top-2 right-1 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-white rounded-lg shadow-popover border border-slate-100 px-1 py-0.5 z-10">
+            <div className="absolute -top-2 right-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-white rounded-lg shadow-popover border border-slate-100 px-1 py-0.5 z-10">
               <button onClick={(e) => { e.stopPropagation(); onRename(folder); }} className={hoverBtn}><Icon name="edit" size={14} /></button>
               <button onClick={(e) => { e.stopPropagation(); onDelete(folder); }} className={hoverBtnDanger}><Icon name="trash" size={14} /></button>
             </div>
@@ -123,6 +128,8 @@ export default function FileGrid({
           <div
             key={file.path}
             draggable
+            data-file-name={file.name}
+            data-file-path={file.path}
             onDragStart={(e) => onDragStart(e, file)}
             onClick={(e) => onSelect(file, e)}
             onDoubleClick={() => onDoubleClick(file)}
@@ -134,14 +141,14 @@ export default function FileGrid({
             }`}
           >
             <div className="mb-1.5 transition-transform duration-200 group-hover:scale-110">
-              <FileIcon node={file} size={40} />
+              <FileIcon node={file} size={40} thumbnail token={thumbnailToken} />
             </div>
             <span className="text-xs text-slate-800 truncate w-full text-center px-1" title={file.name}>
               {file.name}
             </span>
             <span className="text-[10px] text-slate-400 mt-0.5">{formatSize(file.size)}</span>
 
-            <div className="absolute -top-2 right-1 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-white rounded-lg shadow-popover border border-slate-100 px-1 py-0.5 z-10">
+            <div className="absolute -top-2 right-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-white rounded-lg shadow-popover border border-slate-100 px-1 py-0.5 z-10">
               <button onClick={(e) => { e.stopPropagation(); onDownload(file); }} className={hoverBtn}><Icon name="download" size={14} /></button>
               <button onClick={(e) => { e.stopPropagation(); onRename(file); }} className={hoverBtn}><Icon name="edit" size={14} /></button>
               <button onClick={(e) => { e.stopPropagation(); onDelete(file); }} className={hoverBtnDanger}><Icon name="trash" size={14} /></button>
