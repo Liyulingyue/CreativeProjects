@@ -4,16 +4,18 @@ Falls back to a plain listing when the LLM is unavailable, so the digest is
 always produced.
 """
 
+import logging
 import sqlite3
 import time
-import traceback
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-import httpx
-
+from .cpu_pool import CpuPoolBusy
+from . import db
 from .deps import DATA_DIR, get_storage_root, state
+
+log = logging.getLogger(__name__)
 
 MAX_FILES_PER_DIGEST = 40
 PREVIEW_CHARS = 400
@@ -26,7 +28,7 @@ class DigestService:
         self._init_db()
 
     def _get_conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path, check_same_thread=False)
+        return db.connect(self.db_path)
 
     def _init_db(self):
         conn = self._get_conn()
@@ -46,7 +48,7 @@ class DigestService:
 
     def _files_indexed_today(self) -> list[str]:
         today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        conn = sqlite3.connect(self.manifest_db_path, check_same_thread=False)
+        conn = db.connect(self.manifest_db_path)
         try:
             rows = conn.execute(
                 "SELECT path FROM file_index WHERE indexed_at >= ? ORDER BY indexed_at DESC LIMIT ?",
@@ -78,7 +80,6 @@ class DigestService:
     # ---- generation ----
 
     def _llm_compose(self, date: str, items: list[dict]) -> Optional[str]:
-        settings = state.get_settings()
         file_list = "\n".join(
             f"- 【{i['name']}】 {i['path']}\n  内容摘要: {i['preview'][:200]}"
             for i in items
@@ -86,36 +87,51 @@ class DigestService:
         prompt = f"""以下是 {date} 当天新增或变动的 {len(items)} 个文件的清单与内容摘要。
 请为用户生成一份「知识日报」，要求：
 1. 用 markdown 格式
-2. 开头用 2-3 句话总结今天的数据变动概况
-3. 按主题给文件归类（如"文档"、"代码"、"配置"等），每个文件一行，附一句它是什么的说明
-4. 结尾给出 1-2 条整理建议
+2. **必须用中文书写**（文件名可保留原文）
+3. 开头用 2-3 句话总结今天的数据变动概况
+4. 按主题给文件归类（如"文档"、"代码"、"配置"等），每个文件一行，附一句它是什么的说明
+5. 结尾给出 1-2 条整理建议
+6. 直接输出 markdown 正文，不要用 ``` 代码块包裹
 
 文件清单:
 {file_list}"""
 
-        headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
         try:
-            resp = httpx.post(
-                settings.llm_base_url,
-                headers=headers,
-                json={
-                    "model": settings.llm_model,
-                    "messages": [
-                        {"role": "system", "content": "你是一个私有知识库助手，负责把每天新增的文件整理成简洁实用的知识日报。"},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "temperature": 0.5,
-                },
-                timeout=120,
+            from .llm_client import chat_completion
+            # Digest always uses the main provider — it's an automated
+            # background task with no UI selection. If the operator
+            # wants digest quality to differ, the right place is to
+            # add a "main_for_digest" override later, not to expose
+            # yet another knob in the chat UI.
+            provider = state.get_chat_history().get_main_provider()
+            if provider is None:
+                return None
+            result = chat_completion(
+                messages=[
+                    {"role": "system", "content": "你是一个私有知识库助手，负责把每天新增的文件整理成简洁实用的知识日报。"},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.5,
+                max_tokens=state.get_settings().digest_max_tokens,
+                provider=provider,
+                reasoning_budget=provider.reasoning_budget,
             )
-            resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"]
+            return result.get("content")
+        except CpuPoolBusy:
+            # The model was busy (a conversation, or a picture index build).
+            # The digest falls back to a plain list, and says why -- a
+            # digest with no summary and no explanation looks broken.
+            log.warning("daily digest skipped: the model was busy")
+            self._last_reason = "模型当时正忙（其它对话或图片索引构建），这次没写成摘要"
+            return None
         except Exception:
-            traceback.print_exc()
+            log.exception("daily digest composition failed")
+            self._last_reason = "摘要生成失败"
             return None
 
     def _fallback_compose(self, date: str, items: list[dict]) -> str:
-        lines = [f"# 知识日报 · {date}", "", f"今日共 {len(items)} 个文件新增或变动（LLM 摘要生成失败，以下为原始清单）：", ""]
+        reason = getattr(self, "_last_reason", None) or "LLM 摘要生成失败"
+        lines = [f"# 知识日报 · {date}", "", f"今日共 {len(items)} 个文件新增或变动（{reason}，以下为原始清单）：", ""]
         for i in items:
             lines.append(f"- **{i['name']}** — `{i['path']}` ({i['size']} bytes)")
         return "\n".join(lines)
