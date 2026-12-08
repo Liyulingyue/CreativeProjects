@@ -1,0 +1,282 @@
+# SimpleFileManager-rs
+
+SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NAS 文件管理器**。模型、embedding、OCR 全部外接 HTTP 服务，二进制里不包含任何 Python、ONNX 或向量数据库运行时。
+
+> 目标不是把 Python 代码逐行翻译过来，而是把边界重新划清：
+> **网盘核心留在 Rust 里，AI 能力通过 HTTP 接出去。**
+
+---
+
+## 当前状态
+
+### 已经可用
+
+| 能力 | 状态 |
+|---|---|
+| 登录 / 用户 / 管理员 / 目录权限 | ✅ |
+| 文件浏览、目录树、三种视图 | ✅ |
+| 新建、移动、复制、重命名、删除 | ✅ |
+| 分片上传（断点续传、同名冲突三选一） | ✅ |
+| 单请求上传（multipart） | ✅ |
+| 下载、Range 断点续传、目录 zip 打包 | ✅ |
+| 图片缩略图（服务端生成并缓存） | ✅ |
+| 回收站（删除、还原、彻底删除、清空、保留期） | ✅ |
+| 版本历史（覆盖前自动留底、还原、删除） | ✅ |
+| 收藏 | ✅ |
+| 共享链接（密码、有效期、下载次数、目录分享） | ✅ |
+| 文件名搜索 | ✅ |
+| 全文索引 + FTS5 trigram 关键词检索 | ✅ |
+| 文本 / PDF / DOCX / XLSX / PPTX 抽取与预览 | ✅ |
+| 重复文件检测与一键清理 | ✅ |
+| 外接 LLM / Embedding / 图片 Embedding / OCR 客户端 | ✅ |
+| RAG 检索问答（非流式 + SSE） | ✅ |
+| Agent 对话 + 工具循环（列目录/读文件/找文件/搜内容/提交计划） | ✅ 基础版 |
+| 计划审批（创建 / 批准 / 驳回 / 执行 / 日志） | ✅ 基础版 |
+| 知识日报（生成 / 列表 / 查看） | ✅ 基础版 |
+| 目录快照与对比 | ✅ 基础版 |
+| 前端内嵌进二进制 | ✅ |
+| 单容器 Docker 部署 | ✅ |
+
+### 还没做 / 下一步
+
+- **Agent 工具循环的细节**：基础循环已经接上，但还没有上下文压缩、逐 token 流式、abort 落盘；模型每步的工具选择质量取决于外接 LLM。
+- **图片索引的调度**：`images/index/start` 已经能后台扫描并调用外部图片 embedding；还没有按时间窗口调度、和对话抢占 CPU 的租约。
+- **OCR 的调度**：`ocr/start` 已经能扫图片和 PDF（poppler 逐页渲染）并调用外部 OCR；还没有按时间窗口调度和“照片要不要认”的开关过滤。
+- **Skills / 沙箱命令**：`/api/skills` 目前返回空状态；`run_command` 沙箱未移植。
+- **自动日报调度**：手动生成已可用，定时/间隔调度未接。
+- **索引监听**：当前是轮询扫描；`notify` 文件系统事件监听待接。
+- **旧数据迁移工具**：SQLite schema 是新的统一 `app.db`，旧 Python 版的 `users.db` / `shares.db` / `versions.db` 等还没有导入脚本。
+
+---
+
+## 为什么这样切
+
+原 Python 版的 AI 其实已经大部分外接：
+
+- LLM：OpenAI 兼容 HTTP
+- 文本 embedding：OpenAI 兼容 HTTP
+- 图片 embedding：jina 服务 HTTP
+- OCR：唯一进程内 AI（RapidOCR + ONNX），而且渲染 PDF 已经依赖外部 poppler
+
+所以 Rust 版只保留三件事：
+
+```
+浏览器
+  │
+  ▼
+Rust axum :8080 ── 内嵌 React 静态资源
+  ├── SQLite（用户/共享/回收站/版本/FTS5/向量）
+  ├── 存储根目录
+  ├── HTTP → LLM（chat）
+  ├── HTTP → Embedding（文本）
+  ├── HTTP → 图片 Embedding
+  └── HTTP → OCR
+```
+
+没有 Python、没有 nginx、没有 LanceDB、没有 ONNX Runtime。
+
+---
+
+## 构建与运行
+
+### 前置
+
+- Rust 1.85+（开发时用 1.92）
+- Node 20+（只用于构建前端）
+- Linux 部署建议装 `poppler-utils`（PDF 文本抽取 / OCR 页渲染）
+- Windows 开发可选装 poppler；没有时 PDF 会回退到纯 Rust 抽取器
+
+### 本地构建
+
+```bash
+# 1. 前端
+cd frontend
+npm ci
+npm run build
+
+# 2. 后端（会把 frontend/dist 嵌进二进制）
+cd ..
+cargo build --release
+
+# 3. 运行
+cp .env.example .env        # 至少填 INIT_PASSWORD
+./target/release/sfm-rs
+# http://localhost:8080
+```
+
+开发模式：
+
+```bash
+# 终端 1：Rust，默认 8080
+INIT_PASSWORD=test1234 cargo run
+
+# 终端 2：Vite，代理到 8080
+cd frontend && npm run dev
+```
+
+### Docker
+
+```bash
+cp .env.example .env
+# 编辑 .env，至少设置 INIT_PASSWORD
+docker compose up -d --build
+# http://localhost:8080
+```
+
+数据在 `./data`，程序数据在 `./data/.simplefilemanager/`。
+
+---
+
+## 配置
+
+完整列表见 `.env.example`。核心项：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `STORAGE_PATH` | `./data` | 用户文件根目录 |
+| `SFM_BIND` | `0.0.0.0:8080` | 监听地址 |
+| `INIT_PASSWORD` | 空 | 首次启动创建 `admin` 账号；生产必填 |
+| `ALLOW_INSECURE_NO_AUTH` | `false` | 仅隔离开发使用 |
+| `LLM_BASE_URL` | 空 | OpenAI 兼容 chat 地址，可带 `/v1/chat/completions` |
+| `LLM_MODEL` | 空 | 模型名 |
+| `EMBEDDING_BASE_URL` | 空 | OpenAI 兼容 `/v1/embeddings` |
+| `EMBEDDING_MODEL` | 空 | 文本 embedding 模型 |
+| `EMBEDDING_DIM` | 空 | 已知维度可跳过探测 |
+| `IMAGE_EMBEDDING_BASE_URL` | 空 | jina 风格图片服务 |
+| `OCR_BASE_URL` | 空 | 外部 OCR 服务 |
+| `INDEX_INTERVAL` | 300 | 轮询扫描间隔（秒，最低 30） |
+| `TRASH_RETENTION_DAYS` | 0 | 0 = 永久保留 |
+| `MAX_CHUNK_BYTES` | 16 MiB | 单个分片上限 |
+| `MAX_CONTEXT_TOKENS` | 32768 | RAG / Agent 上下文预算 |
+
+也可以在页面「设置」里改，运行时写入 `data/.simplefilemanager/settings.json`。
+
+---
+
+## 外部服务契约
+
+### LLM（chat）
+
+`POST {LLM_BASE_URL}`（如果只给到 `/v1` 或根地址，会自动补 `/v1/chat/completions`）
+
+```json
+{
+  "model": "your-model",
+  "messages": [{"role": "user", "content": "..."}],
+  "temperature": 0.7,
+  "stream": false
+}
+```
+
+响应按 OpenAI 格式读取 `choices[0].message.content`。
+
+### 文本 Embedding
+
+`POST {EMBEDDING_BASE_URL}`（自动补 `/v1/embeddings`）
+
+```json
+{"model": "your-embedding-model", "input": ["text one", "text two"]}
+```
+
+响应：`{"data": [{"embedding": [...]}, ...]}`。
+
+### 图片 Embedding（jina 风格）
+
+- `GET {IMAGE_EMBEDDING_BASE_URL}/props` → `{"media_marker": "..."}`
+- `POST {IMAGE_EMBEDDING_BASE_URL}/embeddings`
+
+```json
+{
+  "content": [{
+    "prompt_string": "<media_marker>",
+    "multimodal_data": ["<base64 image>"]
+  }]
+}
+```
+
+响应：`[{"embedding": [[...]]}]`。
+
+### OCR
+
+当前 Rust 侧只约定一个很小的接口：
+
+`POST {OCR_BASE_URL}/ocr`
+
+```json
+{"image_base64": "...", "lang": "ch"}
+```
+
+响应：
+
+```json
+{"text": "recognised words", "confidence": 0.93}
+```
+
+`confidence` 目前不强制；如果接 PaddleOCR-VL 之类的服务，在外面加一层适配即可。PDF 逐页渲染与队列在下一步接。
+
+---
+
+## 数据布局
+
+```
+<STORAGE_PATH>/
+├── .simplefilemanager/
+│   ├── app.db              # 用户/共享/回收站/版本/计划/日报/OCR/向量
+│   ├── search.db           # FTS5 trigram 关键词索引
+│   ├── file_index.db       # 文件清单（mtime/size/hash）
+│   ├── settings.json
+│   └── thumbnails/         # 缩略图缓存
+├── .trash/                 # 回收站（每项一个目录 + meta.json）
+├── .versions/blobs/        # 版本内容（按 SHA-256 去重）
+├── .uploads/               # 分片上传暂存
+└── 用户文件...
+```
+
+旧 Python 版的数据文件（`users.db`、`shares.db`、`versions.db`、`chat_history.db`、`file_index.db`、`search.db`、`ocr.db` 等）**不会自动导入**。如果要迁移现有部署，建议先只迁移用户文件（它们本来就是普通文件），账号/共享/版本历史用一次性脚本导入；向量需要按新 schema 重建。
+
+---
+
+## 安全
+
+- 密码：PBKDF2-SHA256，100,000 轮
+- 会话 token：随机 32 字节，存 SQLite，7 天有效
+- 媒体 URL：HMAC-SHA256 短期 token（单文件 / 单目录）
+- 共享链接：可设密码、有效期、下载次数；cookie 用 HMAC 签名
+- 路径：`resolve_under_root` 拒绝绝对路径越界、`..`、符号链接逃逸
+- 权限：管理员不受限；普通用户按「最精确的限制」生效；`read` 限制同时挡写
+- CORS：默认放开（与原版一致）；生产建议放在反向代理后并收紧
+
+---
+
+## 测试
+
+```bash
+cargo test
+```
+
+已有单元测试覆盖：路径越界、密码哈希、共享密码、时间窗口、分块。
+
+前端沿用原项目的 Playwright 测试：
+
+```bash
+cd frontend
+npm test
+```
+
+---
+
+## 和原版的关系
+
+原 `SimpleFileManager`（Python）保持不动，作为行为参考和 AI 版。这个目录是独立的 Rust 实现，API 路径与前端契约尽量保持一致，方便直接复用前端。
+
+迁移策略是「边界重划」，不是「逐行翻译」：
+
+1. 网盘核心先落地（已基本完成）
+2. 搜索 / RAG / OCR / 图片搜索接外部服务（大部分完成）
+3. Agent 工具循环、图片索引、OCR 队列、Skills 沙箱逐步补齐
+
+---
+
+## License
+
+MIT

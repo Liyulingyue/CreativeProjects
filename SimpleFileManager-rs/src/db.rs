@@ -1,0 +1,381 @@
+use crate::error::{AppError, AppResult};
+use parking_lot::Mutex;
+use rusqlite::{Connection, OpenFlags};
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(20_000))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA temp_store = MEMORY;",
+        )?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub async fn call<T, F>(&self, f: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let guard = conn.lock();
+            f(&guard).map_err(AppError::from)
+        })
+        .await
+        .map_err(AppError::internal)?
+    }
+
+    pub fn call_sync<T, F>(&self, f: F) -> AppResult<T>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<T>,
+    {
+        let guard = self.conn.lock();
+        f(&guard).map_err(AppError::from)
+    }
+
+    pub async fn tx<T, F>(&self, f: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let guard = conn.lock();
+            guard
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(AppError::from)?;
+            match f(&guard) {
+                Ok(value) => {
+                    guard.execute_batch("COMMIT").map_err(AppError::from)?;
+                    Ok(value)
+                }
+                Err(e) => {
+                    let _ = guard.execute_batch("ROLLBACK");
+                    Err(AppError::from(e))
+                }
+            }
+        })
+        .await
+        .map_err(AppError::internal)?
+    }
+}
+
+pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
+    app.call_sync(|conn| {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                salt TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS restrictions (
+                path TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                restriction TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (path, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS tokens (
+                token TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                expires REAL NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(username);
+
+            CREATE TABLE IF NOT EXISTS shares (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                is_dir INTEGER NOT NULL DEFAULT 0,
+                size INTEGER NOT NULL DEFAULT 0,
+                name TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                password_hash TEXT,
+                max_downloads INTEGER NOT NULL DEFAULT 0,
+                downloads INTEGER NOT NULL DEFAULT 0,
+                last_access INTEGER NOT NULL DEFAULT 0,
+                revoked INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL,
+                blob TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                note TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_versions_path ON versions(path, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS favorites (
+                path TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                name TEXT DEFAULT '',
+                is_dir INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (path, user_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_favorites_user ON favorites(user_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS upload_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at REAL NOT NULL,
+                user_id TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                size INTEGER NOT NULL DEFAULT 0,
+                rel_dir TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS llm_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL,
+                api_key TEXT DEFAULT '',
+                is_main INTEGER DEFAULT 0,
+                max_tokens INTEGER,
+                reasoning_budget INTEGER NOT NULL DEFAULT 1024,
+                created_at INTEGER,
+                updated_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS embedding_providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL,
+                dim TEXT DEFAULT 'AUTO',
+                api_key TEXT DEFAULT '',
+                is_index INTEGER DEFAULT 0,
+                is_search INTEGER DEFAULT 0,
+                created_at INTEGER,
+                updated_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT DEFAULT '',
+                session_type TEXT DEFAULT 'chat',
+                updated_at INTEGER,
+                provider_id TEXT,
+                owner TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                role TEXT,
+                content TEXT,
+                reasoning TEXT DEFAULT '',
+                activity TEXT DEFAULT '[]',
+                sources TEXT,
+                timestamp INTEGER,
+                ttft_ms INTEGER DEFAULT 0,
+                total_ms INTEGER DEFAULT 0,
+                tokens INTEGER DEFAULT 0,
+                tps REAL DEFAULT 0.0,
+                use_fast INTEGER DEFAULT 0,
+                provider_id TEXT,
+                plans TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
+
+            CREATE TABLE IF NOT EXISTS plans (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                actions TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                source TEXT NOT NULL DEFAULT '',
+                owner TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                decided_at INTEGER,
+                executed_at INTEGER,
+                error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS execution_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                plan_id TEXT NOT NULL,
+                action_index INTEGER NOT NULL DEFAULT 0,
+                action_type TEXT NOT NULL DEFAULT '',
+                ok INTEGER NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS digests (
+                date TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                files_count INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS ocr_text (
+                path TEXT PRIMARY KEY,
+                mtime REAL NOT NULL,
+                size INTEGER NOT NULL,
+                pages INTEGER NOT NULL DEFAULT 0,
+                chars INTEGER NOT NULL DEFAULT 0,
+                text TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'done',
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ocr_pages (
+                path TEXT NOT NULL,
+                page_no INTEGER NOT NULL,
+                text TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (path, page_no)
+            );
+
+            CREATE TABLE IF NOT EXISTS trash_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                entry_id TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                rel_path TEXT NOT NULL DEFAULT '',
+                size INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS file_vectors (
+                id TEXT PRIMARY KEY,
+                file_path TEXT NOT NULL,
+                chunk_idx INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                vector BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_file_vectors_path ON file_vectors(file_path);
+
+            CREATE TABLE IF NOT EXISTS image_vectors (
+                id TEXT PRIMARY KEY,
+                file_path TEXT NOT NULL UNIQUE,
+                content_hash TEXT NOT NULL DEFAULT '',
+                vector BLOB NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS snapshots (
+                date TEXT PRIMARY KEY,
+                root_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                truncated INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS snapshot_files (
+                date TEXT NOT NULL,
+                path TEXT NOT NULL,
+                is_dir INTEGER NOT NULL DEFAULT 0,
+                size INTEGER NOT NULL DEFAULT 0,
+                modified REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (date, path)
+            );
+
+            CREATE TABLE IF NOT EXISTS image_index_status (
+                path TEXT PRIMARY KEY,
+                content_hash TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL
+            );
+            "#,
+        )
+    })?;
+
+    // Columns added after the first schema. SQLite has no
+    // ADD COLUMN IF NOT EXISTS, so each one is checked first.
+    app.call_sync(|conn| {
+        let plans_cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(plans)")?;
+            let mapped = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let cols: Vec<String> = mapped.filter_map(Result::ok).collect();
+            cols
+        };
+        for (name, decl) in [
+            ("source", "TEXT NOT NULL DEFAULT ''"),
+            ("decided_at", "INTEGER"),
+            ("executed_at", "INTEGER"),
+        ] {
+            if !plans_cols.iter().any(|c| c == name) {
+                conn.execute(&format!("ALTER TABLE plans ADD COLUMN {name} {decl}"), [])?;
+            }
+        }
+        Ok(())
+    })?;
+
+    search.call_sync(|conn| {
+        conn.execute_batch(
+            r#"
+            CREATE VIRTUAL TABLE IF NOT EXISTS fts_files USING fts5(
+                path UNINDEXED,
+                name,
+                content,
+                chunk_idx UNINDEXED,
+                tokenize='trigram'
+            );
+            "#,
+        )
+    })?;
+
+    index.call_sync(|conn| {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS file_index (
+                path TEXT PRIMARY KEY,
+                mtime REAL NOT NULL,
+                size INTEGER NOT NULL,
+                content_hash TEXT,
+                indexed_at INTEGER NOT NULL,
+                vector_done INTEGER NOT NULL DEFAULT 0,
+                chunk_count INTEGER NOT NULL DEFAULT 0,
+                skip_reason TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_file_index_mtime ON file_index(mtime);
+
+            CREATE TABLE IF NOT EXISTS image_index (
+                path TEXT PRIMARY KEY,
+                content_hash TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL
+            );
+            "#,
+        )
+    })?;
+
+    Ok(())
+}

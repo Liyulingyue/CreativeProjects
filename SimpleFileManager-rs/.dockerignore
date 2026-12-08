@@ -1,0 +1,9 @@
+target
+frontend/node_modules
+frontend/dist
+testdata
+data
+logs
+.git
+.env
+*.log
