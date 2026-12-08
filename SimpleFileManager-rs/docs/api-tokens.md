@@ -1,0 +1,302 @@
+# API Token 与调用说明
+
+这套网盘没有单独的 CLI 工具，也不需要：**所有能力都是 HTTP API**。调用方只需要拿到
+`服务器地址 + token`，按下面的说明发请求即可。
+
+---
+
+## 1. 先登录，拿一个会话 token
+
+API token 不能凭空创建，先用自己的账号登录：
+
+```bash
+export SFM_SERVER=http://192.168.2.147:16084
+export SFM_USER=admin
+read -s SFM_PASSWORD          # 输入密码，不留在 shell 历史里
+
+SESSION=$(curl -s -X POST "$SFM_SERVER/api/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$SFM_USER\",\"password\":\"$SFM_PASSWORD\"}" \
+  | jq -r .token)
+```
+
+返回：
+
+```json
+{
+  "token": "……",
+  "requires_auth": true,
+  "username": "admin",
+  "role": "admin"
+}
+```
+
+这个会话 token 默认 **7 天**有效，适合临时脚本；长期集成请创建下面的 API token。
+
+---
+
+## 2. 创建 API token
+
+```bash
+curl -s -X POST "$SFM_SERVER/api/auth/tokens" \
+  -H "Authorization: Bearer $SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "backup-script",
+    "scopes": ["read"],
+    "expires_days": 365
+  }' | jq
+```
+
+返回（**`token` 只出现这一次**）：
+
+```json
+{
+  "id": "……",
+  "name": "backup-script",
+  "prefix": "sfm_ab12cd34",
+  "scopes": ["read"],
+  "created_at": 1796700000,
+  "expires_at": 1828236000,
+  "token": "sfm_……",
+  "warning": "这个 token 只显示一次，请现在保存。"
+}
+```
+
+字段说明：
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 给调用方看的名字，例如 `backup-script`、`nas-sync` |
+| `scopes` | `read` / `write` / `admin`；默认 `read` |
+| `expires_days` | 有效天数；`0` 表示永不过期；上限 3650 天；默认 365 |
+
+### scope 规则
+
+| scope | 能做什么 |
+|---|---|
+| `read` | 浏览、读取、预览、下载、搜索 |
+| `write` | 在 `read` 基础上增加上传、新建、移动、复制、删除 |
+| `admin` | 在 `write` 基础上增加用户、共享链接、设置、索引、OCR、日报等管理操作 |
+
+- `write` 隐含 `read`
+- `admin` 隐含 `write` 和 `read`
+- 只有管理员账号能创建 `admin` scope
+- **低权限 token 不能创建高权限 token**（`read` token 不能再签发 `write` token）
+
+---
+
+## 3. 调用 API
+
+两种请求头都支持，任选一种：
+
+```bash
+# Bearer
+curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/fs/browse?path=/"
+
+# X-API-Key
+curl -H "X-API-Key: $SFM_TOKEN" "$SFM_SERVER/api/fs/browse?path=/"
+```
+
+token 不要放在 URL 查询参数里，避免进访问日志。
+
+---
+
+## 4. 常用接口
+
+路径参数都是相对存储根目录或存储根下的绝对路径；有空格/中文时记得 URL 编码。
+
+### 文件浏览与读取
+
+```bash
+# 列目录
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/browse?path=/docs"
+
+# 目录树
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/tree?path=/&depth=2"
+
+# 文件信息
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/info?path=/docs/report.pdf"
+
+# 文本内容（分页，按字符）
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/content?path=/docs/notes.txt&offset=0&limit=50000"
+
+# 文档预览（PDF/Word/Excel/PPT 由服务端抽取）
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/preview?path=/docs/report.docx"
+
+# 下载
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  -o report.pdf \
+  "$SFM_SERVER/api/fs/download?path=/docs/report.pdf"
+
+# Range 断点续传
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  -H "Range: bytes=0-1048575" \
+  -o part0 \
+  "$SFM_SERVER/api/fs/download?path=/docs/report.pdf"
+
+# 目录打包
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  -o docs.zip \
+  "$SFM_SERVER/api/fs/download-zip?path=/docs"
+```
+
+### 文件写操作
+
+```bash
+# 新建文件夹
+curl -X POST "$SFM_SERVER/api/fs/create_folder" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"/docs","name":"archive"}'
+
+# 移动 / 重命名
+curl -X POST "$SFM_SERVER/api/fs/move" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"src":"/docs/a.pdf","dest":"/docs/archive/a.pdf"}'
+
+# 复制（overwrite: never / rename / replace）
+curl -X POST "$SFM_SERVER/api/fs/copy" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"src":"/docs/a.pdf","dest":"/docs/b.pdf","overwrite":"never"}'
+
+# 删除（默认进回收站；permanent=true 才彻底删除）
+curl -X POST "$SFM_SERVER/api/fs/delete" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"/docs/b.pdf","permanent":false}'
+```
+
+### 上传
+
+小文件，一个 multipart 请求：
+
+```bash
+curl -X POST "$SFM_SERVER/api/fs/upload?path=/docs&overwrite=never" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -F "files=@report.pdf"
+```
+
+大文件，分片（4 MiB 一片为例）：
+
+```bash
+FILE=report.pdf
+SIZE=$(stat -c%s "$FILE")
+CHUNK=4194304
+TOTAL=$(( (SIZE + CHUNK - 1) / CHUNK ))
+FP="${SIZE}:$(stat -c%Y "$FILE")"
+
+INIT=$(curl -s -X POST "$SFM_SERVER/api/fs/upload/init?path=/docs&name=$(basename "$FILE")&size=$SIZE&total_chunks=$TOTAL&fingerprint=$FP" \
+  -H "Authorization: Bearer $SFM_TOKEN")
+UPLOAD_ID=$(echo "$INIT" | jq -r .upload_id)
+
+split -b "$CHUNK" -d -a 6 "$FILE" /tmp/sfm-chunk.
+i=0
+for part in /tmp/sfm-chunk.*; do
+  curl -s -X POST "$SFM_SERVER/api/fs/upload/chunk?upload_id=$UPLOAD_ID&index=$i" \
+    -H "Authorization: Bearer $SFM_TOKEN" \
+    -H 'Content-Type: application/octet-stream' \
+    --data-binary "@$part"
+  i=$((i + 1))
+done
+
+curl -s -X POST "$SFM_SERVER/api/fs/upload/complete?upload_id=$UPLOAD_ID&overwrite=never" \
+  -H "Authorization: Bearer $SFM_TOKEN"
+```
+
+- 分片大小上限默认 16 MiB
+- 相同 `name + size + fingerprint + owner` 的未完成上传会续传
+- `overwrite` 可选 `never` / `rename` / `replace`
+
+### 搜索
+
+```bash
+# 按文件名
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/search/query?query=report&limit=20"
+
+# 关键词 + 语义混合检索
+curl -X POST "$SFM_SERVER/api/search/hybrid?query=%E5%90%88%E5%90%8C&mode=hybrid&top_k=10" \
+  -H "Authorization: Bearer $SFM_TOKEN"
+```
+
+`mode` 可选 `hybrid` / `keyword` / `semantic`。语义检索需要配置 embedding 服务。
+
+### 收藏、回收站、版本
+
+```bash
+curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/favorites"
+curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/fs/trash"
+curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/fs/versions?path=/docs/report.pdf"
+```
+
+### 管理接口（需要 `admin` scope）
+
+```bash
+# 共享链接
+curl -X POST "$SFM_SERVER/api/shares" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"/docs/report.pdf","expiry_days":7,"password":"","max_downloads":0}'
+
+# 用户
+curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/users"
+
+# 设置
+curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/settings"
+```
+
+---
+
+## 5. 管理 token
+
+```bash
+# 列出自己的 token（不返回明文）
+curl -H "Authorization: Bearer $SESSION" "$SFM_SERVER/api/auth/tokens"
+
+# 吊销
+curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
+  -H "Authorization: Bearer $SESSION"
+```
+
+注意：用 API token 调 `DELETE /api/auth/tokens/<id>` 也可以，但只能吊销自己的 token；
+`read` token 不能吊销其他 token 或提升权限。
+
+---
+
+## 6. 错误格式
+
+失败时统一返回：
+
+```json
+{"detail": "人话说明"}
+```
+
+常见状态码：
+
+| 状态码 | 含义 |
+|---|---|
+| 401 | 没有 token、token 无效或过期 |
+| 403 | token scope 不够，或目录权限不允许 |
+| 404 | 文件/目录不存在 |
+| 409 | 同名冲突、目录非空等 |
+| 413 | 分片/请求体过大 |
+| 503 | 服务忙、外部模型未配置等 |
+
+---
+
+## 7. 安全建议
+
+- token 等价于密码，不要提交到 Git、不要写进 URL
+- 长期集成用 API token，不要存账号密码
+- 按最小权限发：只读脚本给 `read`，备份/上传脚本给 `write`
+- 定期轮换，离职/脚本下线时立即吊销
+- 通过公网访问时务必套 HTTPS 或 Cloudflare Tunnel / VPN；当前服务本身是 HTTP
+- 数据库只存 token 的 SHA-256，明文只在创建时返回一次

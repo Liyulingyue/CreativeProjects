@@ -27,6 +27,9 @@ pub fn build(state: Arc<AppState>) -> Router {
 
     let protected = Router::new()
         .route("/api/auth/password", post(core::change_password))
+        .route("/api/auth/tokens", get(core::api_tokens_list))
+        .route("/api/auth/tokens", post(core::api_tokens_create))
+        .route("/api/auth/tokens/{id}", delete(core::api_tokens_revoke))
         // files
         .route("/api/fs/browse", get(core::fs_browse))
         .route("/api/fs/tree", get(core::fs_tree))

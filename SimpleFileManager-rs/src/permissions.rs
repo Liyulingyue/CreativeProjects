@@ -41,6 +41,12 @@ pub fn check_access(
     target: &Path,
     mode: AccessMode,
 ) -> AppResult<()> {
+    if !user.has_scope("read") {
+        return Err(AppError::Forbidden("这个 token 没有读权限".into()));
+    }
+    if mode == AccessMode::Write && !user.has_scope("write") {
+        return Err(AppError::Forbidden("这个 token 没有写权限".into()));
+    }
     if user.is_admin() {
         return Ok(());
     }

@@ -61,7 +61,7 @@ pub async fn verify(
         return Ok(Json(json!({"valid": true, "requires_auth": false})));
     }
     let token = bearer(&headers).ok_or_else(|| AppError::Unauthorized("没有登录".into()))?;
-    match state.auth.user_for_token(&token)? {
+    match state.auth.authenticate_token(&token)? {
         Some(_) => Ok(Json(json!({"valid": true, "requires_auth": true}))),
         None => Err(AppError::Unauthorized("没有登录".into())),
     }
@@ -102,6 +102,62 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|v| v.trim().to_string())
+}
+
+// ---- API tokens ------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct CreateApiTokenRequest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default = "default_token_expiry_days")]
+    pub expires_days: i64,
+}
+
+fn default_token_expiry_days() -> i64 {
+    365
+}
+
+pub async fn api_tokens_create(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<CreateApiTokenRequest>,
+) -> AppResult<Json<Value>> {
+    let (info, token) =
+        state
+            .auth
+            .create_api_token(&user, &req.name, &req.scopes, req.expires_days)?;
+    Ok(Json(json!({
+        "id": info.id,
+        "name": info.name,
+        "prefix": info.prefix,
+        "scopes": info.scopes,
+        "created_at": info.created_at,
+        "expires_at": info.expires_at,
+        "token": token,
+        "warning": "这个 token 只显示一次，请现在保存。",
+    })))
+}
+
+pub async fn api_tokens_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    let tokens = state.auth.list_api_tokens(&user.id)?;
+    Ok(Json(json!({"tokens": tokens, "count": tokens.len()})))
+}
+
+pub async fn api_tokens_revoke(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    if !state.auth.revoke_api_token(&user.id, &id)? {
+        return Err(AppError::NotFound("找不到这个 token".into()));
+    }
+    Ok(Json(json!({"success": true})))
 }
 
 // ---- files -----------------------------------------------------------
@@ -587,7 +643,7 @@ pub async fn thumbnails(
         let token = bearer(&headers).ok_or_else(|| AppError::Unauthorized("没有登录".into()))?;
         state
             .auth
-            .user_for_token(&token)?
+            .authenticate_token(&token)?
             .ok_or_else(|| AppError::Unauthorized("没有登录".into()))?
     };
     let bytes = crate::files::thumbnail(&state, &user, &q.path, q.size).await?;

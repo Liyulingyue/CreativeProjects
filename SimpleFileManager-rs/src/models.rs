@@ -71,6 +71,9 @@ pub struct AuthUser {
     pub id: String,
     pub username: String,
     pub role: String,
+    /// `None` means a normal session token: permissions come from the
+    /// account role. `Some` means an API token with explicit scopes.
+    pub scopes: Option<Vec<String>>,
 }
 
 impl AuthUser {
@@ -78,13 +81,36 @@ impl AuthUser {
         self.role == "admin"
     }
 
+    /// A token with `write` can also read; `admin` can do both. A
+    /// session token (`scopes == None`) is not restricted here.
+    pub fn has_scope(&self, scope: &str) -> bool {
+        match &self.scopes {
+            None => true,
+            Some(scopes) => scopes.iter().any(|value| {
+                value == scope || value == "admin" || (scope == "read" && value == "write")
+            }),
+        }
+    }
+
     pub fn anonymous_admin() -> Self {
         Self {
             id: "".into(),
             username: "admin".into(),
             role: "admin".into(),
+            scopes: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiTokenInfo {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: Vec<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub last_used_at: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
