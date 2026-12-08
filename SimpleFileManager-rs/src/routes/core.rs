@@ -1,0 +1,1573 @@
+use crate::auth::ensure_admin;
+use crate::error::{AppError, AppResult};
+use crate::files::UploadManager;
+use crate::models::AuthUser;
+use crate::models::*;
+use crate::permissions::{check_access, AccessMode};
+use crate::state::AppState;
+use crate::util::*;
+use axum::body::Bytes;
+use axum::extract::{Extension, Multipart, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+
+fn user(ext: &Extension<AuthUser>) -> AuthUser {
+    ext.0.clone()
+}
+
+// ---- auth ------------------------------------------------------------
+
+pub async fn auth_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "requires_auth": state.auth.auth_required(),
+        "has_password": state.auth.user_count().unwrap_or(0) > 0,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    #[serde(default)]
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn login(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoginRequest>,
+) -> AppResult<Json<Value>> {
+    let Some(user) = state.auth.verify_login(&req.username, &req.password)? else {
+        return Err(AppError::Unauthorized("用户名或密码不正确".into()));
+    };
+    let token = state.auth.issue_token(&user.username)?;
+    Ok(Json(json!({
+        "token": token,
+        "requires_auth": true,
+        "username": user.username,
+        "role": user.role,
+    })))
+}
+
+pub async fn verify(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    if !state.auth.auth_required() {
+        return Ok(Json(json!({"valid": true, "requires_auth": false})));
+    }
+    let token = bearer(&headers).ok_or_else(|| AppError::Unauthorized("没有登录".into()))?;
+    match state.auth.user_for_token(&token)? {
+        Some(_) => Ok(Json(json!({"valid": true, "requires_auth": true}))),
+        None => Err(AppError::Unauthorized("没有登录".into())),
+    }
+}
+
+pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
+    if let Some(token) = bearer(&headers) {
+        let _ = state.auth.revoke_token(&token);
+    }
+    Json(json!({"success": true}))
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordRequest {
+    #[serde(default)]
+    pub old_password: String,
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<ChangePasswordRequest>,
+) -> AppResult<Json<Value>> {
+    let token = state
+        .auth
+        .change_password(&user, &req.old_password, &req.new_password)?;
+    Ok(Json(json!({
+        "success": true,
+        "token": token,
+        "message": "密码已更新",
+    })))
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|v| v.trim().to_string())
+}
+
+// ---- files -----------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct BrowseQuery {
+    pub path: Option<String>,
+}
+
+pub async fn fs_browse(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<BrowseQuery>,
+) -> AppResult<Json<BrowseResult>> {
+    Ok(Json(crate::files::browse(
+        &state,
+        &user,
+        q.path.as_deref(),
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct TreeQuery {
+    pub path: Option<String>,
+    pub depth: Option<usize>,
+}
+
+pub async fn fs_tree(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<TreeQuery>,
+) -> AppResult<Json<TreeNode>> {
+    Ok(Json(crate::files::tree(
+        &state,
+        &user,
+        q.path.as_deref(),
+        q.depth.unwrap_or(2).clamp(1, 8),
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct CreateFolderRequest {
+    pub path: String,
+    pub name: String,
+}
+
+pub async fn fs_create_folder(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<CreateFolderRequest>,
+) -> AppResult<Json<FileOperation>> {
+    Ok(Json(crate::files::create_folder(
+        &state, &user, &req.path, &req.name,
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct MoveRequest {
+    pub src: String,
+    pub dest: String,
+    #[serde(default)]
+    pub overwrite: String,
+}
+
+pub async fn fs_move(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<MoveRequest>,
+) -> AppResult<Json<FileOperation>> {
+    Ok(Json(crate::files::move_path(
+        &state, &user, &req.src, &req.dest,
+    )?))
+}
+
+pub async fn fs_copy(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<MoveRequest>,
+) -> AppResult<Json<FileOperation>> {
+    Ok(Json(crate::files::copy_path(
+        &state,
+        &user,
+        &req.src,
+        &req.dest,
+        if req.overwrite.is_empty() {
+            "never"
+        } else {
+            &req.overwrite
+        },
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteRequest {
+    pub path: String,
+    #[serde(default)]
+    pub permanent: bool,
+}
+
+pub async fn fs_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<DeleteRequest>,
+) -> AppResult<Json<FileOperation>> {
+    Ok(Json(crate::files::delete_path(
+        &state,
+        &user,
+        &req.path,
+        req.permanent,
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct BatchRequest {
+    pub action: String,
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub dest: String,
+}
+
+pub async fn fs_batch(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<BatchRequest>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::files::batch(
+        &state,
+        &user,
+        &req.action,
+        &req.paths,
+        &req.dest,
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct PathQuery {
+    pub path: String,
+}
+
+pub async fn fs_info(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Json<FileNode>> {
+    let target = resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    check_access(&state, &user, &target, AccessMode::Read)?;
+    Ok(Json(crate::files::file_node(&state, &target)?))
+}
+
+#[derive(Deserialize)]
+pub struct ContentQuery {
+    pub path: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "default_content_limit")]
+    pub limit: usize,
+}
+
+fn default_content_limit() -> usize {
+    50_000
+}
+
+pub async fn fs_content(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<ContentQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::files::read_content(
+        &state,
+        &user,
+        &q.path,
+        q.offset,
+        q.limit.clamp(1, 200_000),
+    )?))
+}
+
+pub async fn fs_preview(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::files::preview(&state, &user, &q.path)?))
+}
+
+pub async fn fs_download(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    crate::files::download_response(&state, &user, &q.path, range).await
+}
+
+pub async fn fs_download_zip(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Response> {
+    crate::files::download_zip_response(&state, &user, &q.path).await
+}
+
+#[derive(Deserialize)]
+pub struct StreamTokenRequest {
+    pub path: String,
+    #[serde(default = "default_ttl")]
+    pub ttl: i64,
+    #[serde(default)]
+    pub archive: bool,
+}
+
+fn default_ttl() -> i64 {
+    600
+}
+
+pub async fn fs_stream_token(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<StreamTokenRequest>,
+) -> AppResult<Json<Value>> {
+    let target = resolve_under_root(&state.cfg.storage_root, &req.path)?;
+    check_access(&state, &user, &target, AccessMode::Read)?;
+    if !target.exists() {
+        return Err(AppError::NotFound("找不到这个文件".into()));
+    }
+    if req.archive && !target.is_dir() {
+        return Err(AppError::BadRequest("不是一个目录".into()));
+    }
+    if !req.archive && !target.is_file() {
+        return Err(AppError::NotFound("找不到这个文件".into()));
+    }
+    let ttl = req.ttl.clamp(60, 3600);
+    let (token, expires_at) = state
+        .auth
+        .issue_stream_token(&target.to_string_lossy(), ttl);
+    let endpoint = if req.archive {
+        "download-zip"
+    } else {
+        "download"
+    };
+    let encoded =
+        percent_encoding::utf8_percent_encode(&req.path, percent_encoding::NON_ALPHANUMERIC);
+    Ok(Json(json!({
+        "token": token,
+        "expires_at": expires_at,
+        "url": format!("/api/fs/{endpoint}?path={encoded}&st={token}"),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub overwrite: String,
+}
+
+pub async fn fs_upload(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UploadQuery>,
+    mut multipart: Multipart,
+) -> AppResult<Response> {
+    let target_dir = resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    check_access(&state, &user, &target_dir, AccessMode::Write)?;
+    if !target_dir.is_dir() {
+        return Err(AppError::BadRequest("目标不是一个目录".into()));
+    }
+    let overwrite = if q.overwrite.is_empty() {
+        "never"
+    } else {
+        &q.overwrite
+    };
+    let mut uploaded = Vec::new();
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?
+    {
+        let Some(filename) = field.file_name().map(|s| s.to_string()) else {
+            continue;
+        };
+        let Some(name) = safe_filename(&filename) else {
+            return Err(AppError::BadRequest("文件名不合法".into()));
+        };
+        let mut dest = target_dir.join(&name);
+        if dest.exists() && dest.is_dir() {
+            return Err(AppError::Conflict(format!(
+                "{name} 是一个文件夹，不能用文件替换"
+            )));
+        }
+        if dest.exists() {
+            match overwrite {
+                "never" => {
+                    let st = dest.metadata()?;
+                    return Ok((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "detail": {
+                                "message": format!("{name} 已经存在"),
+                                "name": name,
+                                "size": st.len(),
+                                "modified": st.modified().ok().map(format_human).unwrap_or_default(),
+                            }
+                        })),
+                    )
+                        .into_response());
+                }
+                "rename" => dest = free_name(&target_dir, &name),
+                "replace" => {
+                    crate::versions::snapshot(&state, &dest, "被上传的新文件覆盖")?;
+                }
+                _ => {}
+            }
+        }
+        let tmp = temp_name_for(&dest);
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?
+        {
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        drop(file);
+        move_into_place(&tmp, &dest, overwrite == "replace").map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            AppError::internal(e)
+        })?;
+        let size = dest.metadata().map(|m| m.len()).unwrap_or(0);
+        crate::upload_log::record(&state, Some(&user), &dest, size);
+        uploaded.push(name);
+    }
+    state.invalidate_size(&target_dir);
+    Ok(Json(json!({
+        "success": true,
+        "uploaded": uploaded,
+        "count": uploaded.len(),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct UploadInitQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub total_chunks: u32,
+    #[serde(default)]
+    pub rel_dir: String,
+    #[serde(default)]
+    pub fingerprint: String,
+}
+
+pub async fn fs_upload_init(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UploadInitQuery>,
+) -> AppResult<Json<Value>> {
+    let target_dir = resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    check_access(&state, &user, &target_dir, AccessMode::Write)?;
+    if !target_dir.is_dir() {
+        return Err(AppError::BadRequest("目标不是一个目录".into()));
+    }
+    let Some(name) = safe_filename(&q.name) else {
+        return Err(AppError::BadRequest("文件名不合法".into()));
+    };
+    if q.total_chunks == 0 || q.total_chunks > 1_000_000 {
+        return Err(AppError::BadRequest("分片数量不合法".into()));
+    }
+    let sub = crate::files::safe_subdir(&target_dir, &q.rel_dir)?;
+    check_access(&state, &user, &sub.join(&name), AccessMode::Write)?;
+    let manager = UploadManager::new(&state);
+    let owner = user.username.clone();
+    let result = manager.init(
+        &target_dir,
+        &name,
+        q.size,
+        q.total_chunks,
+        &q.rel_dir,
+        &owner,
+        q.fingerprint.trim(),
+    )?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+pub struct UploadChunkQuery {
+    pub upload_id: String,
+    #[serde(default)]
+    pub index: u32,
+}
+
+pub async fn fs_upload_chunk(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UploadChunkQuery>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let manager = UploadManager::new(&state);
+    let target = manager.target_path(&q.upload_id)?;
+    check_access(&state, &user, &target, AccessMode::Write)?;
+    Ok(Json(manager.write_chunk(&q.upload_id, q.index, &body)?))
+}
+
+pub async fn fs_upload_status(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+    Query(q): Query<UploadIdQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(UploadManager::new(&state).status(&q.upload_id)?))
+}
+
+#[derive(Deserialize)]
+pub struct UploadIdQuery {
+    pub upload_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct UploadCompleteQuery {
+    pub upload_id: String,
+    #[serde(default)]
+    pub overwrite: String,
+}
+
+pub async fn fs_upload_complete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UploadCompleteQuery>,
+) -> AppResult<Json<Value>> {
+    let manager = UploadManager::new(&state);
+    let target = manager.target_path(&q.upload_id)?;
+    check_access(&state, &user, &target, AccessMode::Write)?;
+    let overwrite = if q.overwrite.is_empty() {
+        "never"
+    } else {
+        &q.overwrite
+    };
+    Ok(Json(manager.complete(&state, &q.upload_id, overwrite)?))
+}
+
+pub async fn fs_upload_abandon(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+    Query(q): Query<UploadIdQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(UploadManager::new(&state).abandon(&q.upload_id)?))
+}
+
+// ---- thumbnails ------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct ThumbnailQuery {
+    pub path: String,
+    #[serde(default = "default_thumb_size")]
+    pub size: u32,
+    #[serde(default)]
+    pub tt: String,
+}
+
+fn default_thumb_size() -> u32 {
+    256
+}
+
+pub async fn thumbnails(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ThumbnailQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let target = resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    let user = if !q.tt.is_empty()
+        && state
+            .auth
+            .verify_directory_token(&target.to_string_lossy(), &q.tt)
+    {
+        AuthUser::anonymous_admin()
+    } else {
+        let token = bearer(&headers).ok_or_else(|| AppError::Unauthorized("没有登录".into()))?;
+        state
+            .auth
+            .user_for_token(&token)?
+            .ok_or_else(|| AppError::Unauthorized("没有登录".into()))?
+    };
+    let bytes = crate::files::thumbnail(&state, &user, &q.path, q.size).await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+pub async fn fs_thumbnail(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<ThumbnailQuery>,
+) -> AppResult<Response> {
+    let bytes = crate::files::thumbnail(&state, &user, &q.path, q.size).await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+// ---- trash -----------------------------------------------------------
+
+pub async fn fs_trash(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<TrashListing> {
+    let retention = state.retention_days();
+    Json(crate::trash::listing(&state, retention))
+}
+
+#[derive(Deserialize)]
+pub struct TrashEntryPath {
+    pub entry_id: String,
+}
+
+pub async fn fs_trash_restore(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(entry_id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    let _ = user;
+    Ok(Json(crate::trash::restore(&state, &entry_id)?))
+}
+
+pub async fn fs_trash_purge(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+    axum::extract::Path(entry_id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::trash::purge(&state, &entry_id)?))
+}
+
+pub async fn fs_trash_empty(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::trash::empty(&state)?))
+}
+
+pub async fn fs_trash_purge_expired(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    let removed = crate::trash::purge_expired(&state, state.retention_days())?;
+    Ok(Json(json!({"removed": removed.len(), "entries": removed})))
+}
+
+pub async fn fs_trash_log(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(json!({"entries": crate::trash::log(&state)?})))
+}
+
+// ---- versions --------------------------------------------------------
+
+pub async fn fs_versions(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Json<Value>> {
+    let target = resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    check_access(&state, &user, &target, AccessMode::Read)?;
+    Ok(Json(json!({
+        "path": target.to_string_lossy(),
+        "versions": crate::versions::list(&state, &target)?,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct VersionRestoreQuery {
+    pub path: Option<String>,
+}
+
+pub async fn fs_version_restore(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Query(q): Query<VersionRestoreQuery>,
+) -> AppResult<Json<Value>> {
+    let target = match q.path.as_deref() {
+        Some(path) if !path.is_empty() => {
+            let target = resolve_under_root(&state.cfg.storage_root, path)?;
+            check_access(&state, &user, &target, AccessMode::Write)?;
+            Some(target)
+        }
+        _ => None,
+    };
+    if target.is_none() {
+        if let Some((path, _, _)) = crate::versions::get(&state, id)? {
+            let target = resolve_under_root(&state.cfg.storage_root, &path)?;
+            check_access(&state, &user, &target, AccessMode::Write)?;
+        }
+    }
+    Ok(Json(crate::versions::restore(
+        &state,
+        id,
+        target.as_deref(),
+    )?))
+}
+
+pub async fn fs_version_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> AppResult<Json<Value>> {
+    if let Some((path, _, _)) = crate::versions::get(&state, id)? {
+        let target = resolve_under_root(&state.cfg.storage_root, &path)?;
+        check_access(&state, &user, &target, AccessMode::Read)?;
+    }
+    if !crate::versions::delete(&state, id)? {
+        return Err(AppError::NotFound("找不到这个版本".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+// ---- favorites -------------------------------------------------------
+
+pub async fn favorites_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::favorites::list(&state, &user)?))
+}
+
+#[derive(Deserialize)]
+pub struct FavoriteRequest {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub is_dir: bool,
+}
+
+pub async fn favorites_add(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<FavoriteRequest>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::favorites::add(
+        &state, &user, &req.path, &req.name, req.is_dir,
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct FavoriteQuery {
+    pub path: String,
+}
+
+pub async fn favorites_remove(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<FavoriteQuery>,
+) -> AppResult<Json<Value>> {
+    if !crate::favorites::remove(&state, &user, &q.path)? {
+        return Err(AppError::NotFound("没有收藏这个文件".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+pub async fn favorites_check(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<FavoriteQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(json!({
+        "favorite": crate::favorites::check(&state, &user, &q.path)?,
+    })))
+}
+
+// ---- users -----------------------------------------------------------
+
+pub async fn users_me(Extension(user): Extension<AuthUser>) -> Json<CurrentUserResponse> {
+    Json(CurrentUserResponse {
+        username: user.username.clone(),
+        role: user.role.clone(),
+        is_admin: user.is_admin(),
+        authenticated: !user.id.is_empty(),
+    })
+}
+
+pub async fn users_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let users = state.auth.list_users()?;
+    let mut accounts = Vec::new();
+    for account in users {
+        let restrictions = state.auth.restrictions_for(&account.id)?;
+        accounts.push(json!({
+            "id": account.id,
+            "username": account.username,
+            "role": account.role,
+            "disabled": account.disabled,
+            "created_at": account.created_at,
+            "restrictions": restrictions.into_iter().map(|(path, restriction)| {
+                json!({"path": path, "restriction": restriction})
+            }).collect::<Vec<_>>(),
+        }));
+    }
+    Ok(Json(json!({"users": accounts, "count": accounts.len()})))
+}
+
+#[derive(Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub password: String,
+    #[serde(default = "default_role")]
+    pub role: String,
+}
+
+fn default_role() -> String {
+    "user".into()
+}
+
+pub async fn users_create(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<CreateUserRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let created = state
+        .auth
+        .create_user(&req.username, &req.password, &req.role)?;
+    Ok(Json(json!({
+        "id": created.id,
+        "username": created.username,
+        "role": created.role,
+        "disabled": created.disabled,
+        "created_at": created.created_at,
+        "grants": [],
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SetPasswordRequest {
+    pub password: String,
+}
+
+pub async fn users_set_password(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+    Json(req): Json<SetPasswordRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.set_password(&user_id, &req.password)? {
+        return Err(AppError::NotFound("用户不存在".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+#[derive(Deserialize)]
+pub struct SetDisabledRequest {
+    pub disabled: bool,
+}
+
+pub async fn users_set_disabled(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+    Json(req): Json<SetDisabledRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.set_disabled(&user_id, req.disabled)? {
+        return Err(AppError::NotFound("用户不存在".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+pub async fn users_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.delete_user(&user_id)? {
+        return Err(AppError::NotFound("用户不存在".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+#[derive(Deserialize)]
+pub struct RestrictionRequest {
+    #[serde(default)]
+    pub path: String,
+    pub user_id: String,
+    #[serde(default = "default_restriction")]
+    pub restriction: String,
+}
+
+fn default_restriction() -> String {
+    "none".into()
+}
+
+pub async fn users_restrict(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<RestrictionRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if state.auth.get_user(&req.user_id)?.is_none() {
+        return Err(AppError::NotFound("用户不存在".into()));
+    }
+    state
+        .auth
+        .restrict(&req.path, &req.user_id, &req.restriction)?;
+    Ok(Json(json!({
+        "path": req.path.trim().trim_matches('/'),
+        "user_id": req.user_id,
+        "restriction": req.restriction,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LiftRestrictionQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub user_id: String,
+}
+
+pub async fn users_lift_restriction(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<LiftRestrictionQuery>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.lift(&q.path, &q.user_id)? {
+        return Err(AppError::NotFound("没有这条限制".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+// ---- shares ----------------------------------------------------------
+
+pub async fn shares_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let shares = crate::shares::list(&state)?;
+    Ok(Json(json!({"shares": shares, "count": shares.len()})))
+}
+
+#[derive(Deserialize)]
+pub struct CreateShareRequest {
+    pub path: String,
+    #[serde(default)]
+    pub expiry_days: i64,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub max_downloads: i64,
+}
+
+pub async fn shares_create(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<CreateShareRequest>,
+) -> AppResult<Json<Share>> {
+    ensure_admin(&user)?;
+    let target = resolve_under_root(&state.cfg.storage_root, &req.path)?;
+    if !target.exists() {
+        return Err(AppError::NotFound("找不到这个文件".into()));
+    }
+    check_access(&state, &user, &target, AccessMode::Read)?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let size = if target.is_file() {
+        target.metadata().map(|m| m.len() as i64).unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(Json(crate::shares::create(
+        &state,
+        &target.to_string_lossy(),
+        target.is_dir(),
+        size,
+        &name,
+        req.expiry_days,
+        &req.password,
+        req.max_downloads,
+    )?))
+}
+
+pub async fn shares_revoke(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !crate::shares::revoke(&state, &id)? {
+        return Err(AppError::NotFound("找不到这个分享".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+#[derive(Deserialize)]
+pub struct ShareExpiryRequest {
+    pub expiry_days: i64,
+}
+
+pub async fn shares_set_expiry(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<ShareExpiryRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !crate::shares::set_expiry(&state, &id, req.expiry_days)? {
+        return Err(AppError::NotFound("找不到这个分享".into()));
+    }
+    Ok(Json(json!({"success": true})))
+}
+
+#[derive(Deserialize)]
+pub struct PurgeSharesRequest {
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
+}
+
+pub async fn shares_purge(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<PurgeSharesRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let removed = crate::shares::purge(&state, req.ids)?;
+    Ok(Json(json!({"removed": removed})))
+}
+
+// ---- public share ----------------------------------------------------
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let part = part.trim();
+        if let Some(value) = part.strip_prefix(&format!("{name}=")) {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn share_unlocked(
+    state: &AppState,
+    share: &crate::shares::ShareRecord,
+    headers: &HeaderMap,
+) -> bool {
+    if !share.has_password() {
+        return true;
+    }
+    cookie_value(headers, "sfm_share")
+        .map(|cookie| state.auth.verify_share_cookie(&share.id, &cookie))
+        .unwrap_or(false)
+}
+
+fn resolve_share(state: &AppState, id: &str) -> AppResult<(crate::shares::ShareRecord, PathBuf)> {
+    let share =
+        crate::shares::get(state, id)?.ok_or_else(|| AppError::NotFound("链接不存在".into()))?;
+    if share.revoked {
+        return Err(AppError::NotFound("这个链接已被停止".into()));
+    }
+    if share.expired() {
+        return Err(AppError::NotFound("这个链接已经过期".into()));
+    }
+    if share.used_up() {
+        return Err(AppError::NotFound("这个链接的下载次数已用完".into()));
+    }
+    let target = PathBuf::from(&share.path);
+    if !target.exists() {
+        return Err(AppError::NotFound("文件已被删除".into()));
+    }
+    Ok((share, target))
+}
+
+pub async fn share_info(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (share, _) = resolve_share(&state, &id)?;
+    let locked = !share_unlocked(&state, &share, &headers);
+    let has_password = share.has_password();
+    Ok(Json(json!({
+        "name": share.name,
+        "is_dir": share.is_dir,
+        "size": share.size,
+        "has_password": has_password,
+        "expires_at": share.expires_at,
+        "downloads": share.downloads,
+        "max_downloads": share.max_downloads,
+        "locked": locked,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UnlockRequest {
+    #[serde(default)]
+    pub password: String,
+}
+
+pub async fn share_unlock(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<UnlockRequest>,
+) -> AppResult<Response> {
+    let (share, _) = resolve_share(&state, &id)?;
+    if !share.has_password() {
+        return Ok(Json(json!({"ok": true})).into_response());
+    }
+    let hash = crate::shares::get_password_hash(&state, &id)?
+        .ok_or_else(|| AppError::internal("分享信息不完整"))?;
+    if !crate::shares::check_password(&req.password, &hash) {
+        return Err(AppError::Unauthorized("密码不正确".into()));
+    }
+    let (cookie, _) = state.auth.issue_share_cookie(&id, 3600);
+    let mut response = Json(json!({"ok": true})).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&format!(
+            "sfm_share={cookie}; Max-Age=3600; HttpOnly; SameSite=Lax; Path=/"
+        ))
+        .unwrap(),
+    );
+    Ok(response)
+}
+
+fn inside_share(root: &Path, relative: &str) -> AppResult<PathBuf> {
+    let mut out = root.to_path_buf();
+    for part in relative.trim().trim_matches('/').split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err(AppError::BadRequest("无效的路径".into()));
+        }
+        out.push(part);
+    }
+    let resolved = out.canonicalize().unwrap_or(out);
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if !resolved.starts_with(&root) {
+        return Err(AppError::BadRequest("无效的路径".into()));
+    }
+    Ok(resolved)
+}
+
+#[derive(Deserialize)]
+pub struct ShareListQuery {
+    #[serde(default)]
+    pub path: String,
+}
+
+pub async fn share_list(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<ShareListQuery>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (share, target) = resolve_share(&state, &id)?;
+    if !share.is_dir {
+        return Err(AppError::BadRequest("这不是一个文件夹".into()));
+    }
+    if !share_unlocked(&state, &share, &headers) {
+        return Err(AppError::Unauthorized("需要密码".into()));
+    }
+    let here = inside_share(&target, &q.path)?;
+    if !here.is_dir() {
+        return Err(AppError::NotFound("文件不存在".into()));
+    }
+    let mut items = Vec::new();
+    for entry in std::fs::read_dir(&here)?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        items.push(json!({
+            "name": name,
+            "is_dir": meta.is_dir(),
+            "size": if meta.is_file() { meta.len() } else { 0 },
+            "modified": meta.modified().ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default(),
+        }));
+    }
+    items.sort_by(|a, b| {
+        let ad = a.get("is_dir").and_then(|v| v.as_bool()).unwrap_or(false);
+        let bd = b.get("is_dir").and_then(|v| v.as_bool()).unwrap_or(false);
+        bd.cmp(&ad).then_with(|| {
+            a.get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(
+                    &b.get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_lowercase(),
+                )
+        })
+    });
+    crate::shares::note_visit(&state, &id);
+    Ok(Json(json!({
+        "name": share.name,
+        "path": q.path,
+        "items": items,
+        "count": items.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ShareDownloadQuery {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+pub async fn share_download(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<ShareDownloadQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let (share, target) = resolve_share(&state, &id)?;
+    if !share_unlocked(&state, &share, &headers) {
+        return Err(AppError::Unauthorized("需要密码".into()));
+    }
+    let relative = if !q.path.is_empty() {
+        q.path.clone()
+    } else {
+        q.name.clone().unwrap_or_default()
+    };
+    let target = if relative.is_empty() {
+        target
+    } else {
+        inside_share(&target, &relative)?
+    };
+    if target.is_dir() {
+        return Err(AppError::BadRequest("请指定要下载的文件".into()));
+    }
+    crate::shares::note_download(&state, &id);
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    crate::files::public_file_response(&target, range).await
+}
+
+// ---- settings --------------------------------------------------------
+
+pub async fn settings_get(State(state): State<Arc<AppState>>) -> Json<Settings> {
+    Json(state.settings.get())
+}
+
+pub async fn settings_update(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(updates): Json<Value>,
+) -> AppResult<Json<Settings>> {
+    ensure_admin(&user)?;
+    Ok(Json(state.settings.update(updates)?))
+}
+
+pub async fn settings_index_stats(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<IndexStats> {
+    Json(crate::search::stats(&state))
+}
+
+pub async fn settings_index_skipped(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<Value> {
+    let skipped: Vec<Value> = state
+        .scan
+        .skipped
+        .lock()
+        .iter()
+        .map(|(path, reason)| json!({"path": path, "reason": reason}))
+        .collect();
+    Json(json!({"skipped": skipped, "count": skipped.len()}))
+}
+
+pub async fn settings_auto_index_status(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<AutoIndexStatus> {
+    Json(crate::search::auto_index_status(&state))
+}
+
+#[derive(Deserialize)]
+pub struct PauseRequest {
+    #[serde(default)]
+    pub seconds: u64,
+}
+
+pub async fn settings_auto_index_pause(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<PauseRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let seconds = state.scan.pause(req.seconds);
+    Ok(Json(
+        json!({"paused": true, "seconds": seconds, "indefinite": seconds < 0}),
+    ))
+}
+
+pub async fn settings_auto_index_resume(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    state.scan.resume();
+    Ok(Json(
+        json!({"paused": false, "seconds": 0, "indefinite": false}),
+    ))
+}
+
+pub async fn settings_auto_index_run(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if state.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(Json(
+            json!({"started": false, "reason": "already scanning"}),
+        ));
+    }
+    let state_clone = state.clone();
+    tokio::spawn(async move {
+        let _ = crate::search::scan_once(&state_clone).await;
+    });
+    Ok(Json(json!({"started": true})))
+}
+
+pub async fn settings_service_health(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<Value> {
+    Json(crate::ai::service_health(&state))
+}
+
+pub async fn settings_test_connection(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<Value> {
+    Json(crate::ai::service_health(&state))
+}
+
+// ---- search ----------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default = "default_search_limit")]
+    pub limit: usize,
+}
+
+fn default_search_limit() -> usize {
+    50
+}
+
+pub async fn search_query(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<SearchQuery>,
+) -> AppResult<Json<SearchResult>> {
+    let query = if q.query.trim().is_empty() {
+        &q.q
+    } else {
+        &q.query
+    };
+    Ok(Json(crate::search::search_filenames(
+        &state,
+        &user,
+        query,
+        &q.path,
+        q.limit.clamp(1, 200),
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct HybridQuery {
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default = "default_top_k")]
+    pub top_k: usize,
+}
+
+fn default_mode() -> String {
+    "hybrid".into()
+}
+
+fn default_top_k() -> usize {
+    12
+}
+
+pub async fn search_hybrid(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<HybridQuery>,
+) -> AppResult<Json<Value>> {
+    let query = if q.query.trim().is_empty() {
+        &q.q
+    } else {
+        &q.query
+    };
+    Ok(Json(
+        crate::search::hybrid_search(&state, &user, query, &q.mode, &q.path, q.top_k).await?,
+    ))
+}
+
+// ---- uploads log -----------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct UploadLogQuery {
+    #[serde(default = "default_upload_limit")]
+    pub limit: i64,
+}
+
+fn default_upload_limit() -> i64 {
+    200
+}
+
+pub async fn uploads_list(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+    Query(q): Query<UploadLogQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        json!({"entries": crate::upload_log::list(&state, q.limit.clamp(1, 1000))?}),
+    ))
+}
+
+pub async fn uploads_clear(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    Ok(Json(json!({"removed": crate::upload_log::clear(&state)?})))
+}
+
+// ---- health ----------------------------------------------------------
+
+pub async fn health(State(state): State<Arc<AppState>>) -> Response {
+    let db_ok = state
+        .db
+        .call_sync(|conn| conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)))
+        .is_ok();
+    let search_ok = state
+        .search_db
+        .call_sync(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM fts_files", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .is_ok();
+    let disk = disk_info(&state.cfg.storage_root);
+    let llm = state.main_llm_provider().ok().flatten().is_some();
+    let status = if db_ok && search_ok && disk.ok {
+        "ok"
+    } else {
+        "degraded"
+    };
+    let code = if status == "ok" {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(json!({
+            "status": status,
+            "checks": {
+                "database": {"ok": db_ok},
+                "search": {"ok": search_ok},
+                "disk": disk,
+                "llm": {"ok": llm, "detail": if llm { "已配置" } else { "未配置" }},
+            },
+            "app": "SimpleFileManager-rs",
+            "version": env!("CARGO_PKG_VERSION"),
+        })),
+    )
+        .into_response()
+}
+
+pub async fn health_live() -> Json<Value> {
+    Json(json!({
+        "status": "alive",
+        "app": "SimpleFileManager-rs",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+// ---- duplicates (basic) ---------------------------------------------
+
+pub async fn fs_duplicates(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    let groups = crate::duplicates::find(&state, &user, 200)?;
+    let count = groups.len();
+    let wasted: u64 = groups.iter().map(|g| g.wasted).sum();
+    Ok(Json(json!({
+        "groups": groups,
+        "count": count,
+        "wasted": wasted,
+    })))
+}
+
+pub async fn fs_duplicates_scan(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    let hashed = crate::duplicates::scan(&state, &user)?;
+    Ok(Json(json!({"hashed": hashed, "remaining": 0})))
+}
+
+pub async fn fs_duplicates_clean(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(hash): axum::extract::Path<String>,
+    Query(q): Query<DuplicateCleanQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::duplicates::clean(
+        &state, &user, &hash, &q.keep,
+    )?))
+}
+
+#[derive(Deserialize)]
+pub struct DuplicateCleanQuery {
+    #[serde(default)]
+    pub keep: String,
+}

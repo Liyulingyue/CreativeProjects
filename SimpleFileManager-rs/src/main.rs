@@ -1,0 +1,123 @@
+mod ai;
+mod auth;
+mod config;
+mod db;
+mod doc_extract;
+mod duplicates;
+mod error;
+mod favorites;
+mod files;
+mod models;
+mod permissions;
+mod routes;
+mod search;
+mod settings;
+mod shares;
+mod state;
+mod static_assets;
+mod trash;
+mod upload_log;
+mod util;
+mod versions;
+
+use std::sync::Arc;
+use std::time::Duration;
+use tracing_subscriber::EnvFilter;
+
+fn start_background(state: Arc<state::AppState>) {
+    // The first scan runs a few seconds after startup, so the service is
+    // answering before the disk gets busy.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if state.settings.get().auto_index_enabled {
+                let _ = search::scan_once(&state).await;
+            }
+        });
+    }
+
+    // Periodic scan. The interval is re-read each tick so a settings
+    // change takes effect without a restart.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let interval = state.settings.get().index_interval.max(30);
+                tokio::time::sleep(Duration::from_secs(interval)).await;
+                if !state.settings.get().auto_index_enabled || state.scan.is_paused() {
+                    continue;
+                }
+                if state.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                let _ = search::scan_once(&state).await;
+            }
+        });
+    }
+
+    // Trash retention: once an hour is enough for a day-scale window.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                let days = state.settings.get().trash_retention_days;
+                if days > 0 {
+                    let _ = trash::purge_expired(&state, days);
+                }
+            }
+        });
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
+
+    let cfg = config::Config::load()?;
+    tracing::info!(
+        "storage root: {} | data: {}",
+        cfg.storage_root.display(),
+        cfg.data_dir.display()
+    );
+    let state = state::AppState::new(cfg)?;
+    start_background(state.clone());
+
+    let app = routes::build(state.clone());
+    let listener = tokio::net::TcpListener::bind(&state.cfg.bind).await?;
+    tracing::info!(
+        "SimpleFileManager-rs listening on http://{}",
+        state.cfg.bind
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
