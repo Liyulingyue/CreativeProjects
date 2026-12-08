@@ -116,6 +116,21 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
             );
             CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(username);
 
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                username TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                prefix TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                scopes TEXT NOT NULL DEFAULT '["read"]',
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                last_used_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+            CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
+
             CREATE TABLE IF NOT EXISTS shares (
                 id TEXT PRIMARY KEY,
                 path TEXT NOT NULL,

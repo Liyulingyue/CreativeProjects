@@ -1,7 +1,7 @@
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
-use crate::models::{AuthUser, UserInfo};
-use crate::util::{now_secs, random_hex};
+use crate::models::{ApiTokenInfo, AuthUser, UserInfo};
+use crate::util::{now_secs, random_hex, sha256_hex};
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
@@ -246,10 +246,212 @@ impl AuthService {
                 if disabled != 0 {
                     None
                 } else {
-                    Some(AuthUser { id, username, role })
+                    Some(AuthUser {
+                        id,
+                        username,
+                        role,
+                        scopes: None,
+                    })
                 }
             }))
         })
+    }
+
+    fn normalize_scopes(&self, user: &AuthUser, requested: &[String]) -> AppResult<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for scope in requested {
+            let scope = scope.trim().to_ascii_lowercase();
+            match scope.as_str() {
+                "read" | "write" => {
+                    if !out.contains(&scope) {
+                        out.push(scope.clone());
+                    }
+                }
+                "admin" => {
+                    if !user.is_admin() {
+                        return Err(AppError::Forbidden(
+                            "只有管理员可以创建 admin scope 的 token".into(),
+                        ));
+                    }
+                    if !out.contains(&scope) {
+                        out.push(scope.clone());
+                    }
+                }
+                other => {
+                    return Err(AppError::BadRequest(format!(
+                        "未知的 scope：{other}（可用 read / write / admin）"
+                    )));
+                }
+            }
+            if let Some(_) = &user.scopes {
+                if !user.has_scope(&scope) {
+                    return Err(AppError::Forbidden(
+                        "当前 token 不能创建权限更高的 token".into(),
+                    ));
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push("read".into());
+        }
+        Ok(out)
+    }
+
+    /// Create a long-lived API token. The plaintext is returned once and
+    /// never stored; only its SHA-256 hash is kept.
+    pub fn create_api_token(
+        &self,
+        user: &AuthUser,
+        name: &str,
+        scopes: &[String],
+        expires_days: i64,
+    ) -> AppResult<(ApiTokenInfo, String)> {
+        let scopes = self.normalize_scopes(user, scopes)?;
+        let name: String = if name.trim().is_empty() {
+            "api-token".to_string()
+        } else {
+            name.trim().chars().take(100).collect()
+        };
+        let token = format!("sfm_{}", random_hex(32));
+        let token_hash = sha256_hex(token.as_bytes());
+        let prefix: String = token.chars().take(12).collect();
+        let id = random_hex(16);
+        let created_at = now_secs();
+        let expires_at = if expires_days <= 0 {
+            0
+        } else {
+            created_at + expires_days.clamp(1, 3650) * 86400
+        };
+        let scopes_json = serde_json::to_string(&scopes).map_err(AppError::internal)?;
+        let info = ApiTokenInfo {
+            id: id.clone(),
+            name: name.clone(),
+            prefix: prefix.clone(),
+            scopes: scopes.clone(),
+            created_at,
+            expires_at,
+            last_used_at: None,
+        };
+        let user_id = user.id.clone();
+        let username = user.username.clone();
+        self.db.call_sync(move |conn| {
+            conn.execute(
+                "INSERT INTO api_tokens
+                 (id, user_id, username, name, prefix, token_hash, scopes, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    id,
+                    user_id,
+                    username,
+                    name,
+                    prefix,
+                    token_hash,
+                    scopes_json,
+                    created_at,
+                    expires_at
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok((info, token))
+    }
+
+    pub fn list_api_tokens(&self, user_id: &str) -> AppResult<Vec<ApiTokenInfo>> {
+        let user_id = user_id.to_string();
+        self.db.call_sync(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at
+                 FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt
+                .query_map([user_id], |row| {
+                    let scopes_text: String = row.get(3)?;
+                    Ok(ApiTokenInfo {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        prefix: row.get(2)?,
+                        scopes: serde_json::from_str(&scopes_text).unwrap_or_default(),
+                        created_at: row.get(4)?,
+                        expires_at: row.get(5)?,
+                        last_used_at: row.get(6)?,
+                    })
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    pub fn revoke_api_token(&self, user_id: &str, id: &str) -> AppResult<bool> {
+        let user_id = user_id.to_string();
+        let id = id.to_string();
+        self.db.call_sync(move |conn| {
+            let changed = conn.execute(
+                "DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+                rusqlite::params![id, user_id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn user_for_api_token(&self, token: &str) -> AppResult<Option<AuthUser>> {
+        let token_hash = sha256_hex(token.as_bytes());
+        let now = now_secs();
+        self.db.call_sync(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT t.id, u.id, u.username, u.role, u.disabled, t.scopes, t.expires_at
+                     FROM api_tokens t JOIN users u ON u.id = t.user_id
+                     WHERE t.token_hash = ?1",
+                    [token_hash],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, i64>(6)?,
+                        ))
+                    },
+                )
+                .ok();
+            Ok(row.and_then(
+                |(token_id, user_id, username, role, disabled, scopes_text, expires_at)| {
+                    if disabled != 0 || (expires_at != 0 && expires_at < now) {
+                        return None;
+                    }
+                    let scopes: Vec<String> =
+                        serde_json::from_str(&scopes_text).unwrap_or_default();
+                    let _ = conn.execute(
+                        "UPDATE api_tokens SET last_used_at = ?1
+                         WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at < ?3)",
+                        rusqlite::params![now, token_id, now - 60],
+                    );
+                    Some(AuthUser {
+                        id: user_id,
+                        username,
+                        role,
+                        scopes: Some(scopes),
+                    })
+                },
+            ))
+        })
+    }
+
+    /// Session tokens and API tokens are both accepted. API tokens carry
+    /// their own scopes; session tokens fall back to the account role.
+    pub fn authenticate_token(&self, token: &str) -> AppResult<Option<AuthUser>> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        if token.starts_with("sfm_") {
+            self.user_for_api_token(token)
+        } else {
+            self.user_for_token(token)
+        }
     }
 
     pub fn set_password(&self, user_id: &str, password: &str) -> AppResult<bool> {
@@ -537,13 +739,19 @@ pub async fn require_auth(
         return Ok(next.run(req).await);
     }
 
-    let header = req
+    let bearer = req
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if let Some(token) = header.strip_prefix("Bearer ") {
-        if let Some(user) = auth.user_for_token(token.trim())? {
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|v| v.trim().to_string());
+    let api_key = req
+        .headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string());
+    if let Some(token) = bearer.or(api_key) {
+        if let Some(user) = auth.authenticate_token(&token)? {
             req.extensions_mut().insert(user);
             return Ok(next.run(req).await);
         }
@@ -582,10 +790,12 @@ pub async fn require_auth(
 }
 
 pub fn ensure_admin(user: &AuthUser) -> AppResult<()> {
-    if user.is_admin() {
+    if user.is_admin() && user.has_scope("admin") {
         Ok(())
     } else {
-        Err(AppError::Forbidden("只有管理员可以执行这个操作".into()))
+        Err(AppError::Forbidden(
+            "只有管理员（且 token 带 admin scope）可以执行这个操作".into(),
+        ))
     }
 }
 
@@ -605,6 +815,49 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(a.len(), 64);
+    }
+
+    fn api_user(scopes: Vec<&str>) -> AuthUser {
+        AuthUser {
+            id: "u1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            scopes: Some(scopes.into_iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    #[test]
+    fn scopes_are_hierarchical() {
+        let read = api_user(vec!["read"]);
+        assert!(read.has_scope("read"));
+        assert!(!read.has_scope("write"));
+        assert!(!read.has_scope("admin"));
+
+        let write = api_user(vec!["write"]);
+        assert!(write.has_scope("read"));
+        assert!(write.has_scope("write"));
+        assert!(!write.has_scope("admin"));
+
+        let admin = api_user(vec!["admin"]);
+        assert!(admin.has_scope("read"));
+        assert!(admin.has_scope("write"));
+        assert!(admin.has_scope("admin"));
+    }
+
+    #[test]
+    fn admin_routes_need_admin_scope_for_api_tokens() {
+        assert!(ensure_admin(&api_user(vec!["read"])).is_err());
+        assert!(ensure_admin(&api_user(vec!["write"])).is_err());
+        assert!(ensure_admin(&api_user(vec!["admin"])).is_ok());
+        // A normal session token has no scope list and keeps the old
+        // role-based behaviour.
+        let session = AuthUser {
+            id: "u1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            scopes: None,
+        };
+        assert!(ensure_admin(&session).is_ok());
     }
 
     #[test]

@@ -14,6 +14,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | 能力 | 状态 |
 |---|---|
 | 登录 / 用户 / 管理员 / 目录权限 | ✅ |
+| API Token（read / write / admin + 吊销） | ✅ |
 | 文件浏览、目录树、三种视图 | ✅ |
 | 新建、移动、复制、重命名、删除 | ✅ |
 | 分片上传（断点续传、同名冲突三选一） | ✅ |
@@ -35,6 +36,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | 知识日报（生成 / 列表 / 查看） | ✅ 基础版 |
 | 目录快照与对比 | ✅ 基础版 |
 | 前端内嵌进二进制 | ✅ |
+| API Token 调用说明（[docs/api-tokens.md](docs/api-tokens.md)） | ✅ |
 | 单容器 Docker 部署 | ✅ |
 
 ### 还没做 / 下一步
@@ -152,6 +154,18 @@ docker compose up -d --build
 也可以在页面「设置」里改，运行时写入 `data/.simplefilemanager/settings.json`。
 
 ---
+
+## 给脚本 / CLI 的调用方式
+
+不需要单独的 CLI 工具。先登录拿会话 token，再创建长期 API token：
+
+```bash
+curl -X POST http://localhost:8080/api/auth/tokens   -H "Authorization: Bearer $SESSION"   -H 'Content-Type: application/json'   -d '{"name":"backup","scopes":["read"],"expires_days":365}'
+```
+
+之后用 `Authorization: Bearer sfm_...` 或 `X-API-Key: sfm_...` 调用所有接口。
+完整的 curl 示例、scope 规则、分片上传和错误码见
+[docs/api-tokens.md](docs/api-tokens.md)。
 
 ## 外部服务契约
 
