@@ -104,6 +104,24 @@ def build_script() -> str:
     return "\n".join(chunks)
 
 
+def build_scene_script() -> str:
+    """只含四个装配好的零件 —— 渲染用。
+
+    :func:`build_script` 里还有 `pawl`、`rod_top` 这些给检查用的辅助件，
+    拿去渲染会出现重影。这里单独给一份干净的。
+    """
+    chunks = ['units("mm")']
+    for name, src, var, _ in PARTS:
+        text = _read(src)
+        # 变量名要整个换掉（不只是第一次赋值），否则源码里
+        # "frame = frame | add(...)" 的右半边还是旧名字。
+        text = re.sub(rf"\b{var}\b", f"_{name}", text)
+        chunks.append(text)
+    for name, _, _, (dx, dy, dz) in PARTS:
+        chunks.append(f"asm_{name} = _{name} | move({dx}, {dy}, {dz})")
+    return "\n".join(chunks)
+
+
 def _parse_clearances(text: str) -> dict[str, str]:
     """从观测文本里抠出 clearance 的判定结果。
 
