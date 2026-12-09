@@ -202,6 +202,7 @@ mod tests {
         let out = run_command(&root, &data, "echo sandbox-ok", "", 10)
             .await
             .expect("sandbox should run");
+        println!("sandbox output: {out}");
         assert_eq!(out.get("exit_code").and_then(|v| v.as_i64()), Some(0));
         assert!(out
             .get("stdout")
