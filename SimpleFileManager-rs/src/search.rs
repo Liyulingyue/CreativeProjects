@@ -439,8 +439,11 @@ pub fn auto_index_status(state: &AppState) -> crate::models::AutoIndexStatus {
         yielded_for_interaction: false,
         paused_remaining: state.scan.remaining(),
         paused_indefinitely: false,
-        active_hours: settings.index_active_hours,
-        in_active_hours: true,
+        active_hours: settings.index_active_hours.clone(),
+        in_active_hours: crate::settings::active_hours_contains(
+            &settings.index_active_hours,
+            chrono::Local::now().time(),
+        ),
         watcher: None,
     }
 }

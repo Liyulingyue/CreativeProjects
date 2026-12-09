@@ -203,11 +203,8 @@ export function IndexPage() {
   const [stats, setStats] = useState<IndexStats | null>(null);
   const [files, setFiles] = useState<IndexedFile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [isClearing, setIsClearing] = useState(false);
   const [autoStatus, setAutoStatus] = useState<AutoIndexStatus | null>(null);
-  const [isToggling, setIsToggling] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
   const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(null);
   // Emptying the index and dropping a file out of it are the
   // administrator's business -- the backend says so, and a button
@@ -226,6 +223,7 @@ export function IndexPage() {
   }, []);
   const [showSkipped, setShowSkipped] = useState(false);
   const [showStatusSheet, setShowStatusSheet] = useState(false);
+  const [showOcrSheet, setShowOcrSheet] = useState(false);
 
   const handlePause = async (seconds: number) => {
     try { await pauseAutoIndex(seconds); await loadAutoStatus(); }
@@ -269,13 +267,6 @@ export function IndexPage() {
     const timer = setInterval(() => { loadIndex(); loadAutoStatus(); loadSkipped(); loadOcr(); }, 10000);
     return () => clearInterval(timer);
   }, [loadAutoStatus, loadOcr, loadSkipped]);
-
-  const handleToggleAuto = async () => {
-    if (!autoStatus) return;
-    setIsToggling(true);
-    try { await updateSettings({ auto_index_enabled: !autoStatus.enabled }); await loadAutoStatus(); toast(autoStatus.enabled ? '已关闭自动索引' : '已开启自动索引', 'success'); }
-    catch { toast('切换失败', 'error'); } finally { setIsToggling(false); }
-  };
 
   const handleScanNow = async () => {
     setIsScanning(true);
@@ -336,12 +327,6 @@ export function IndexPage() {
     }
   };
 
-  const handleClearIndex = async () => {
-    setIsClearing(true);
-    try { await authFetch('/api/rag/clear', { method: 'DELETE' }); setFiles([]); setStats({ indexed_count: 0, vector_count: 0, total_chunks: 0, semantic_percent: 0 }); toast('索引已清空', 'success'); }
-    catch { toast('清空失败', 'error'); } finally { setIsClearing(false); setConfirmClear(false); }
-  };
-
   const handleDeleteFile = async (filePath: string) => {
     try {
       await authFetch(`/api/rag/files/${encodeURIComponent(filePath)}`, { method: 'DELETE' });
@@ -388,14 +373,6 @@ export function IndexPage() {
                   · 正在嵌入 {skipped.partial_vector.length} 个文件
                 </span>
               )}
-              <button onClick={handleToggleAuto} disabled={isToggling}
-                className={`relative w-10 h-[22px] rounded-full transition-colors disabled:opacity-50
-                  after:content-[''] after:absolute after:-inset-y-2.5 after:-inset-x-2.5 ${autoStatus.enabled ? 'bg-indigo-600' : 'bg-slate-300'}`}
-                style={{ width: '40px', height: '22px' }}
-                title={autoStatus.enabled ? '关闭' : '开启'}>
-                <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${autoStatus.enabled ? 'translate-x-[18px]' : 'translate-x-0'}`}
-                  style={{ transform: autoStatus.enabled ? 'translateX(18px)' : 'translateX(0)'}} />
-              </button>
             </div>
           )}
           {autoStatus && (
@@ -413,19 +390,21 @@ export function IndexPage() {
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors">
             <Icon name="zap" size={15} />{isScanning ? '扫描中...' : '立即扫描'}
           </button>
+          {ocr && (
+            <button onClick={() => setShowOcrSheet(true)}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                ocr.running ? 'bg-sky-100 text-sky-700 hover:bg-sky-200' : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+              }`}>
+              <Icon name={ocr.running ? 'stop' : 'fileText'} size={15} />
+              {ocr.running ? `识别中 ${ocr.pages_done}/${ocr.pages}` : ocr.waiting > 0 ? `待识别 ${ocr.waiting}` : '扫描件识别'}
+            </button>
+          )}
           <div className="flex gap-2">
             <button onClick={loadIndex}
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 text-slate-600 text-sm font-medium hover:bg-slate-200 transition-colors"
               title="刷新">
               <Icon name="refresh" size={15} />刷新
             </button>
-            {isAdmin && (
-              <button onClick={() => setConfirmClear(true)} disabled={isClearing || (stats?.indexed_count ?? 0) === 0}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-50 text-red-600 text-sm font-medium hover:bg-red-100 disabled:opacity-40 transition-colors"
-                title="清空索引">
-                <Icon name="trash" size={15} />{isClearing ? '清空中...' : '清空'}
-              </button>
-            )}
           </div>
         </div>
 
@@ -441,6 +420,13 @@ export function IndexPage() {
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors flex-shrink-0">
               <Icon name="zap" size={15} />{isScanning ? '扫描中...' : '立即扫描'}
             </button>
+            {ocr && (
+              <button onClick={() => setShowOcrSheet(true)}
+                className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-sky-50 text-sky-700 text-sm font-medium hover:bg-sky-100 transition-colors flex-shrink-0">
+                <Icon name={ocr.running ? 'stop' : 'fileText'} size={15} />
+                {ocr.running ? '识别中' : '识别'}
+              </button>
+            )}
             <button
               onClick={() => setShowStatusSheet(true)}
               className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200 transition-colors"
@@ -464,14 +450,6 @@ export function IndexPage() {
                   </span>
                 )}
               </span>
-              <button onClick={handleToggleAuto} disabled={isToggling}
-                className={`relative w-10 h-[22px] rounded-full transition-colors disabled:opacity-50 flex-shrink-0
-                  after:content-[''] after:absolute after:-inset-y-2.5 after:-inset-x-2.5 ${autoStatus.enabled ? 'bg-indigo-600' : 'bg-slate-300'}`}
-                style={{ width: '40px', height: '22px' }}
-                title={autoStatus.enabled ? '关闭' : '开启'}>
-                <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${autoStatus.enabled ? 'translate-x-[18px]' : 'translate-x-0'}`}
-                  style={{ transform: autoStatus.enabled ? 'translateX(18px)' : 'translateX(0)'}} />
-              </button>
             </div>
           )}
         </div>
@@ -507,76 +485,11 @@ export function IndexPage() {
             className="flex-1 items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200 transition-colors">
             <Icon name="refresh" size={15} />刷新
           </button>
-          {isAdmin && (
-            <button onClick={() => setConfirmClear(true)} disabled={isClearing || (stats?.indexed_count ?? 0) === 0}
-              className="flex-1 items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-red-50 text-red-600 text-sm font-medium hover:bg-red-100 disabled:opacity-40 transition-colors">
-              <Icon name="trash" size={15} />{isClearing ? '清空中...' : '清空索引'}
-            </button>
-          )}
         </div>
       </Sheet>
 
-      <div className="flex-1 overflow-y-auto p-6">
-        {showSkipped && skipped && (
-          <div className="bg-white rounded-lg border border-amber-200 mb-4 overflow-hidden">
-            <div className="px-4 py-3 border-b border-amber-100 bg-amber-50/60">
-              <div className="text-sm font-medium text-slate-700">未索引的文件</div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                这些文件已正常保存在存储中，但内容无法进入检索，因此搜索时不会命中。
-              </div>
-            </div>
-
-            {skipped.unsupported.length > 0 && (
-              <div className="border-b border-slate-100">
-                <div className="px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50">
-                  格式不支持（{skipped.unsupported.length}）
-                </div>
-                <div className="max-h-48 overflow-y-auto divide-y divide-slate-50">
-                  {skipped.unsupported.map(f => (
-                    <div key={f.path} className="px-4 py-1.5 flex items-center gap-2 text-xs">
-                      <code className="text-slate-400 font-mono flex-shrink-0">{f.ext || '无扩展名'}</code>
-                      <span className="text-slate-600 truncate">{f.path}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-
-            {skipped.oversized.length > 0 && (
-              <div className="border-t border-slate-100">
-                <div className="px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50">
-                  超过大小限制（{skipped.oversized.length}）
-                </div>
-                <div className="max-h-48 overflow-y-auto divide-y divide-slate-50">
-                  {skipped.oversized.map(f => (
-                    <div key={f.path} className="px-4 py-1.5 flex items-center gap-2 text-xs">
-                      <span className="text-slate-400 flex-shrink-0">{f.size}</span>
-                      <span className="text-slate-600 truncate">{f.path}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {skipped.failed.length > 0 && (
-              <div>
-                <div className="px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50">
-                  解析失败（{skipped.failed.length}）
-                </div>
-                <div className="max-h-48 overflow-y-auto divide-y divide-slate-50">
-                  {skipped.failed.map(f => (
-                    <div key={f.path} className="px-4 py-1.5 text-xs">
-                      <div className="text-slate-600 truncate">{f.path}</div>
-                      <div className="text-amber-600 mt-0.5">{f.reason}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
+      <Sheet open={showOcrSheet} title="扫描件识别" onClose={() => setShowOcrSheet(false)}>
+        <div className="space-y-3">
         {ocr && (
           <div className="bg-white rounded-lg border border-sky-200 mb-4 overflow-hidden">
             <div className="px-4 py-3 border-b border-sky-100 bg-sky-50/60 flex items-center justify-between gap-3">
@@ -693,6 +606,70 @@ export function IndexPage() {
           </div>
         )}
 
+        </div>
+      </Sheet>
+
+      <div className="flex-1 overflow-y-auto p-6">
+        {showSkipped && skipped && (
+          <div className="bg-white rounded-lg border border-amber-200 mb-4 overflow-hidden">
+            <div className="px-4 py-3 border-b border-amber-100 bg-amber-50/60">
+              <div className="text-sm font-medium text-slate-700">未索引的文件</div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                这些文件已正常保存在存储中，但内容无法进入检索，因此搜索时不会命中。
+              </div>
+            </div>
+
+            {skipped.unsupported.length > 0 && (
+              <div className="border-b border-slate-100">
+                <div className="px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50">
+                  格式不支持（{skipped.unsupported.length}）
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-50">
+                  {skipped.unsupported.map(f => (
+                    <div key={f.path} className="px-4 py-1.5 flex items-center gap-2 text-xs">
+                      <code className="text-slate-400 font-mono flex-shrink-0">{f.ext || '无扩展名'}</code>
+                      <span className="text-slate-600 truncate">{f.path}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+
+            {skipped.oversized.length > 0 && (
+              <div className="border-t border-slate-100">
+                <div className="px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50">
+                  超过大小限制（{skipped.oversized.length}）
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-50">
+                  {skipped.oversized.map(f => (
+                    <div key={f.path} className="px-4 py-1.5 flex items-center gap-2 text-xs">
+                      <span className="text-slate-400 flex-shrink-0">{f.size}</span>
+                      <span className="text-slate-600 truncate">{f.path}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {skipped.failed.length > 0 && (
+              <div>
+                <div className="px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50">
+                  解析失败（{skipped.failed.length}）
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-50">
+                  {skipped.failed.map(f => (
+                    <div key={f.path} className="px-4 py-1.5 text-xs">
+                      <div className="text-slate-600 truncate">{f.path}</div>
+                      <div className="text-amber-600 mt-0.5">{f.reason}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {isLoading ? (
           <div className="flex items-center justify-center h-full text-slate-400">
             <div className="flex gap-1">
@@ -760,7 +737,6 @@ export function IndexPage() {
         )}
       </div>
 
-      <ConfirmDialog open={confirmClear} title="清空所有索引" message="确定要清空所有索引吗？此操作不可恢复。" onConfirm={handleClearIndex} onCancel={() => setConfirmClear(false)} danger />
       {confirmDeleteFile && (
         <ConfirmDialog open={!!confirmDeleteFile} title="删除索引" message={`确定要删除 "${confirmDeleteFile.split(/[/\\]/).pop()}" 的索引吗？`} onConfirm={() => handleDeleteFile(confirmDeleteFile)} onCancel={() => setConfirmDeleteFile(null)} danger />
       )}

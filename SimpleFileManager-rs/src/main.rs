@@ -32,7 +32,13 @@ fn start_background(state: Arc<state::AppState>) {
         let state = state.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if state.settings.get().auto_index_enabled {
+            let settings = state.settings.get();
+            if settings.auto_index_enabled
+                && settings::active_hours_contains(
+                    &settings.index_active_hours,
+                    chrono::Local::now().time(),
+                )
+            {
                 let _ = search::scan_once(&state).await;
             }
         });
@@ -46,7 +52,14 @@ fn start_background(state: Arc<state::AppState>) {
             loop {
                 let interval = state.settings.get().index_interval.max(30);
                 tokio::time::sleep(Duration::from_secs(interval)).await;
-                if !state.settings.get().auto_index_enabled || state.scan.is_paused() {
+                let settings = state.settings.get();
+                if !settings.auto_index_enabled
+                    || !settings::active_hours_contains(
+                        &settings.index_active_hours,
+                        chrono::Local::now().time(),
+                    )
+                    || state.scan.is_paused()
+                {
                     continue;
                 }
                 if state.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
