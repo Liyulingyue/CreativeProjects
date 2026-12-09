@@ -1,0 +1,208 @@
+---
+name: sculta-3d-print-designer
+description: Design 3D-printable parts that actually print. Covers parametric modelling in Sculta-Pipe, watertight/manifold verification, print-readiness auditing (minimum wall, overhang angle, floating islands, bed fit, part clearance, AMS colour swaps) and Bambu/Orca/Prusa-ready .3mf export. Use when the request is "make me something printable", "will this print?", "how should I orient it", "what tolerance do I need", or when modelling a mechanical part for FDM/MSLA/SLS.
+---
+
+# Sculta 3D Print Designer
+
+做能印出来的 3D 打印件。
+
+核心区别：不是"生成一个合法的模型"，而是**"生成一个打印机能接受、装得上、强度够的件"**。
+所以每个件在交付前要过三道关：**几何合法 → 打印可行 → 交付到位**。
+
+底层是 [Sculta](https://github.com/wrong-nebula/sculta)：1.7MB 的纯 Rust 多边形建模内核，
+`npx` 零安装，无需 GPU，无需编译。
+
+```
+Sculta-Pipe 脚本
+   │
+   ├─ 1. 几何关  sculta eval --strict     水密 / 非流形 / 严格模式自动回滚
+   ├─ 2. 工艺关  sculta-print check       壁厚 / 悬垂 / 浮岛 / 贴床 / 间隙 / 换料
+   └─ 3. 交付关  sculta-print export      带完整切片器元数据的 .3mf
+```
+
+## 30 秒上手
+
+```bash
+# 零安装跑一个配方（npx 会缓存 wasm）
+npx -y -p sculta-3d sculta eval --strict \
+    --out out/part.stl --render out/part.png --scene examples/fan_mount.sculta
+```
+
+跑本 skill 的全部检查：
+
+```bash
+python3 run_tests.py          # 方法层 + 配方层
+python3 -m checks.demo out    # 把每个配方的展示件渲染到 out/
+```
+
+`python3` 只需要标准库。**不装任何 pip 包。**
+
+## 三道关
+
+### 1. 几何关：严格模式
+
+```bash
+npx -y -p sculta-3d sculta eval --strict --json your_part.sculta
+```
+
+`--strict` 是默认开的：任何非流形结果都会**自动回滚**并报错。
+JSON 里的 `watertight` / `non_manifold_edges` / `non_manifold_verts` / `volume` 是断言依据。
+
+**默认只导出最后赋值的那个部件**。要导出全部命名部件，加 `--scene`。
+中间变量用 `_` 前缀，它们不会进入导出。
+
+### 2. 工艺关：打印可行性审计
+
+`sculta-print` 是可选后端，给出 9 项判定：
+
+```bash
+sculta-print check part.stl --json --printer bambu_x1c --material PETG
+```
+
+| 检查项 | 判什么 |
+|---|---|
+| `watertight` | 网格是不是合法实体（切片器的前提） |
+| `wall_thickness` | 最小壁厚，低于材料下限就是废件 |
+| `overhangs` | 悬垂角，超限的面积占比 |
+| `bridges` | 无支撑的向下天花板 / 悬臂 |
+| `floating_islands` | 浮空岛（脱离床面也脱离下层的碎块） |
+| `build_volume` | 装不装得进打印空间 |
+| `bed_adhesion` | 贴床面积够不够、会不会翘起来翻倒 |
+| `clearance` | 零件之间有没有互相穿插 |
+| `material_and_swaps` | 耗材用量、AMS 换料次数与废料 |
+
+**按件审计，不要把多个件塞进一个 STL。** 两个独立实体合成一个网格，
+审计器看到的是"非水密"和"浮空岛"的假警报。CLI 没有 `--part`，
+用 `pipeline/sculta.py` 的 `run_eval(..., only="件名")`（见下）。
+
+### 3. 交付关：带元数据的 .3mf
+
+```bash
+sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
+```
+
+写出的 .3mf 包含 `Metadata/model_settings.config`（每件的 extruder 分配）、
+`project_settings.config`（耗材颜色/类型/温度、打印空间）、`plate_1.json`（排版）、
+`Slic3r_PE_model.config`（PrusaSlicer）、`plate_1.png`（缩略图）。
+拖进拓竹 Studio / OrcaSlicer / PrusaSlicer 就能直接开。
+
+注意：`sculta eval --out x.3mf`（core，不带 print 后端）**只写网格**，
+没有上面这些元数据。要完整交付就用 `sculta-print export`。
+
+## 配方
+
+`examples/` 里是五个可直接改参数的重跑配方。改顶部的标量就能换尺寸。
+
+| 配方 | 是什么 | 演示的技巧 |
+|---|---|---|
+| `examples/fan_mount.sculta` | 80/120mm 风扇减震安装板 | 中心过孔、斜切安装长圆孔、外缘倒角 |
+| `examples/vent_grille.sculta` | 通风格栅面板 | 阵列开槽、筋宽下限、外形圆角 |
+| `examples/enclosure.sculta` | 带公差盖的电子盒（两件） | 抽壳、螺柱布尔、插盖间隙 |
+| `examples/cable_clip.sculta` | 线缆沉底卡槽 | 圆柱切槽、避免侧面悬垂、实体重叠 |
+| `examples/text_tag.sculta` | 凸字铭牌 | 文字实体、居中对齐、浅浮雕 |
+
+每个配方头部有 `# expect:` 标注，声明它期望导出哪些部件。
+
+## 工艺判据
+
+完整表格在 `references/print-craft.md`（我们自己维护的，不依赖任何上游仓库）。
+几条最常踩的：
+
+- **壁厚**：FDM 0.84mm 是切片器极限，**功能性零件至少 1.6mm**（两层线）。
+- **悬垂**：FDM 45°（P1S 50°，X1C 55°）；树脂 30°。
+- **配合间隙**：FDM 紧配合 0.15mm、滑配 0.30–0.40mm；树脂 0.10 / 0.20–0.30mm。
+- **零厚度刀刃**：两圆相切、或者孔壁正好压在板边上 —— 审计器会报
+  `wall_thickness fail` 且 `min_wall` 接近 0。这是最常见的"看着对、印不出来"。
+- **共面相加**：两个实体正好共面地 `add` 起来会得到非流形结果。
+  **让它们重叠一小块**再相加。
+
+## 坑（都是实测踩出来的）
+
+| 现象 | 原因 | 解法 |
+|---|---|---|
+| `unexpected character` | 变量名用了中文 | Sculta-Pipe 的标识符只能用 ASCII |
+| `list comprehension: expected loop variable name` | 推导式里元组解包 `[x for (a,b) in l]` | 改成直接构造三元组列表 |
+| `add(): expected mesh` | `add()` 不收列表 | 链式 `\| add(a) \| add(b)` |
+| 少了 `for` 语法 | Sculta 没有 `for` 语句 | 用列表推导，或写 `def` 宏 |
+| `non-manifold result (NMV>0)` | 两个实体正好共面相加 | 重叠一小块再 `add` |
+| `sculta-print` 退出码 3 | 这是"审计跑完，结论是不可打印" | **不是错误**，JSON 照样解析 |
+| `npm notice` 混进 stdout | npm 的提示 | 解析 JSON 时从第一个 `{` 截到最后一个 `}` |
+
+## 用 Python 驱动
+
+`pipeline/sculta.py` 是方法层封装（只用标准库）：
+
+```python
+from pipeline import sculta
+
+obs = sculta.run_eval("examples/fan_mount.sculta", out="out/fan.stl")
+obs.is_solid("plate")          # True
+obs.size_mm("plate")           # (80.0, 80.0, 3.0)
+
+report = sculta.print_check("out/fan.stl", printer="bambu_x1c")
+report["printable"]            # True
+
+sculta.print_export("out/fan.stl", "out/fan.3mf", printer="bambu_x1c")
+```
+
+**`only=` 是按件导出的关键**：
+
+```python
+sculta.run_eval("examples/enclosure.sculta", out="out/lid.stl", only="lid")
+```
+
+## 文件
+
+```
+SKILL.md               这个文件
+SKILL_zh.md            中文版
+references/
+  print-craft.md       工艺判据：壁厚/悬垂/公差/材料/打印机/摆放/常见失败
+  sculta-pipe.md       Sculta-Pipe 语法速查（实测）
+  sculta-print.md      DFM 后端用法、3MF 交付、18 个打印机档位
+pipeline/
+  sculta.py            方法层：怎么驱动 Sculta / sculta-print
+  selftest.py          方法层自检
+examples/              参数化配方（Sculta-Pipe）
+checks/                运行器：发现配方、跑检查、渲染展示件
+run_tests.py           全部检查，一个退出码
+out/                   构建产物（gitignored）
+```
+
+## 加一个新配方
+
+`examples/<name>.sculta`，一个自包含的 Sculta-Pipe 脚本：
+
+1. 顶部用标量定义参数，配中文注释说明每个参数是什么
+2. 头部写 `# expect: 部件名`（多个用逗号分隔）—— 检查器读它
+3. 中间变量一律 `_` 前缀，避免泄漏成导出部件
+4. 最后一个赋值要是**唯一想要交付的部件**（多件套用 `--scene`）
+
+```sculta
+units("mm")
+# 你的部件
+# 参数：
+#   w  宽度
+# expect: my_part
+w = 40
+my_part = box(w, w, 10, z0=0) | bevel(vertical, 2, segs=3)
+```
+
+加完跑 `python3 run_tests.py`。检查器会自动发现它，
+并对它做严格几何校验 + 逐件 DFM 审计。
+
+---
+
+## 可选后端的安装
+
+`sculta-print` 不在 crates.io，也不在 GitHub Release 上，只能自己编：
+
+```bash
+git clone https://github.com/wrong-nebula/sculta.git
+cd sculta && cargo build --release -p sculta-print   # 约 15 秒，只编 3 个 crate
+cp target/release/sculta-print ~/.local/bin/
+```
+
+编不了也没关系 —— 前两关（建模 + 严格校验）不依赖它，
+只是少一层打印可行性审计。
