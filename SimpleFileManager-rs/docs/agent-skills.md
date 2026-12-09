@@ -25,6 +25,7 @@
 | `move_file` | 中 | 移动/重命名 |
 | `delete_file` | 高 | 移到回收站 |
 | `copy_file` | 中 | 复制 |
+| `run_command` | 高 | 在沙箱里执行 bash 命令 |
 | `read_skill` | 安全 | 读 SKILL.md / 资源 |
 | `list_skill_files` | 安全 | 列技能资源 |
 
@@ -147,6 +148,26 @@ POST /api/agent/chat/abort
 
 ---
 
-## 没有做的
+## Bash 沙箱
 
-`run_command` 没有移植。没有 bwrap 沙箱边界时，不向模型暴露 shell。
+`run_command` 用 bubblewrap 运行：
+
+- 存储根可读写
+- `.simplefilemanager/`（数据库、auth、设置）被 tmpfs 遮住
+- `data/.simplefilemanager/skills/` 只读挂载到 `/skills`
+- 网络被 unshare
+- 环境变量清空
+- 超时、CPU、文件大小、地址空间都有上限
+- 输出最多 64 KB
+
+Ubuntu 24.04 需要让 bwrap 能创建 user namespace。仓库里带了窄 profile：
+
+```bash
+sudo apt install bubblewrap
+sudo cp deploy/apparmor.d/bwrap /etc/apparmor.d/bwrap
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+没有 bwrap 或 profile 时，`run_command` 会返回明确的错误，不会退化成无沙箱执行。
+
+计划里的 `run` 动作也走同一个沙箱。

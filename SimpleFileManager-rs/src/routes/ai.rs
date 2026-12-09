@@ -775,7 +775,8 @@ fn default_skills_state() -> Value {
             "create_folder": {"enabled": true, "executable": true},
             "move_file": {"enabled": true, "executable": true},
             "delete_file": {"enabled": true, "executable": true},
-            "copy_file": {"enabled": true, "executable": true}
+            "copy_file": {"enabled": true, "executable": true},
+            "run_command": {"enabled": true, "executable": true}
         }
     })
 }
@@ -1513,6 +1514,22 @@ fn skill_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": "在沙箱里执行 shell 命令。只能读写存储目录，不能联网；技能资源在 /skills 只读。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "要执行的命令"},
+                        "cwd": {"type": "string", "description": "工作目录，相对于存储根，默认 /"},
+                        "timeout": {"type": "integer", "description": "超时秒数，默认 30，最多 120"}
+                    },
+                    "required": ["command"]
+                }
+            }
+        }),
     ]
 }
 
@@ -1951,7 +1968,7 @@ async fn execute_agent_tool(
 ) -> AppResult<Value> {
     let is_skill_tool = matches!(
         name,
-        "write_file" | "create_folder" | "move_file" | "delete_file" | "copy_file"
+        "write_file" | "create_folder" | "move_file" | "delete_file" | "copy_file" | "run_command"
     );
     if is_skill_tool {
         if !skills_master_enabled(state) {
@@ -2234,6 +2251,19 @@ async fn execute_agent_tool(
             let skill_id = args.get("skill_id").and_then(|v| v.as_str()).unwrap_or("");
             let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("");
             read_skill_value(state, skill_id, file)
+        }
+        "run_command" => {
+            let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let timeout = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(30);
+            crate::sandbox::run_command(
+                &state.cfg.storage_root,
+                &state.cfg.data_dir,
+                command,
+                cwd,
+                timeout,
+            )
+            .await
         }
         other => Err(AppError::BadRequest(format!("不认识的工具：{other}"))),
     }
@@ -4017,6 +4047,53 @@ pub async fn plans_execute(
                     .unwrap_or("");
                 crate::files::create_folder(&state, &user, &parent, name)
             }
+            "run" => {
+                let command = action.command.clone().unwrap_or_default();
+                let cwd = action.cwd.clone().unwrap_or_default();
+                match crate::sandbox::run_command(
+                    &state.cfg.storage_root,
+                    &state.cfg.data_dir,
+                    &command,
+                    &cwd,
+                    120,
+                )
+                .await
+                {
+                    Ok(value) => {
+                        let code = value
+                            .get("exit_code")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(-1);
+                        if code == 0 {
+                            Ok(FileOperation::ok(
+                                format!(
+                                    "命令执行完成：{}",
+                                    value
+                                        .get("stdout")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .chars()
+                                        .take(200)
+                                        .collect::<String>()
+                                ),
+                                None,
+                            ))
+                        } else {
+                            Err(AppError::BadRequest(format!(
+                                "命令退出码 {code}：{}",
+                                value
+                                    .get("stderr")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(300)
+                                    .collect::<String>()
+                            )))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             other => Err(AppError::BadRequest(format!("不支持的动作：{other}"))),
         };
         let (ok, message) = match result {
@@ -4097,6 +4174,7 @@ pub async fn skills_list(
             "move_file" => ("移动 / 重命名", "medium", false, false),
             "delete_file" => ("删除到回收站", "high", false, false),
             "copy_file" => ("复制文件", "medium", false, false),
+            "run_command" => ("执行命令", "high", false, false),
             "read_skill" => ("读取技能", "safe", true, true),
             "list_skill_files" => ("列出技能文件", "safe", true, true),
             _ => (name, "medium", false, false),
