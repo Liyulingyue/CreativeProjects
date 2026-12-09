@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -20,8 +21,13 @@ from pathlib import Path
 __all__ = [
     "ScultaError",
     "Observation",
+    "VERIFIED_SCULTA_VERSION",
+    "VERIFIED_PRINT_VERSION",
     "find_sculta",
     "find_print",
+    "version",
+    "print_version",
+    "version_note",
     "run_eval",
     "run_lint",
     "print_check",
@@ -31,7 +37,12 @@ __all__ = [
 ]
 
 NPM_PACKAGE = "sculta-3d"
-NPM_SPEC = "--dialect pipe"
+
+# 本 skill 的文档和检查是在这两个版本上逐条实测过的。
+# 上游更新很快（项目正在改名 Sculta -> Forma），版本对不上时
+# :func:`version_note` 会明确提示"哪些行为可能已经变了"。
+VERIFIED_SCULTA_VERSION = "0.4.6"
+VERIFIED_PRINT_VERSION = "0.4.2"
 
 # 环境变量：指定本地已装好的 sculta / sculta-print 二进制。
 ENV_SCULTA = "SCULTA_BIN"
@@ -133,6 +144,68 @@ def find_print() -> list[str] | None:
         if p.is_file() and os.access(p, os.X_OK):
             return [str(p.resolve())]
     return None
+
+
+# ---------------------------------------------------------------- 版本
+
+
+def version() -> str | None:
+    """当前实际运行的 Sculta 版本号，拿不到就 None。
+
+    一定要跟文档对得上，所以每次跑之前先看一眼这个。
+    """
+    try:
+        out = _run(find_sculta() + ["--version"], ok_codes=(0, 2)).stdout
+    except ScultaError:
+        return None
+    m = re.search(r"(\d+\.\d+\.\d+)", out)
+    return m.group(1) if m else None
+
+
+def print_version() -> str | None:
+    """当前 ``sculta-print`` 的版本号，没装就 None。"""
+    base = find_print()
+    if base is None:
+        return None
+    try:
+        out = _run(base + ["--version"], ok_codes=(0, 2)).stdout
+    except ScultaError:
+        return None
+    m = re.search(r"(\d+\.\d+\.\d+)", out)
+    return m.group(1) if m else None
+
+
+def version_note() -> str | None:
+    """实际版本和本 skill 验证过的版本不一致时，返回一段提醒；一致则 None。
+
+    上游更新很快，所以这一条是**必要的**，不是多余的洁癖：
+    CLI 参数、JSON 字段、检查项名字都可能变。本 skill 的文档是快照，
+    源码才是 ground truth —— 出问题先读源码，见 ``references/upstream.md``。
+    """
+    notes = []
+    v = version()
+    if v is None:
+        notes.append("拿不到 Sculta 版本号（`sculta --version` 没成功）。")
+    elif v != VERIFIED_SCULTA_VERSION:
+        notes.append(
+            f"Sculta 版本 {v} ≠ 本 skill 验证过的 {VERIFIED_SCULTA_VERSION}。"
+        )
+
+    pv = print_version()
+    if pv is not None and pv != VERIFIED_PRINT_VERSION:
+        notes.append(
+            f"sculta-print 版本 {pv} ≠ 本 skill 验证过的 {VERIFIED_PRINT_VERSION}。"
+        )
+
+    if not notes:
+        return None
+    return (
+        "上游版本与本 skill 的文档不一致：\n  - "
+        + "\n  - ".join(notes)
+        + "\n本 skill 里的 CLI 参数、JSON 字段、检查项名字都可能已经变了。"
+        "\n出问题先读源码（references/upstream.md 有一张该读哪个文件的地图），"
+        "\n别照着过时的文档硬套。"
+    )
 
 
 # ---------------------------------------------------------------- 跑 Sculta

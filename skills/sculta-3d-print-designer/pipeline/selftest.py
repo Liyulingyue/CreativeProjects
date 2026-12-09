@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -92,7 +93,36 @@ def t_print_check_flags_a_knife_edge() -> None:
         assert checks.get("wall_thickness") == "fail", f"壁厚检查没报错: {checks}"
 
 
+def t_version_is_detectable() -> None:
+    """必须能问出实际在跑的版本号。
+
+    上游更新很快，文档是快照、源码才是 ground truth。
+    所以"知道自己跑的是哪一版"是第一等能力。
+    """
+    v = sculta.version()
+    assert v, "问不出 Sculta 版本号"
+    assert re.match(r"^\d+\.\d+\.\d+$", v), f"版本号格式不对: {v!r}"
+
+
+def t_version_note_is_empty_only_when_matching() -> None:
+    """版本对不上就必须给提醒，对得上就不啰嗦。"""
+    v = sculta.version()
+    note = sculta.version_note()
+    if v == sculta.VERIFIED_SCULTA_VERSION:
+        assert note is None, f"版本一致却还在提醒: {note}"
+    else:
+        assert note, "版本对不上却没有提醒"
+
+
 def main() -> int:
+    note = sculta.version_note()
+    if note:
+        print("!" * 70)
+        print("版本提醒")
+        print("!" * 70)
+        print(note)
+        print()
+
     tests = [
         (name, obj)
         for name, obj in sorted(globals().items())

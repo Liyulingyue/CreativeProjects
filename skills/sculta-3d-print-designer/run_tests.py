@@ -13,6 +13,25 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main() -> int:
+    sys.path.insert(0, str(ROOT))
+    from pipeline import sculta  # noqa: E402
+
+    # 上游是活的。先把版本摆出来，别让人拿过时的文档去套新的行为。
+    v = sculta.version()
+    pv = sculta.print_version()
+    print(f"Sculta {v or '?'} (本 skill 验证过 {sculta.VERIFIED_SCULTA_VERSION})")
+    if pv:
+        print(
+            f"sculta-print {pv} (本 skill 验证过 {sculta.VERIFIED_PRINT_VERSION})"
+        )
+    note = sculta.version_note()
+    if note:
+        print()
+        print("!" * 70)
+        print(note)
+        print("!" * 70)
+    print()
+
     suites = [
         ("method layer (pipeline/)", [sys.executable, "-m", "pipeline.selftest"]),
         ("recipes (examples/)", [sys.executable, "-m", "checks.selftest"]),

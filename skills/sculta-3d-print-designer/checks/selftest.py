@@ -77,6 +77,13 @@ def check_example(ex: _discover.Example) -> list[str]:
 
 
 def main() -> int:
+    note = sculta.version_note()
+    if note:
+        print("!" * 70)
+        print(note)
+        print("!" * 70)
+        print()
+
     examples = _discover.discover()
     if not examples:
         print("examples/ 里没有配方")
