@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -237,6 +238,107 @@ def t_documented_functions_all_exist() -> None:
     absent = {x.strip() for x in m2.group(1).split() if x.strip()}
     still_there = sorted(absent & accepted)
     assert not still_there, f"速查表说不存在的函数其实还在: {still_there}"
+
+
+def _profiles() -> dict | None:
+    """取 ``sculta-print profiles --json``，没装后端就返回 None。"""
+    if sculta.find_print() is None:
+        return None
+    proc = subprocess.run(
+        sculta.find_print() + ["profiles", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def _table_rows(text: str, header: str) -> list[list[str]]:
+    """从 markdown 表格里取出数据行（跳过表头和分隔行）。"""
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells or set("".join(cells)) <= set("-: "):
+            continue
+        if cells[0] == header.split("|")[0].strip():
+            continue  # 表头
+        rows.append(cells)
+    return rows
+
+
+def t_print_craft_table_matches_the_profiles() -> None:
+    """工艺判据表必须和工具的档位表对得上。
+
+    这张表是本 skill 自己维护的资产 —— 但数字是从上游抄的，
+    上游改了档位就得跟着改。抄错了直接坑人：
+    给 PETG 件留 0.2mm 间隙，装不上；给 ABS 件留 0.84mm 壁，脆。
+
+    上游的档位表可以随时用 ``sculta-print profiles --json`` 核对。
+    """
+    profiles = _profiles()
+    if profiles is None:
+        return  # 没装后端，跳过
+    doc = (
+        Path(__file__).resolve().parent.parent / "references" / "print-craft.md"
+    ).read_text(encoding="utf-8")
+
+    mats = {m["id"]: m for m in profiles.get("materials", [])}
+    printers = {p["id"]: p for p in profiles.get("printers", [])}
+
+    problems: list[str] = []
+
+    def section(title: str) -> str:
+        """取某个小节的正文（到下一个 ## 为止）。"""
+        parts = doc.split("\n## ")
+        for part in parts:
+            if part.split("\n")[0].strip() == title:
+                return part
+        return ""
+
+    # --- 材料表：id 工艺 密度 喷嘴 热床 腔温 封闭 硬化嘴 收缩 桥接 悬垂 最小壁 间隙 ---
+    for row in _table_rows(section("5. 材料"), "id | 工艺"):
+        if len(row) < 13:
+            continue
+        mid = row[0]
+        m = mats.get(mid)
+        if m is None:
+            problems.append(f"材料 {mid} 不在 sculta-print 的档位表里")
+            continue
+        for label, got, want in (
+            ("密度", float(row[2]), m["density_g_cm3"]),
+            ("收缩%", float(row[8]), m["shrinkage_pct"]),
+            ("桥接mm", float(row[9]), m["max_bridge_mm"]),
+            ("悬垂°", float(row[10]), m["max_overhang_deg"]),
+            ("最小壁mm", float(row[11]), m["min_wall_mm"]),
+            ("间隙mm", float(row[12]), m["min_clearance_mm"]),
+        ):
+            if abs(got - want) > 1e-6:
+                problems.append(f"材料 {mid} 的{label}：表里写 {got}，工具是 {want}")
+
+    # --- 打印机表：id 工艺 成形空间 最小壁 悬垂 多料槽 备注 ---
+    for row in _table_rows(section("6. 打印机档位"), "id | 工艺 | 成形空间"):
+        if len(row) < 6:
+            continue
+        # 一行可能写了好几台（voron_24_250/300/350）
+        for pid in (x.strip() for x in row[0].split("/")):
+            p = printers.get(pid)
+            if p is None:
+                problems.append(f"打印机 {pid} 不在 sculta-print 的档位表里")
+                continue
+            for label, got, want in (
+                ("最小壁mm", float(row[3]), p["min_wall_mm"]),
+                ("悬垂°", float(row[4]), p["default_overhang_deg"]),
+                ("多料槽", float(row[5]), p["multi_material_slots"]),
+            ):
+                if abs(got - want) > 1e-6:
+                    problems.append(f"打印机 {pid} 的{label}：表里写 {got}，工具是 {want}")
+
+    assert not problems, "工艺判据表和上游档位表对不上:\n  - " + "\n  - ".join(problems)
 
 
 def main() -> int:
