@@ -12,6 +12,7 @@ units("mm")
 #   holes   四角安装孔中心距（M4 用 88）
 #
 # expect: panel
+# deliver: bambu_p1s, PLA
 # 技巧：这是最容易做出「看着对、印不出来」的件 —— 筋太窄会被切片器
 #       当成噪声，槽太密会顶到分辨率极限。gap 必须 ≥ 2.5mm。
 

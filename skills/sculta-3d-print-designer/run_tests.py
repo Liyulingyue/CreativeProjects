@@ -1,6 +1,6 @@
 """跑完全部检查，一个退出码。
 
-    python run_tests.py            # 方法层 + 配方层
+    python run_tests.py            # 方法层 + 配方层 + 交付
     python run_tests.py --no-print # 跳过需要 sculta-print 的检查
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ def main() -> int:
     suites = [
         ("method layer (pipeline/)", [sys.executable, "-m", "pipeline.selftest"]),
         ("recipes (examples/)", [sys.executable, "-m", "checks.selftest"]),
+        ("delivery (out/*.3mf)", [sys.executable, "-m", "checks.deliver", "out"]),
     ]
     failed = []
     for title, cmd in suites:
