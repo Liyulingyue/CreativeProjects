@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::models::Settings;
+use chrono::Timelike;
 use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,4 +67,62 @@ fn validate_windows(settings: &Settings) -> AppResult<()> {
         return Err(AppError::BadRequest("索引间隔不能小于 30 秒".into()));
     }
     Ok(())
+}
+
+/// Whether `window` is active at `now`. `all`, empty, or an unparsable
+/// window means all day, matching the old indexer's behaviour.
+pub fn active_hours_contains(window: &str, now: chrono::NaiveTime) -> bool {
+    let window = window.trim();
+    if window.is_empty() || window == "all" {
+        return true;
+    }
+    let Some((start, end)) = window.split_once('-') else {
+        return true;
+    };
+    let parse = |part: &str| -> Option<u32> {
+        let (h, m) = part.split_once(':')?;
+        let h: u32 = h.trim().parse().ok()?;
+        let m: u32 = m.trim().parse().ok()?;
+        if h > 24 || m > 59 {
+            return None;
+        }
+        Some(h * 60 + m)
+    };
+    let (Some(start), Some(end)) = (parse(start), parse(end)) else {
+        return true;
+    };
+    let minute = now.hour() * 60 + now.minute();
+    if start == end {
+        return true;
+    }
+    if start < end {
+        minute >= start && minute < end
+    } else {
+        minute >= start || minute < end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveTime;
+
+    fn at(h: u32, m: u32) -> NaiveTime {
+        NaiveTime::from_hms_opt(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn all_day_and_broken_windows_are_open() {
+        assert!(active_hours_contains("all", at(3, 0)));
+        assert!(active_hours_contains("", at(3, 0)));
+        assert!(active_hours_contains("nonsense", at(3, 0)));
+    }
+
+    #[test]
+    fn normal_and_wrapping_windows() {
+        assert!(active_hours_contains("09:00-17:00", at(12, 0)));
+        assert!(!active_hours_contains("09:00-17:00", at(18, 0)));
+        assert!(active_hours_contains("23:00-07:00", at(2, 0)));
+        assert!(!active_hours_contains("23:00-07:00", at(12, 0)));
+    }
 }

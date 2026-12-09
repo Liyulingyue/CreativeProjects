@@ -1,6 +1,6 @@
 import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { fetchSettings, updateSettings, testConnections, createProvider as apiCreateProvider, createEmbeddingProvider as apiCreateEmbProvider } from '../api';
-import { changePassword, checkAuthStatus } from '../auth';
+import { authFetch, changePassword, checkAuthStatus } from '../auth';
 import { useToast } from './ui/Toast';
 import { Icon } from './ui/Icon';
 import type { AppSettings, EmbeddingProvider, EmbeddingProviderCreate, EmbeddingProviderUpdate, LLMProvider, LLMProviderCreate, LLMProviderUpdate } from '../types';
@@ -8,6 +8,7 @@ import { useProviders } from '../hooks/useProviders';
 import { useEmbeddingProviders } from '../hooks/useEmbeddingProviders';
 import { fetchCurrentUser } from '../api';
 import { UsersPanel } from './UsersPanel';
+import { ConfirmDialog } from './ui/Dialog';
 
 interface ProbeResult { ok: boolean; detail?: string; latency_ms?: number; }
 
@@ -522,6 +523,8 @@ export function SettingsPage() {
   const [oldPwd, setOldPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [isChangingPwd, setIsChangingPwd] = useState(false);
+  const [confirmClearIndex, setConfirmClearIndex] = useState(false);
+  const [isClearingIndex, setIsClearingIndex] = useState(false);
   const [probes, setProbes] = useState<Record<string, ProbeResult> | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [showAddProvider, setShowAddProvider] = useState(false);
@@ -823,6 +826,15 @@ export function SettingsPage() {
                 回收站保留天数为 0 时，删除的文件会一直留着，需要你在回收站手动清空；
                 设为 7 / 30 / 90 天后，超过期限的文件会被自动清理，清理记录写在回收站页面底部。
               </p>
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
+                <div className="text-xs text-slate-400">只删除索引，不删除文件；下次扫描会重新建立。</div>
+                <button
+                  onClick={() => setConfirmClearIndex(true)}
+                  disabled={isClearingIndex}
+                  className="flex-shrink-0 px-3 py-1.5 rounded-lg bg-red-50 text-red-600 text-xs font-medium hover:bg-red-100 disabled:opacity-40 transition-colors">
+                  {isClearingIndex ? '清空中...' : '清空索引'}
+                </button>
+              </div>
             </div>
           </Card>
 
@@ -927,6 +939,27 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmClearIndex}
+        title="清空所有索引"
+        message="确定要清空所有索引吗？此操作不可恢复，但不会删除任何文件。"
+        onConfirm={async () => {
+          setIsClearingIndex(true);
+          try {
+            const res = await authFetch('/api/rag/clear', { method: 'DELETE' });
+            if (!res.ok) throw new Error('清空失败');
+            toast('索引已清空', 'success');
+          } catch (e) {
+            toast(e instanceof Error ? e.message : '清空失败', 'error');
+          } finally {
+            setIsClearingIndex(false);
+            setConfirmClearIndex(false);
+          }
+        }}
+        onCancel={() => setConfirmClearIndex(false)}
+        danger
+      />
     </div>
   );
 }
