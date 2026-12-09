@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::state::{AppState, EmbeddingConfig, LlmConfig};
 use base64::Engine;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 fn endpoint(base: &str, suffix: &str) -> String {
@@ -137,6 +138,170 @@ pub async fn chat_completion_value(
         )));
     }
     Ok(body)
+}
+
+pub enum StreamEvent {
+    Content(String),
+    Reasoning(String),
+}
+
+/// Stream one chat completion. Returns the assembled assistant message and
+/// whether the caller asked to stop. The callback receives content and
+/// reasoning deltas as they arrive; returning false cancels the stream.
+pub async fn stream_chat_completion<F>(
+    state: &AppState,
+    mut body: Value,
+    provider: Option<LlmConfig>,
+    mut on_event: F,
+) -> AppResult<(Value, bool)>
+where
+    F: FnMut(StreamEvent) -> bool,
+{
+    let Some(cfg) = provider.or(state.main_llm_provider()?) else {
+        return Err(AppError::ServiceUnavailable(
+            "还没有可用的 LLM provider；请到设置里添加".into(),
+        ));
+    };
+    body["model"] = json!(cfg.model);
+    body["stream"] = json!(true);
+    let url = endpoint(&cfg.base_url, "/chat/completions");
+    let mut request = state.http.post(&url).json(&body);
+    if !cfg.api_key.trim().is_empty() {
+        request = request.bearer_auth(&cfg.api_key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| AppError::ServiceUnavailable(format!("连不上 LLM 服务 {url}: {e}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(AppError::ServiceUnavailable(format!(
+            "LLM 服务返回 {status}: {}",
+            text.chars().take(300).collect::<String>()
+        )));
+    }
+
+    let is_sse = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("text/event-stream"))
+        .unwrap_or(false);
+    if !is_sse {
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|e| AppError::ServiceUnavailable(format!("LLM 服务返回的不是 JSON: {e}")))?;
+        let message = value
+            .pointer("/choices/0/message")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
+            if !content.is_empty() && !on_event(StreamEvent::Content(content.to_string())) {
+                return Ok((message, true));
+            }
+        }
+        return Ok((message, false));
+    }
+
+    let mut stream = response.bytes_stream();
+    // Keep raw bytes: an HTTP chunk can split a multi-byte UTF-8
+    // character, and decoding each chunk on its own turns Chinese into
+    // replacement characters.
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut tool_calls: std::collections::BTreeMap<usize, (String, String, String)> =
+        std::collections::BTreeMap::new();
+    let mut cancelled = false;
+    'outer: while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|e| AppError::ServiceUnavailable(format!("读取 LLM 流失败: {e}")))?;
+        buffer.extend_from_slice(&chunk);
+        loop {
+            let Some(position) = buffer.windows(2).position(|pair| pair == b"\n\n") else {
+                break;
+            };
+            let frame_bytes: Vec<u8> = buffer.drain(..position + 2).collect();
+            let frame = String::from_utf8_lossy(&frame_bytes);
+            for line in frame.lines() {
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data == "[DONE]" {
+                    break 'outer;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                let Some(delta) = value.pointer("/choices/0/delta") else {
+                    continue;
+                };
+                if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+                    if !text.is_empty() {
+                        content.push_str(text);
+                        if !on_event(StreamEvent::Content(text.to_string())) {
+                            cancelled = true;
+                            break 'outer;
+                        }
+                    }
+                }
+                if let Some(text) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
+                    if !text.is_empty() {
+                        reasoning.push_str(text);
+                        if !on_event(StreamEvent::Reasoning(text.to_string())) {
+                            cancelled = true;
+                            break 'outer;
+                        }
+                    }
+                }
+                if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                    for call in calls {
+                        let index =
+                            call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let entry = tool_calls
+                            .entry(index)
+                            .or_insert_with(|| (String::new(), String::new(), String::new()));
+                        if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
+                            entry.0 = id.to_string();
+                        }
+                        if let Some(name) = call.pointer("/function/name").and_then(|v| v.as_str())
+                        {
+                            if entry.1.is_empty() {
+                                entry.1 = name.to_string();
+                            }
+                        }
+                        if let Some(args) =
+                            call.pointer("/function/arguments").and_then(|v| v.as_str())
+                        {
+                            entry.2.push_str(args);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut message = json!({"role": "assistant", "content": content});
+    if !reasoning.is_empty() {
+        message["reasoning_content"] = json!(reasoning);
+    }
+    if !tool_calls.is_empty() {
+        let calls: Vec<Value> = tool_calls
+            .into_iter()
+            .map(|(_, (id, name, arguments))| {
+                json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments}
+                })
+            })
+            .collect();
+        message["tool_calls"] = Value::Array(calls);
+    }
+    Ok((message, cancelled))
 }
 
 pub async fn chat_text(

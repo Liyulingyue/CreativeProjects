@@ -215,6 +215,22 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/plans/{id}/reject", post(ai::plans_reject))
         .route("/api/plans/{id}/execute", post(ai::plans_execute))
         .route("/api/skills", get(ai::skills_list).post(ai::skills_add))
+        .route("/api/skills/import/zip", post(ai::skills_import_zip))
+        .route("/api/skills/import/files", post(ai::skills_import_files))
+        .route(
+            "/api/skills/{id}/files",
+            get(ai::skills_files_list).post(ai::skills_files_upload),
+        )
+        .route(
+            "/api/skills/{id}/files/{*path}",
+            get(ai::skills_file_get)
+                .put(ai::skills_file_put)
+                .delete(ai::skills_file_delete),
+        )
+        .route(
+            "/api/skills/{id}/download/{*path}",
+            get(ai::skills_file_download),
+        )
         .route("/api/skills/master", patch(ai::skills_master))
         .route(
             "/api/skills/{id}",
