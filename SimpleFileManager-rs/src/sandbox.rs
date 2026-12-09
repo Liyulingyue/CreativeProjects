@@ -72,10 +72,31 @@ pub async fn run_command(
     let timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
     let skills_dir = data_dir.join("skills");
     let _ = std::fs::create_dir_all(&skills_dir);
-    let root = storage_root.to_string_lossy().to_string();
-    let data = data_dir.to_string_lossy().to_string();
+    let root_path = storage_root
+        .canonicalize()
+        .unwrap_or_else(|_| storage_root.to_path_buf());
+    let data_path = data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| data_dir.to_path_buf());
+    let relative_cwd = cwd_path.strip_prefix(&root_path).unwrap_or(std::path::Path::new(""));
+    let cwd_string = if relative_cwd.as_os_str().is_empty() {
+        "/storage".to_string()
+    } else {
+        format!(
+            "/storage/{}",
+            relative_cwd.to_string_lossy().replace('\\', "/")
+        )
+    };
+    let data_relative = data_path
+        .strip_prefix(&root_path)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let data_in_sandbox = if data_relative.is_empty() {
+        String::new()
+    } else {
+        format!("/storage/{data_relative}")
+    };
     let skills = skills_dir.to_string_lossy().to_string();
-    let cwd_string = cwd_path.to_string_lossy().to_string();
     let wrapped = format!(
         "ulimit -v 4194304 2>/dev/null || true; \
          ulimit -f 8388608 2>/dev/null || true; \
@@ -111,10 +132,10 @@ pub async fn run_command(
         skills,
         "/skills".into(),
         "--bind".into(),
-        root.clone(),
-        root,
+        root_path.to_string_lossy().to_string(),
+        "/storage".into(),
         "--tmpfs".into(),
-        data,
+        if data_in_sandbox.is_empty() { "/storage/.simplefilemanager".to_string() } else { data_in_sandbox.clone() },
         "--proc".into(),
         "/proc".into(),
         "--dev".into(),
@@ -122,7 +143,7 @@ pub async fn run_command(
         "--tmpfs".into(),
         "/tmp".into(),
         "--chdir".into(),
-        cwd_string,
+        cwd_string.clone(),
         "--clearenv".into(),
         "--setenv".into(),
         "PATH".into(),
@@ -168,7 +189,7 @@ pub async fn run_command(
                 "exit_code": output.status.code(),
                 "success": output.status.success(),
                 "truncated": out_truncated || err_truncated,
-                "cwd": cwd_path.to_string_lossy(),
+                "cwd": cwd_string,
                 "command": command,
             }))
         }
