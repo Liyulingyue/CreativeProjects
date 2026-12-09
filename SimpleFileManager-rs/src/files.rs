@@ -28,7 +28,7 @@ pub fn file_node(state: &AppState, path: &Path) -> AppResult<FileNode> {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string(),
-        path: path.to_string_lossy().to_string(),
+        path: virtual_path(&state.cfg.storage_root, path),
         is_dir,
         size,
         modified: format_iso(modified),
@@ -79,7 +79,9 @@ pub fn browse(
     });
 
     let visible = crate::permissions::visible_children(state, user, &entries);
+    let favorites = favorites_for(state, user)?;
     let mut items = Vec::new();
+    let mut favorite_paths = Vec::new();
     let mut dirs_count = 0;
     let mut files_count = 0;
     for entry in visible {
@@ -89,20 +91,15 @@ pub fn browse(
             } else {
                 files_count += 1;
             }
+            if relative_to_root(root, entry)
+                .map(|rel| favorites.contains(&rel))
+                .unwrap_or(false)
+            {
+                favorite_paths.push(node.path.clone());
+            }
             items.push(node);
         }
     }
-
-    let favorites = favorites_for(state, user)?;
-    let favorite_paths: Vec<String> = items
-        .iter()
-        .filter(|item| {
-            relative_to_root(root, Path::new(&item.path))
-                .map(|rel| favorites.contains(&rel))
-                .unwrap_or(false)
-        })
-        .map(|item| item.path.clone())
-        .collect();
 
     let token = state
         .auth
@@ -111,11 +108,11 @@ pub fn browse(
     let parent = if target == *root {
         None
     } else {
-        target.parent().map(|p| p.to_string_lossy().to_string())
+        target.parent().map(|p| virtual_path(root, p))
     };
 
     Ok(BrowseResult {
-        current_path: target.to_string_lossy().to_string(),
+        current_path: virtual_path(root, &target),
         parent_path: parent,
         total_count: items.len(),
         dirs_count,
@@ -163,14 +160,18 @@ pub fn tree(
 fn build_tree(state: &AppState, user: &AuthUser, path: &Path, depth: usize) -> TreeNode {
     let meta = path.metadata().ok();
     let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-    let display_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| path.to_string_lossy().to_string());
+    let is_root = path == state.cfg.storage_root;
+    let display_name = if is_root {
+        "/".to_string()
+    } else {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string())
+    };
     let mut node = TreeNode {
         name: display_name,
-        path: path.to_string_lossy().to_string(),
+        path: virtual_path(&state.cfg.storage_root, path),
         is_dir,
         size: if is_dir {
             None
@@ -237,7 +238,7 @@ pub fn read_content(
     let segment: String = text.chars().skip(offset).take(limit).collect();
     let end = offset + segment.chars().count();
     Ok(json!({
-        "path": target.to_string_lossy(),
+        "path": virtual_path(&state.cfg.storage_root, &target),
         "name": target.file_name().and_then(|n| n.to_str()).unwrap_or(""),
         "content": segment,
         "offset": offset,
@@ -311,7 +312,7 @@ pub fn create_folder(
     state.invalidate_size(&parent_path);
     Ok(FileOperation::ok(
         "文件夹已创建",
-        Some(target.to_string_lossy().to_string()),
+        Some(virtual_path(&state.cfg.storage_root, &target)),
     ))
 }
 
@@ -357,7 +358,7 @@ pub fn move_path(
     follow_move(state, &src_path, &dest_path);
     Ok(FileOperation::ok(
         "已移动",
-        Some(dest_path.to_string_lossy().to_string()),
+        Some(virtual_path(&state.cfg.storage_root, &dest_path)),
     ))
 }
 
@@ -408,7 +409,7 @@ pub fn copy_path(
     state.invalidate_size(&dest_path);
     Ok(FileOperation::ok(
         "已复制",
-        Some(dest_path.to_string_lossy().to_string()),
+        Some(virtual_path(&state.cfg.storage_root, &dest_path)),
     ))
 }
 
@@ -1222,7 +1223,7 @@ impl UploadManager {
         Ok(json!({
             "success": true,
             "name": dest.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            "path": dest.to_string_lossy(),
+            "path": virtual_path(&state.cfg.storage_root, &dest),
             "size": total_bytes,
             "replaced": overwrite == "replace",
         }))

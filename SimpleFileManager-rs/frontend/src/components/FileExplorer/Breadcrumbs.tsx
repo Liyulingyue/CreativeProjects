@@ -18,6 +18,9 @@ export function Breadcrumb({ path, onNavigate }: BreadcrumbProps) {
   return (
     <div className="flex items-center gap-0.5 px-4 py-2 text-sm overflow-x-auto flex-shrink-0">
       <Icon name="hardDrive" size={14} className="text-slate-400 mr-1 flex-shrink-0" />
+      {parts.length === 0 && (
+        <span className="font-medium text-slate-700">/</span>
+      )}
       {parts.map((part, index) => {
         const partPath = '/' + parts.slice(0, index + 1).join('/');
         const isLast = index === last;

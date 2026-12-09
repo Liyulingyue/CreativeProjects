@@ -739,7 +739,7 @@ pub async fn fs_versions(
     let target = resolve_under_root(&state.cfg.storage_root, &q.path)?;
     check_access(&state, &user, &target, AccessMode::Read)?;
     Ok(Json(json!({
-        "path": target.to_string_lossy(),
+        "path": crate::util::virtual_path(&state.cfg.storage_root, &target),
         "versions": crate::versions::list(&state, &target)?,
     })))
 }
@@ -1017,7 +1017,11 @@ pub async fn shares_list(
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
-    let shares = crate::shares::list(&state)?;
+    let mut shares = crate::shares::list(&state)?;
+    for share in &mut shares {
+        share.path =
+            crate::util::virtual_path(&state.cfg.storage_root, std::path::Path::new(&share.path));
+    }
     Ok(Json(json!({"shares": shares, "count": shares.len()})))
 }
 
@@ -1053,7 +1057,7 @@ pub async fn shares_create(
     } else {
         0
     };
-    Ok(Json(crate::shares::create(
+    let mut share = crate::shares::create(
         &state,
         &target.to_string_lossy(),
         target.is_dir(),
@@ -1062,7 +1066,9 @@ pub async fn shares_create(
         req.expiry_days,
         &req.password,
         req.max_downloads,
-    )?))
+    )?;
+    share.path = crate::util::virtual_path(&state.cfg.storage_root, &target);
+    Ok(Json(share))
 }
 
 pub async fn shares_revoke(

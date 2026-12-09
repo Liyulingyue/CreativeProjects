@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{AuthUser, FavoriteEntry};
 use crate::permissions::{can_access, AccessMode};
 use crate::state::AppState;
-use crate::util::{now_secs, relative_to_root, resolve_under_root};
+use crate::util::{now_secs, relative_to_root, resolve_under_root, virtual_path};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -40,7 +40,9 @@ pub fn add(
         )?;
         Ok(())
     })?;
-    Ok(json!({"path": target.to_string_lossy(), "name": display, "is_dir": is_dir}))
+    Ok(
+        json!({"path": virtual_path(&state.cfg.storage_root, &target), "name": display, "is_dir": is_dir}),
+    )
 }
 
 pub fn remove(state: &AppState, user: &AuthUser, requested: &str) -> AppResult<bool> {
@@ -104,7 +106,7 @@ pub fn list(state: &AppState, user: &AuthUser) -> AppResult<Value> {
         }
         let meta = target.metadata()?;
         visible.push(FavoriteEntry {
-            path: target.to_string_lossy().to_string(),
+            path: virtual_path(&state.cfg.storage_root, &target),
             name,
             is_dir,
             size: if is_dir { 0 } else { meta.len() },

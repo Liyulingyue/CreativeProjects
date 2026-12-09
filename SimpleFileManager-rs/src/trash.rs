@@ -135,6 +135,11 @@ pub fn list(state: &AppState, retention_days: i64) -> Vec<TrashEntry> {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
+        let original_path = if original_path.is_empty() {
+            original_path
+        } else {
+            virtual_path(&state.cfg.storage_root, Path::new(&original_path))
+        };
         let rel_path = meta
             .get("rel_path")
             .and_then(|v| v.as_str())

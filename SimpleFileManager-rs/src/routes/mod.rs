@@ -214,18 +214,22 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/plans/{id}/approve", post(ai::plans_approve))
         .route("/api/plans/{id}/reject", post(ai::plans_reject))
         .route("/api/plans/{id}/execute", post(ai::plans_execute))
-        .route("/api/skills", get(ai::skills_list))
-        .route("/api/skills/master", post(ai::skills_master))
-        .route("/api/skills/{id}/toggle", post(ai::skills_toggle))
+        .route("/api/skills", get(ai::skills_list).post(ai::skills_add))
+        .route("/api/skills/master", patch(ai::skills_master))
+        .route(
+            "/api/skills/{id}",
+            patch(ai::skills_update).delete(ai::skills_delete),
+        )
+        .route("/api/skills/{id}/toggle", patch(ai::skills_toggle))
         .route(
             "/api/skills/tools/{name}/toggle",
-            post(ai::skills_tool_toggle),
+            patch(ai::skills_tool_toggle),
         )
         .route(
             "/api/skills/tools/{name}/executable",
-            post(ai::skills_tool_executable),
+            patch(ai::skills_tool_executable),
         )
-        .route("/api/skills/tools/all", post(ai::skills_tools_all))
+        .route("/api/skills/tools/all", patch(ai::skills_tools_all))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()

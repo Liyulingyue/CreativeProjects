@@ -769,15 +769,20 @@ pub async fn require_auth(
             let params: std::collections::HashMap<String, String> =
                 serde_urlencoded::from_str(query).unwrap_or_default();
             let target = params.get("path").cloned().unwrap_or_default();
+            // Tokens are signed over the resolved host path; the URL
+            // carries the virtual netdisk path (`/docs/a.pdf`).
+            let resolved = crate::util::resolve_under_root(&state.cfg.storage_root, &target)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| target.clone());
             let token = params
                 .get("st")
                 .or_else(|| params.get("tt"))
                 .cloned()
                 .unwrap_or_default();
             let valid = if path == "/api/thumbnails" {
-                auth.verify_directory_token(&target, &token)
+                auth.verify_directory_token(&resolved, &token)
             } else {
-                auth.verify_stream_token(&target, &token)
+                auth.verify_stream_token(&resolved, &token)
             };
             if valid {
                 req.extensions_mut().insert(AuthUser::anonymous_admin());

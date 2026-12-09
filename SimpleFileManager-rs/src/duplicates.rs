@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{AuthUser, DuplicateFile, DuplicateGroup};
 use crate::permissions::{can_access, AccessMode};
 use crate::state::AppState;
-use crate::util::{hash_file, is_hidden};
+use crate::util::{hash_file, is_hidden, virtual_path};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ fn collect_files(root: &Path) -> Vec<PathBuf> {
     walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !is_system_dir(e.path()) && !is_hidden(e.path()))
+        .filter_entry(|e| e.depth() == 0 || (!is_system_dir(e.path()) && !is_hidden(e.path())))
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .map(|e| e.path().to_path_buf())
@@ -65,7 +65,7 @@ pub fn find(state: &AppState, user: &AuthUser, limit: usize) -> AppResult<Vec<Du
                         .and_then(|n| n.to_str())
                         .unwrap_or("")
                         .to_string(),
-                    path: path.to_string_lossy().to_string(),
+                    path: virtual_path(&state.cfg.storage_root, &path),
                     size,
                 })
                 .collect();
@@ -135,14 +135,13 @@ pub fn clean(state: &AppState, user: &AuthUser, hash: &str, keep: &str) -> AppRe
             .map(|f| f.path.clone())
             .ok_or_else(|| AppError::NotFound("这一组是空的".into()))?
     } else {
-        let canonical = Path::new(keep)
-            .canonicalize()
-            .map(|p| p.to_string_lossy().to_string())
+        let virtual_keep = crate::util::resolve_under_root(&state.cfg.storage_root, keep)
+            .map(|p| virtual_path(&state.cfg.storage_root, &p))
             .unwrap_or_else(|_| keep.to_string());
-        if !group.files.iter().any(|f| f.path == canonical) {
+        if !group.files.iter().any(|f| f.path == virtual_keep) {
             return Err(AppError::BadRequest("要保留的文件不在这组里".into()));
         }
-        canonical
+        virtual_keep
     };
 
     let mut trashed = Vec::new();
