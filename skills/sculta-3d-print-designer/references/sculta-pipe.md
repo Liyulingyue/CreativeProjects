@@ -63,7 +63,7 @@ plate = box(40, 40, 4, z0=0) | cut(cyl(3, 10), at=holes)
 |---|---|
 | `box(sx, sy, sz)` | 轴对齐盒。**默认居中**，所以 `z0=0` 让它底面落在 Z=0 |
 | `cyl(r, h, segs=32, axis=z)` | 圆柱。`segs=6` 是正六边形 |
-| `cone(r0, r1, h)` | 圆台 |
+| `cone(r_top, r_bottom, h)` | 圆台。**第一个参数是顶部半径**，第二个是底部 —— 跟直觉相反，0.4.6 实测 |
 | `frustum(w0, w1, h)` | 矩形锥台（梯形柱） |
 | `prism(w, d, h)` | 棱柱 |
 | `hollow_cyl(r_out, r_in, h)` | 薄壁圆筒 |

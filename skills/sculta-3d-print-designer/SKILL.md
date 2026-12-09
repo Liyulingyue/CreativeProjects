@@ -64,8 +64,9 @@ npx -y -p sculta-3d sculta eval --strict \
 跑本 skill 的全部检查：
 
 ```bash
-python3 run_tests.py          # 方法层 + 配方层
+python3 run_tests.py          # 方法层 + 配方层 + 交付
 python3 -m checks.demo out    # 把每个配方的展示件渲染到 out/
+python3 -m checks.deliver out # 导出带切片器元数据的 .3mf
 ```
 
 `python3` 只需要标准库。**不装任何 pip 包。**
@@ -124,7 +125,7 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 
 ## 配方
 
-`examples/` 里是九个可直接改参数的重跑配方。改顶部的标量就能换尺寸。
+`examples/` 里是十个可直接改参数的重跑配方。改顶部的标量就能换尺寸。
 
 | 配方 | 是什么 | 演示的技巧 |
 |---|---|---|
@@ -133,6 +134,7 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 | `examples/enclosure.sculta` | 带公差盖的电子盒（两件） | 抽壳、螺柱布尔、插盖间隙 |
 | `examples/cable_clip.sculta` | 线缆沉底卡槽 | 圆柱切槽、避免侧面悬垂、实体重叠 |
 | `examples/text_tag.sculta` | 凸字铭牌 | 文字实体、居中对齐、浅浮雕 |
+| `examples/insert_boss.sculta` | 热熔螺母柱 | 导入倒角、盲孔深度、柱径下限（规格抄自工艺判据表） |
 | `examples/clepsydra_*.sculta` | **刻漏**（四件套） | 浮筒 + 棘齿 + 棘爪的完整机构，见 `references/clepsydra.md` |
 
 每个配方头部有 `# expect:` 标注，声明它期望导出哪些部件。
@@ -210,9 +212,14 @@ DFM 审计的判据完全取决于**打印机**和**材料** —— 缺了它们
 |---|---|---|
 | `unexpected character` | 变量名用了中文 | Sculta-Pipe 的标识符只能用 ASCII |
 | `list comprehension: expected loop variable name` | 推导式里元组解包 `[x for (a,b) in l]` | 改成直接构造三元组列表 |
-| `add(): expected mesh` | `add()` 不收列表 | 链式 `\| add(a) \| add(b)` |
+| `add(): expected mesh` | `add()` 不收列表 | 链式 `\| add(a) \| add(b)`；要批量切孔用 `cut(cyl(...), at=[...])` |
+| `expected ')', got '['` | 列表不能下标 `x[0]` | 拆成单独的变量 |
+| 不报错，但部件是空的 | `p = x[0]` 静默失败 | 同上 —— **这种最坑，一定要查 JSON 里的部件名** |
+| `unknown function 'rand'` | 上游文档提过，0.4.6 里没有 | 可用的只有 `sqrt sin cos tan asin acos atan atan2 abs deg rad` + 常量 `pi` |
+| `intersect(): empty result` | 两个实体不相交，`intersect` 直接报错把脚本带崩 | 改用 `cut`（体积差就是干涉量） |
 | 少了 `for` 语法 | Sculta 没有 `for` 语句 | 用列表推导，或写 `def` 宏 |
 | `non-manifold result (NMV>0)` | 两个实体正好共面相加 | 重叠一小块再 `add` |
+| 倒角孔被判 `wall_thickness fail`（min 0.2mm） | 倒角和孔壁的交界本来就是零厚度，射线量厚度必然量到 0 | 正常件，在配方里写 `# expect-dfm: wall_thickness` 声明豁免 |
 | `sculta-print` 退出码 3 | 这是"审计跑完，结论是不可打印" | **不是错误**，JSON 照样解析 |
 | `npm notice` 混进 stdout | npm 的提示 | 解析 JSON 时从第一个 `{` 截到最后一个 `}` |
 

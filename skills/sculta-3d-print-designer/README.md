@@ -45,11 +45,12 @@ cp target/release/sculta-print ~/.local/bin/
 
 ## 里面有什么
 
-九个配方，从单件到整机构：
+十个配方，从单件到整机构：
 
 | 配方 | 是什么 |
 |---|---|
 | `fan_mount` / `vent_grille` / `enclosure` / `cable_clip` / `text_tag` | 单个零件：面板、壳体、卡扣、文字 |
+| `insert_boss` | 热熔螺母柱：导入倒角、盲孔深度、柱径下限 |
 | `clepsydra_*`（四件套） | **完整机构**：上壶滴水 → 下壶接水 → 浮子上升 → 棘齿顶开棘爪 → 啪 |
 
 刻漏那套是这 skill 的能力上限演示：四个零件全部通过 DFM 审计，
