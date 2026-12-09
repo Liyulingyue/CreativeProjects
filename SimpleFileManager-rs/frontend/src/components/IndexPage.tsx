@@ -66,10 +66,10 @@ function ScheduleControl({ status, onPause, onResume, onChangeHours }: {
   const scheduled = status.active_hours && status.active_hours !== 'all';
 
   const label = paused
-    ? status.paused_indefinitely ? '已暂停' : `${Math.ceil(status.paused_remaining / 60)} 分钟后恢复`
+    ? status.paused_indefinitely ? '索引已暂停' : `索引暂停 · ${Math.ceil(status.paused_remaining / 60)} 分钟后恢复`
     : scheduled
-      ? (status.in_active_hours ? '时段内运行' : '等待时段')
-      : '全天运行';
+      ? (status.in_active_hours ? '索引时段内' : '索引等待时段')
+      : '索引全天运行';
 
   const tone = paused ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
     : scheduled && !status.in_active_hours ? 'bg-slate-100 text-slate-500 hover:bg-slate-200'
@@ -78,8 +78,9 @@ function ScheduleControl({ status, onPause, onResume, onChangeHours }: {
   return (
     <div className="relative" ref={ref}>
       <button onClick={() => setOpen(v => !v)}
+        title="点击调整索引运行时段，或临时暂停索引"
         className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${tone}`}>
-        <Icon name={paused ? 'clock' : scheduled ? 'clock' : 'zap'} size={15} />
+        <Icon name="clock" size={15} />
         {label}
         <Icon name="chevronDown" size={12} />
       </button>
@@ -87,7 +88,7 @@ function ScheduleControl({ status, onPause, onResume, onChangeHours }: {
       {open && (
         <div className="absolute right-0 top-full mt-1 z-30 bg-white border border-slate-200 rounded-lg shadow-popover p-3 w-[calc(100vw-2rem)] max-w-[268px] space-y-3">
           <div>
-            <div className="text-xs font-medium text-slate-500 mb-1.5">稍后恢复</div>
+            <div className="text-xs font-medium text-slate-500 mb-1.5">暂停索引</div>
             <div className="flex flex-wrap gap-1.5">
               {paused ? (
                 <button onClick={() => { onResume(); setOpen(false); }}
@@ -112,17 +113,17 @@ function ScheduleControl({ status, onPause, onResume, onChangeHours }: {
           </div>
 
           <div className="border-t border-slate-100 pt-3">
-            <div className="text-xs font-medium text-slate-500 mb-1.5">运行时段</div>
+            <div className="text-xs font-medium text-slate-500 mb-1.5">索引运行时段</div>
             <div className="space-y-1.5">
               <label className="flex items-center gap-2 py-2 text-xs text-slate-600 cursor-pointer">
                 <input type="radio" checked={status.active_hours === 'all'}
                   onChange={() => onChangeHours('all')} className="accent-indigo-600" />
-                全天运行
+                全天都可以索引
               </label>
               <label className="flex items-center gap-2 py-2 text-xs text-slate-600 cursor-pointer">
                 <input type="radio" checked={status.active_hours !== 'all'}
                   onChange={() => onChangeHours(`${start}-${end}`)} className="accent-indigo-600" />
-                仅在指定时段
+                只在指定时段索引
               </label>
               {status.active_hours !== 'all' && (
                 <div className="flex flex-wrap items-center gap-1.5 pl-5">
@@ -352,7 +353,7 @@ export function IndexPage() {
         <div className="hidden md:flex md:gap-2 md:items-center">
           {autoStatus && (
             <div className="flex items-center gap-2 min-w-0 flex-none">
-              <span className="text-xs text-slate-500 truncate flex-1 min-w-0">
+              <span className="text-xs text-slate-500 truncate flex-1 min-w-0" title="自动索引开关在「设置」页">
                 自动索引{autoStatus.enabled ? ` · 每 ${autoStatus.interval}s${autoStatus.last_scan_time ? ` · 上次 ${formatScanTime(autoStatus.last_scan_time)}` : ''}${autoStatus.pending_changes > 0 ? ` · ${autoStatus.pending_changes} 待处理` : ''}` : '（已关闭）'}
                 {autoStatus.yielded_for_interaction && (
                   <span className="ml-1 text-indigo-500" title="检测到你正在使用对话或搜索，索引已暂停让出算力，闲置后自动继续">
@@ -375,7 +376,7 @@ export function IndexPage() {
               )}
             </div>
           )}
-          {autoStatus && (
+          {autoStatus && autoStatus.enabled && (
             <ScheduleControl
               status={autoStatus}
               onPause={handlePause}
@@ -439,7 +440,7 @@ export function IndexPage() {
           </div>
           {autoStatus && (
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs text-slate-500 truncate flex-1 min-w-0">
+              <span className="text-xs text-slate-500 truncate flex-1 min-w-0" title="自动索引开关在「设置」页">
                 自动索引{autoStatus.enabled ? ` · 每 ${autoStatus.interval}s${autoStatus.last_scan_time ? ` · 上次 ${formatScanTime(autoStatus.last_scan_time)}` : ''}${autoStatus.pending_changes > 0 ? ` · ${autoStatus.pending_changes} 待处理` : ''}` : '（已关闭）'}
                 {autoStatus.watcher?.watching && (
                   <span
@@ -466,9 +467,9 @@ export function IndexPage() {
           showSkipped={showSkipped}
           onToggleSkipped={() => { setShowSkipped(v => !v); setShowStatusSheet(false); }}
         />
-        {autoStatus && (
+        {autoStatus && autoStatus.enabled && (
           <div className="mt-4 pt-4 border-t border-slate-100">
-            <div className="text-xs text-slate-500 mb-2">生效时段</div>
+            <div className="text-xs text-slate-500 mb-2">索引运行时段</div>
             <ScheduleControl
               status={autoStatus}
               onPause={handlePause}
