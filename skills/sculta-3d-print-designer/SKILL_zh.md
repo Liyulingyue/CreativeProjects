@@ -21,6 +21,38 @@ Sculta-Pipe 脚本
    └─ 3. 交付关  sculta-print export      带完整切片器元数据的 .3mf
 ```
 
+## 这个 skill 给你的是什么，不是什么
+
+**任何拿到 Sculta 源码的人都能干这些事。** 这个 skill 不增加任何能力，
+它增加的是**指导**：三道关的顺序、每个坑要赔多少时间、工艺判据的数值，
+还有"模型合法"和"这玩意儿能印"之间的那条分界线。
+
+**不要把这份文档当成 Sculta 的权威文档。它是二手的。源码才是 ground truth。**
+
+## 上游是活的
+
+Sculta（正在改名 Forma）是个**高频更新**的项目。这份文档是逐条实测 v0.4.6（2026-12）
+写出来的。你看到的时候可能已经不是了。
+
+已经发生过的变化：
+
+- release 产物已经改名 `forma-*`（仓库名还是 `sculta`）
+- README 说 `sculta inspect <file.stl>` 是 CLI 子命令 —— **0.4.6 里没有**，
+  那是 MCP 的 `inspect` 工具
+- README 里部分功能和性能描述跟代码对不上
+
+**所以：文档是快照，源码是 ground truth。**
+
+出问题或者文档没覆盖时，按这个顺序查：
+
+1. `sculta --version` —— 我实际跑的是哪一版？文档还对得上吗？
+2. `sculta spec` —— 这门语言**现在**支持到哪？（比任何文档都准）
+3. **读源码。** `references/upstream.md` 有一张地图，告诉你该读哪个文件能回答哪个问题。
+
+想读源码就 clone 一份：`git clone https://github.com/wrong-nebula/sculta.git`
+
+`run_tests.py` 在实际版本和本 skill 验证过的版本不一致时，会打一条醒目的提醒。
+
 ## 30 秒上手
 
 ```bash
@@ -161,6 +193,7 @@ references/
   print-craft.md       工艺判据：壁厚/悬垂/公差/材料/打印机/摆放/常见失败
   sculta-pipe.md       Sculta-Pipe 语法速查（实测）
   sculta-print.md      DFM 后端用法、3MF 交付、18 个打印机档位
+  upstream.md          上游源码地图：出问题该读哪个文件
 pipeline/
   sculta.py            方法层：怎么驱动 Sculta / sculta-print
   selftest.py          方法层自检

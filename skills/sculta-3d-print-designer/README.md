@@ -49,6 +49,18 @@ cp target/release/sculta-print ~/.local/bin/
 - `references/print-craft.md` —— 壁厚、悬垂、公差、材料、打印机档位、摆放、常见失败
 - `references/sculta-pipe.md` —— Sculta-Pipe 语法速查（实测）
 - `references/sculta-print.md` —— DFM 后端与 .3mf 交付
+- `references/upstream.md` —— **上游源码地图：出问题该读哪个文件**
+
+## 上游是活的
+
+Sculta（正在改名 Forma）是高频更新的项目。本 skill 的文档是**快照**，
+逐条实测 v0.4.6（2026-12）写成。**源码才是 ground truth。**
+
+`run_tests.py` 会在实际版本对不上时打醒目提醒；
+`references/upstream.md` 是一张"我要查 X，去读哪个文件"的地图。
+
+这个 skill 不增加任何能力 —— 拿到源码的人都能直接用 Sculta。
+它增加的是指导：流程顺序、坑、工艺判据。
 
 ## 许可
 
