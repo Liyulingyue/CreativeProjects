@@ -239,7 +239,7 @@ mod tests {
         let hidden = run_command(
             &root,
             &data,
-            "test ! -e /storage/.simplefilemanager && echo hidden",
+            "test -z \"$(ls -A /storage/.simplefilemanager)\" && echo hidden",
             "",
             10,
         )
