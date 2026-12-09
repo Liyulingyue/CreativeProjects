@@ -112,6 +112,20 @@
 **复位**：用手指把棘爪拨开 1.2mm（它只是一根 1.5mm 厚的悬臂，掰得动），
 把浮子抽出来，倒掉水，再放回去。
 
+### 打印和交付
+
+四个零件**分开切片打印**，拼装。`sculta-print export` 也能吃整套装配的
+STL，产出一个带完整元数据的 .3mf：
+
+```bash
+sculta-print export out/clepsydra_assembly.stl --out out/clepsydra.3mf \
+    --printer bambu_p1s --material PLA
+```
+
+但那样四个件会被当成**一个 object** 装进切片器里，extruder 分配
+就分不开了 —— 除非你本来就想一次印完。真要一次印完，把浮子拆开单独印
+（它和其它三个不接触）。
+
 ---
 
 ## 还能怎么改

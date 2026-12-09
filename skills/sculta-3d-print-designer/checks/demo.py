@@ -40,9 +40,38 @@ def main(outdir: str | Path = "out") -> int:
             print(f"  FAIL  {ex.name}: {exc}")
             continue
         print(f"  ok    {ex.name}  ->  {out / f'{ex.name}.stl'}, {out / f'{ex.name}.png'}")
+
+    # 刻漏是四件套，单独看零件看不出机构对不对，额外渲染一张装配图
+    try:
+        from checks import clepsydra_assembly
+    except ImportError:
+        clepsydra_assembly = None
+    if clepsydra_assembly is not None:
+        script = "\n".join(
+            line
+            for line in clepsydra_assembly.build_script().split("\n")
+            if not line.startswith("clearance(")
+        )
+        try:
+            sculta.run_eval(
+                script,
+                out=out / "clepsydra_assembly.stl",
+                render=out / "clepsydra_assembly.png",
+                view="quad",
+                scene=True,
+            )
+        except sculta.ScultaError as exc:
+            failed += 1
+            print(f"  FAIL  clepsydra assembly: {exc}")
+        else:
+            print(
+                f"  ok    clepsydra assembly  ->  "
+                f"{out / 'clepsydra_assembly.stl'}, {out / 'clepsydra_assembly.png'}"
+            )
+
     print()
     if failed:
-        print(f"{failed} of {len(examples)} demos failed")
+        print(f"{failed} demos failed")
         return 1
     print(f"rendered {len(examples)} showcases into {out}/")
     return 0
