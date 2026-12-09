@@ -277,13 +277,25 @@ pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
         return Err(AppError::BadRequest("路径不合法".into()));
     }
     let raw = Path::new(input);
-    let joined = if raw.is_absolute() {
+    let root_norm = normalize_lexically(root);
+    // `/docs` is the netdisk's root-relative form. A real host absolute
+    // path under the storage root is still accepted for old clients.
+    let host_raw = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        root.join(raw)
+    };
+    let host_candidate = normalize_lexically(&host_raw);
+    let joined = if raw.is_absolute() && starts_with_path(&host_candidate, &root_norm) {
+        raw.to_path_buf()
+    } else if input.starts_with('/') || input.starts_with('\\') {
+        root.join(input.trim_start_matches(['/', '\\']))
+    } else if raw.is_absolute() {
         raw.to_path_buf()
     } else {
         root.join(raw)
     };
     let normalized = normalize_lexically(&joined);
-    let root_norm = normalize_lexically(root);
     if !starts_with_path(&normalized, &root_norm) {
         return Err(AppError::Forbidden("路径在存储根目录之外".into()));
     }
@@ -293,6 +305,15 @@ pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
         return Err(AppError::Forbidden("路径在存储根目录之外".into()));
     }
     Ok(simplify_path(resolved))
+}
+
+/// The path a netdisk user sees: `/` at the storage root, `/docs/a.pdf`
+/// below it. Host paths never leave the server.
+pub fn virtual_path(root: &Path, path: &Path) -> String {
+    match relative_to_root(root, path) {
+        Some(rel) if !rel.is_empty() => format!("/{rel}"),
+        _ => "/".to_string(),
+    }
 }
 
 pub fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
@@ -489,6 +510,25 @@ mod tests {
         assert_eq!(safe_filename("a/b.txt").as_deref(), Some("b.txt"));
         assert_eq!(safe_filename(r"..\..\x").as_deref(), Some("x"));
         assert_eq!(safe_filename("   "), None);
+    }
+
+    #[test]
+    fn virtual_root_is_a_slash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        assert_eq!(virtual_path(&root, &root), "/");
+        assert_eq!(virtual_path(&root, &root.join("docs")), "/docs");
+        assert_eq!(virtual_path(&root, &root.join("docs/a.txt")), "/docs/a.txt");
+    }
+
+    #[test]
+    fn a_leading_slash_is_virtual() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let got = resolve_under_root(&root, "/docs").unwrap();
+        assert_eq!(got.file_name().and_then(|n| n.to_str()), Some("docs"));
     }
 
     #[test]

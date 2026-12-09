@@ -296,7 +296,7 @@ fn collect_candidates(root: &Path) -> Vec<PathBuf> {
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !is_system_dir(e.path()) && !is_hidden(e.path()))
+        .filter_entry(|e| e.depth() == 0 || (!is_system_dir(e.path()) && !is_hidden(e.path())))
         .filter_map(Result::ok)
     {
         if !entry.file_type().is_file() {
@@ -400,7 +400,7 @@ fn walk_counts(root: &Path) -> (u64, u64, u64) {
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !is_system_dir(e.path()) && !is_hidden(e.path()))
+        .filter_entry(|e| e.depth() == 0 || (!is_system_dir(e.path()) && !is_hidden(e.path())))
         .filter_map(Result::ok)
     {
         if entry.file_type().is_dir() {
@@ -476,7 +476,7 @@ pub fn search_filenames(
     for entry in walkdir::WalkDir::new(&root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !is_system_dir(e.path()) && !is_hidden(e.path()))
+        .filter_entry(|e| e.depth() == 0 || (!is_system_dir(e.path()) && !is_hidden(e.path())))
         .filter_map(Result::ok)
     {
         if scanned >= MAX_FILENAME_SCAN {

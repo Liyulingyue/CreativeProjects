@@ -1,7 +1,7 @@
 use crate::error::AppResult;
 use crate::models::{AuthUser, UploadLogEntry};
 use crate::state::AppState;
-use crate::util::now_secs;
+use crate::util::{now_secs, virtual_path};
 use std::path::Path;
 
 pub fn record(state: &AppState, user: Option<&AuthUser>, path: &Path, size: u64) {
@@ -43,7 +43,7 @@ pub fn list(state: &AppState, limit: i64) -> AppResult<Vec<UploadLogEntry>> {
             "SELECT id, at, user_id, username, path, name, size, rel_dir
              FROM upload_log ORDER BY at DESC LIMIT ?1",
         )?;
-        let rows = stmt
+        let mut rows: Vec<UploadLogEntry> = stmt
             .query_map([limit], |row| {
                 Ok(UploadLogEntry {
                     id: row.get(0)?,
@@ -58,6 +58,9 @@ pub fn list(state: &AppState, limit: i64) -> AppResult<Vec<UploadLogEntry>> {
             })?
             .filter_map(Result::ok)
             .collect();
+        for entry in &mut rows {
+            entry.path = virtual_path(&state.cfg.storage_root, Path::new(&entry.path));
+        }
         Ok(rows)
     })
 }

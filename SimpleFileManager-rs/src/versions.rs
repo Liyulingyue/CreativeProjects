@@ -125,9 +125,10 @@ pub fn list(state: &AppState, path: &Path) -> AppResult<Vec<VersionEntry>> {
         let rows = stmt
             .query_map([path_string], |row| {
                 let created_at: i64 = row.get(3)?;
+                let path: String = row.get(1)?;
                 Ok(VersionEntry {
                     id: row.get(0)?,
-                    path: row.get(1)?,
+                    path: virtual_path(&state.cfg.storage_root, std::path::Path::new(&path)),
                     size: row.get(2)?,
                     created_at,
                     note: row.get(4)?,
@@ -180,7 +181,7 @@ pub fn restore(state: &AppState, id: i64, target: Option<&Path>) -> AppResult<Va
     std::fs::rename(&tmp, &path)?;
     Ok(json!({
         "success": true,
-        "path": path.to_string_lossy(),
+        "path": virtual_path(&state.cfg.storage_root, &path),
         "size": size,
     }))
 }
