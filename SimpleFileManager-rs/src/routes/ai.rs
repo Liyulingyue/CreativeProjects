@@ -2907,8 +2907,6 @@ pub async fn images_status(
         "finished_at": 0,
         "last_error": "",
         "indexed": indexed,
-        "enabled": state.settings.get().image_index_enabled,
-        "window": state.settings.get().image_index_window,
         "available": !state.cfg.image_embedding_base_url.trim().is_empty(),
     }))
 }
@@ -3089,7 +3087,7 @@ pub async fn ocr_status(
         .unwrap_or((0, 0, 0, 0, 0, Vec::new()));
     let ready = !state.cfg.ocr_base_url.trim().is_empty();
     Json(json!({
-        "enabled": state.settings.get().ocr_enabled,
+        "enabled": true,
         "running": false,
         "paused": false,
         "documents": total,
@@ -3107,7 +3105,6 @@ pub async fn ocr_status(
         "recognised": recognised,
         "engine_available": ready,
         "engine_detail": if ready { &state.cfg.ocr_base_url } else { "未配置 OCR_BASE_URL" },
-        "window": state.settings.get().ocr_window,
     }))
 }
 
@@ -3304,8 +3301,13 @@ async fn run_ocr_queue(state: Arc<AppState>, limit: usize) {
         let path = entry.path();
         let ext = crate::util::extension(path);
         let is_pdf = ext == ".pdf";
-        if !is_pdf && !crate::util::is_image_extension(&ext) {
-            continue;
+        if !is_pdf {
+            if !crate::util::is_image_extension(&ext) {
+                continue;
+            }
+            if !state.settings.get().ocr_images {
+                continue;
+            }
         }
         let meta = match path.metadata() {
             Ok(meta) => meta,
