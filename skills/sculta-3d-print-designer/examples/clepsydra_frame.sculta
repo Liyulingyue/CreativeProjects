@@ -1,0 +1,76 @@
+units("mm")
+# 刻漏框架 —— 底座 + 立板 + 斜面楔形托板 + 棘爪
+#
+# expect: frame
+# expect-dfm: bridges
+#
+# 参数：
+#   base_x   底座宽，140
+#   base_y   底座进深，95
+#   base_t   底座厚，4
+#   panel_t  立板厚，5
+#   panel_h  立板高，128
+#   shelf_z  托板（上表面）高度，88
+#   seat_r   下壶定位凹坑半径，32.5
+#   leaf_z   棘爪下沿高度，60
+#   leaf_t   棘爪厚度，1.5
+#   leaf_h   棘爪高度，8
+#   leaf_len 棘爪伸出长度，33
+#   cup_y    上壶中心 Y 偏移，26（要避开正中间的立杆）
+#   wedge_w  楔形宽，56
+#   slope    楔形斜面坡度，1.19（约 50°，离垂直 40°，所有常见打印机都在限位内）
+#
+# 技巧（这一份是全项目最费脑子的地方）：
+# - 托板不能做成水平板。水平板的底面是 4242mm² 的悬空面，切片器要打
+#   满支撑。改成斜面三角楔：底面是斜面，零支撑；
+# - 楔形前沿是刀刃，越靠近前沿越薄，滴水孔要开在楔形之外，
+#   水才能直接自由落下；
+# - 上壶必须偏离立杆！立杆从下壶正中心升起来，上壶在正上方的话
+#   立杆会从上壶底穿出去；
+# - 棘爪座的前沿必须在 y=33（下壶外壁半径 32），否则座子会插进壶壁；
+# - 棘爪尖端要预压在立杆上：立杆是 32 边形内接圆，实际表面在 x=2.986，
+#   棘爪放 x=2.98 就是轻轻压住它，微小相交正是预紧力；
+# - 棘爪的底面是 49mm² 的朝下面（1.5mm 厚的水平悬臂，天生如此），
+#   切片器里给一点点支撑即可。这条是全项目唯一的妥协，
+#   所以本文件标了 "# expect-dfm: bridges"；
+# - extrude2d 画的是 XY 平面多边形、沿 Z 拉伸。rot(90,0,90) 把
+#   多边形搬到 YZ 平面、把拉伸方向变成 X，拉伸长度就是 X 方向的宽度。
+
+base_x = 140
+base_y = 95
+base_t = 4
+panel_t = 5
+panel_h = 128
+shelf_z = 88
+seat_r = 32.5
+leaf_z = 60
+leaf_t = 1.5
+leaf_h = 8
+leaf_len = 33
+cup_y = 26
+wedge_w = 56
+slope = 1.19
+
+# 底座：y ∈ [-45, 50]
+frame = box(base_x, base_y, base_t, z0=0) | move(0, 2.5, 0)
+
+# 立板：y ∈ [45, 50]
+frame = frame | add(box(base_x, panel_t, panel_h, z0=base_t) | move(0, 47.5, 0))
+
+# ---- 上壶托板：斜面三角楔，顶面 z=shelf_z，从 y=12 到 y=45 ----
+shelf_profile = [(14, shelf_z), (45, shelf_z), (45, shelf_z - 31 * slope)]
+frame = frame | add(extrude2d(shelf_profile, z0=0, z1=wedge_w)
+                    | rot(90, 0, 90) | move(-wedge_w/2, 0, 0))
+
+# 下壶定位凹坑
+frame = frame | cut(cyl(seat_r, 2, z0=base_t - 1.5) | move(0, 0, 0))
+
+# ---- 棘爪固定座：前沿在 y=33（必须大于下壶半径 32），底下垫一个斜面楔 ----
+frame = frame | add(box(12, 12, 26, z0=leaf_z - 8) | move(4, 39, 0))
+seat_profile = [(33, leaf_z - 8), (45, leaf_z - 8), (45, leaf_z - 8 - 12 * slope)]
+frame = frame | add(extrude2d(seat_profile, z0=0, z1=12)
+                    | rot(90, 0, 90) | move(-2, 0, 0))
+
+# ---- 棘爪：水平悬臂，尖端在 x=3（贴着立杆），y 从 0 到 33 ----
+frame = frame | add(box(leaf_t, leaf_len, leaf_h, z0=leaf_z)
+                    | move(2.98 + leaf_t/2, 33 - leaf_len/2, 0))

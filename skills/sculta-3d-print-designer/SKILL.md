@@ -124,7 +124,7 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 
 ## 配方
 
-`examples/` 里是五个可直接改参数的重跑配方。改顶部的标量就能换尺寸。
+`examples/` 里是九个可直接改参数的重跑配方。改顶部的标量就能换尺寸。
 
 | 配方 | 是什么 | 演示的技巧 |
 |---|---|---|
@@ -133,6 +133,7 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 | `examples/enclosure.sculta` | 带公差盖的电子盒（两件） | 抽壳、螺柱布尔、插盖间隙 |
 | `examples/cable_clip.sculta` | 线缆沉底卡槽 | 圆柱切槽、避免侧面悬垂、实体重叠 |
 | `examples/text_tag.sculta` | 凸字铭牌 | 文字实体、居中对齐、浅浮雕 |
+| `examples/clepsydra_*.sculta` | **刻漏**（四件套） | 浮筒 + 棘齿 + 棘爪的完整机构，见 `references/clepsydra.md` |
 
 每个配方头部有 `# expect:` 标注，声明它期望导出哪些部件。
 
@@ -194,6 +195,7 @@ references/
   sculta-pipe.md       Sculta-Pipe 语法速查（实测）
   sculta-print.md      DFM 后端用法、3MF 交付、18 个打印机档位
   upstream.md          上游源码地图：出问题该读哪个文件
+  clepsydra.md         刻漏机构：完整的设计推理和踩过的坑
 pipeline/
   sculta.py            方法层：怎么驱动 Sculta / sculta-print
   selftest.py          方法层自检
@@ -211,6 +213,8 @@ out/                   构建产物（gitignored）
 2. 头部写 `# expect: 部件名`（多个用逗号分隔）—— 检查器读它
 3. 中间变量一律 `_` 前缀，避免泄漏成导出部件
 4. 最后一个赋值要是**唯一想要交付的部件**（多件套用 `--scene`）
+5. 合法地需要支撑的件，写 `# expect-dfm: bridges`（比如水平悬臂，
+   底面天生朝下），检查器会知道这不是设计缺陷
 
 ```sculta
 units("mm")
