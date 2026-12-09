@@ -2,6 +2,7 @@ units("mm")
 # 刻漏浮子 —— 中空浮筒 + 立杆 + 一排棘齿
 #
 # expect: float
+# deliver: bambu_p1s, PLA
 #
 # 参数：
 #   r_out    浮筒外径半径，7.2（在 Ø15 导流孔里滑动，单边 0.3mm）

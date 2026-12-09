@@ -11,6 +11,7 @@ units("mm")
 #   slot_l  安装长圆孔长度
 #
 # expect: plate
+# deliver: bambu_p1s, PLA
 # 技巧：中心孔必须比风扇螺丝孔圈大，否则孔会开在通风口里；
 #       安装长圆孔留在四角，给风扇留出旋转空间。
 

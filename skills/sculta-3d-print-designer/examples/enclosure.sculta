@@ -12,6 +12,7 @@ units("mm")
 #   screw_d     螺丝过孔，M2.5 用 2.8
 #
 # expect: body, lid
+# deliver: bambu_p1s, PLA
 # 技巧：盒体和盖子是两个独立命名部件，用 --scene 一起导出到同一个 3MF；
 #       盖沿比盒口每边小 clearance，否则装不进；
 #       螺柱用 cyl(ro, h) 减去 cyl(ri, h)，保证是通孔；

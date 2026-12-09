@@ -2,6 +2,7 @@ units("mm")
 # 刻漏框架 —— 底座 + 立板 + 斜面楔形托板 + 棘爪
 #
 # expect: frame
+# deliver: bambu_p1s, PLA
 # expect-dfm: bridges
 #
 # 参数：

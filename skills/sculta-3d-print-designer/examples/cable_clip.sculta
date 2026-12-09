@@ -1,5 +1,7 @@
 units("mm")
 # 线缆卡槽（沉底式，走线压条）
+# expect: clip
+# deliver: bambu_p1s, PLA
 #
 # 参数：
 #   cable_d   被夹线缆直径，6mm

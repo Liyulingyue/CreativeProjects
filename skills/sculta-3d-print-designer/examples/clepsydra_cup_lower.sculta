@@ -2,6 +2,7 @@ units("mm")
 # 刻漏受水壶（下壶）—— 带中央导流孔，浮子在里面上下
 #
 # expect: cup
+# deliver: bambu_p1s, PLA
 #
 # 参数：
 #   r_out    外径半径，32
