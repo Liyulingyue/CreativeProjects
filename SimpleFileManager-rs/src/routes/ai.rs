@@ -774,7 +774,8 @@ fn default_skills_state() -> Value {
             "write_file": {"enabled": true, "executable": true},
             "create_folder": {"enabled": true, "executable": true},
             "move_file": {"enabled": true, "executable": true},
-            "delete_file": {"enabled": true, "executable": true}
+            "delete_file": {"enabled": true, "executable": true},
+            "copy_file": {"enabled": true, "executable": true}
         }
     })
 }
