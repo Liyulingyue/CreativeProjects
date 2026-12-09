@@ -1,0 +1,37 @@
+units("mm")
+# 80/120mm 风扇减震安装板
+#
+# 参数（改上面这几个标量就能换尺寸）：
+#   fan     风扇标称尺寸，40 / 60 / 80 / 120
+#   thick   板厚，3mm
+#   bore    中心过孔直径（= fan - 8，风扇自身开口约 fan - 7.5）
+#   pitch   风扇螺丝孔中心距（= fan - 17）
+#   hd      风扇螺丝孔直径（M3 用 3.3）
+#   slot_w  安装长圆孔宽度（M4 用 4.3）
+#   slot_l  安装长圆孔长度
+#
+# expect: plate
+# 技巧：中心孔必须比风扇螺丝孔圈大，否则孔会开在通风口里；
+#       安装长圆孔留在四角，给风扇留出旋转空间。
+
+fan = 80
+thick = 3
+bore = fan - 8
+pitch = fan - 17
+hd = 3.3
+slot_w = 4.3
+slot_l = 10
+
+off = pitch / 2
+hz = thick / 2
+fan_holes = [(-off,-off,hz), (off,-off,hz), (off,off,hz), (-off,off,hz)]
+
+# 四角安装长圆孔，斜着切（45°），四个角各一条
+corner = fan / 2 - 7
+slots = [(-corner,-corner,hz), (corner,-corner,hz), (corner,corner,hz), (-corner,corner,hz)]
+
+plate = box(fan, fan, thick, z0=0)
+  | cut(cyl(bore/2, thick + 10), at=[(0,0,hz)])
+  | cut(cyl(hd/2, thick + 10), at=fan_holes)
+  | cut(box(slot_l, slot_w, thick + 10, z0=0) | rot(0,0,45), at=slots)
+  | bevel(outer_rim, 0.8, segs=2)

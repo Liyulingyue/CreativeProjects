@@ -1,0 +1,35 @@
+units("mm")
+# 文字铭牌（凸字标牌）
+#
+# 参数：
+#   text      要打印的字
+#   h         字高，10mm
+#   relief    字的凸起高度，1.5mm（FDM 建议 ≥0.8mm，小字会更糊）
+#   plate_w   底板宽
+#   plate_d   底板高
+#   plate_t   底板厚，2mm
+#   r         底板圆角
+#
+# expect: tag
+# 技巧：字是凸起在底板上的，不是凹槽 —— 凹槽在 FDM 上要靠底面，
+#       小字很容易糊成一团；凸起只需要一次走刀，辨识度高得多；
+#       relief 小于 0.6mm 时切片器可能直接忽略它；
+#       Sculta-Pipe 脚本里读不到文字的实际宽度（section/features 只把
+#       结果打印出来，不返回可参与运算的数），所以底板尺寸是参数，
+#       由 checks/selftest.py 读观测里的 bbox 来验证字没超出底板。
+
+text = "SCULTA"
+h = 10
+relief = 1.5
+plate_w = 60
+plate_d = 20
+plate_t = 2
+r = 3
+
+_letters = text3d(text, height=h, depth=relief)
+  | align(x, center, 0)
+  | align(y, center, 0)
+
+tag = box(plate_w, plate_d, plate_t, z0=0)
+  | bevel(vertical, r, segs=3)
+  | add(_letters | move(0, 0, plate_t))

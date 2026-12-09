@@ -1,0 +1,41 @@
+units("mm")
+# 线缆卡槽（沉底式，走线压条）
+#
+# 参数：
+#   cable_d   被夹线缆直径，6mm
+#   groove_r  卡槽刀具半径，6mm
+#   groove_d  刀具圆心高出槽顶的距离，2mm
+#   base_w    底座宽
+#   base_d    底座进深
+#   base_t    底座厚
+#   saddle_d  卡槽体进深
+#   saddle_h  卡槽体高
+#   screw_d   底座螺丝孔，M3 用 3.3
+#
+# 技巧：槽口朝上，不要朝侧面 —— 侧面开口的环下半圈是悬垂，
+#       还得加支撑；朝上的槽整个是竖直面，零悬垂；
+#       刀具圆心放在槽顶之上，槽口才有宽度，圆心正好在槽顶的话
+#       开口宽度会退化成 0；
+#       槽底到槽顶 = groove_r - groove_d，别忘了下面还要留实料；
+#       卡槽体要往底座里沉一点，两块正好共面相加会得到非流形结果。
+
+cable_d = 6
+groove_r = 6
+groove_d = 2
+base_w = 24
+base_d = 22
+base_t = 3
+saddle_d = 10
+saddle_h = 9
+screw_d = 3.3
+
+sink = 1
+cz = base_t + saddle_h + groove_d
+
+_base = box(base_w, base_d, base_t, z0=0)
+  | cut(cyl(screw_d/2, base_t + 10), at=[(0, -8, base_t/2)])
+
+_saddle = box(base_w, saddle_d, saddle_h, z0=base_t - sink)
+  | cut(cyl(groove_r, saddle_d + 20, axis=y, at=[(0, 0, cz)]))
+
+clip = _base | add(_saddle)

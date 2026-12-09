@@ -1,0 +1,44 @@
+units("mm")
+# 通风格栅面板
+#
+# 参数：
+#   w, h    面板外形
+#   thick   板厚，2mm
+#   rows    横向槽数量
+#   slot_w  槽宽，4mm
+#   slot_h  槽高
+#   gap     槽之间的筋宽，3mm（不能低于 0.84mm 的最小壁厚）
+#   r       外形圆角
+#   holes   四角安装孔中心距（M4 用 88）
+#
+# expect: panel
+# 技巧：这是最容易做出「看着对、印不出来」的件 —— 筋太窄会被切片器
+#       当成噪声，槽太密会顶到分辨率极限。gap 必须 ≥ 2.5mm。
+
+w = 120
+h = 80
+thick = 2
+rows = 8
+slot_w = 4
+slot_h = 60
+gap = 3
+r = 6
+holes = 88
+hd = 4.3
+
+hz = thick / 2
+pitch = slot_w + gap
+span = rows * pitch - gap
+x0 = -span / 2
+
+# 槽从下往上排，每一行都从中间挖穿
+slots = [(x0 + i * pitch, 0, hz) for i in range(rows)]
+
+# 四角安装孔
+hoff = holes / 2
+screws = [(-hoff,-hoff,hz), (hoff,-hoff,hz), (hoff,hoff,hz), (-hoff,hoff,hz)]
+
+panel = box(w, h, thick, z0=0)
+  | bevel(vertical, r, segs=4)
+  | cut(box(slot_w, slot_h, thick + 10, z0=0), at=slots)
+  | cut(cyl(hd/2, thick + 10), at=screws)

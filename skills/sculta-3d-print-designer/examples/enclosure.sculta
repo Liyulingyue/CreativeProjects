@@ -1,0 +1,52 @@
+units("mm")
+# 带公差盖的电子盒（两件套）
+#
+# 参数：
+#   w, d, h     外形
+#   wall        壁厚，2mm
+#   floor       底板厚，2mm
+#   lid_t       盖板厚，2.5mm
+#   clearance   盖子插进盒口的间隙，0.3mm（FDM 单喷嘴建议 0.2~0.4）
+#   boss_d      螺柱外径，7mm
+#   boss_h      螺柱高
+#   screw_d     螺丝过孔，M2.5 用 2.8
+#
+# expect: body, lid
+# 技巧：盒体和盖子是两个独立命名部件，用 --scene 一起导出到同一个 3MF；
+#       盖沿比盒口每边小 clearance，否则装不进；
+#       螺柱用 cyl(ro, h) 减去 cyl(ri, h)，保证是通孔；
+#       Sculta 的列表会自动做布尔并，所以四个螺柱可以一次 add 进去。
+
+w = 60
+d = 40
+h = 20
+wall = 2
+floor = 2
+lid_t = 2.5
+clearance = 0.3
+boss_d = 7
+boss_h = 6
+screw_d = 2.8
+
+def boss(x, y) = cyl(boss_d/2, boss_h, z0=floor)
+  | cut(cyl(screw_d/2, boss_h + 2, z0=floor))
+  | move(x, y, floor)
+
+boff_x = w/2 - wall - boss_d/2 - 1
+boff_y = d/2 - wall - boss_d/2 - 1
+
+# ---- 盒体：底 + 四壁，留一个开口 ----
+body = box(w, d, h, z0=0)
+  | shell(wall, open_top=true)
+  | cut(box(w - 2*wall, d - 2*wall, floor + 1, z0=0))
+  | add(boss(-boff_x, -boff_y))
+  | add(boss( boff_x, -boff_y))
+  | add(boss( boff_x,  boff_y))
+  | add(boss(-boff_x,  boff_y))
+
+# ---- 盖：板 + 插进盒口的裙边 ----
+lip_w = w - 2*wall - 2*clearance
+lip_d = d - 2*wall - 2*clearance
+lip_h = 4
+lid = box(w, d, lid_t, z0=0)
+  | add(box(lip_w, lip_d, lip_h, z0=lid_t))
