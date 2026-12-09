@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -171,6 +172,71 @@ def t_interference_sweep_measures_a_push() -> None:
     assert worst >= 3.5, f"算出来的让位量不对: {worst}"
     assert sweep.only_pushes_out(), "把正常的顶开误判成夹死"
     assert sweep.teeth() >= 1, "没数出被顶开的区段"
+
+
+def _accepted_functions() -> set[str]:
+    """问出工具当前认识的所有函数名。
+
+    故意调用一个不存在的函数，报错信息里会列出全部可用函数。
+    这是唯一能拿到"权威函数集"的办法 —— 上游文档和本 skill 的速查表
+    都可能落后于实际实现。
+    """
+    proc = subprocess.run(
+        sculta.find_sculta() + ["eval", "--strict", "--json"],
+        input='units("mm")\nzz = zzz_unknown_fn_probe(1)\n',
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    m = re.search(r"accepted:\s*([a-z0-9_, ]+)", proc.stdout)
+    assert m, "问不出可用函数列表，报错信息变了？"
+    return {x.strip() for x in m.group(1).split(",") if x.strip()}
+
+
+def t_documented_functions_all_exist() -> None:
+    """速查表里写的函数必须真的存在；写着"没有"的必须真的没有。
+
+    这条测试是这张表的护栏。本 skill 自己的原则是"文档是快照、
+    源码才是 ground truth" —— 那就得有人盯着快照别漂。
+    """
+    doc = (Path(__file__).resolve().parent.parent / "references" / "sculta-pipe.md")
+    text = doc.read_text(encoding="utf-8")
+    accepted = _accepted_functions()
+
+    # 只查语言本身那一段；后面 MCP 模式里的工具名不是 Sculta-Pipe 函数
+    lang = text.split("## MCP 模式")[0]
+
+    # 1. 正文里写成 `name(` 的，必须都在
+    called = set(re.findall(r"`([a-z_][a-z0-9_]*)\(", lang))
+    missing = sorted(called - accepted)
+    assert not missing, f"速查表写了不存在的函数: {missing}"
+
+    # 2. "可用函数"那一行里的，必须都在
+    m = re.search(r"\*\*可用函数\*\*：`([^`]+)`", lang)
+    assert m, "速查表里找不到「可用函数」那一行"
+    usable = {x.strip() for x in m.group(1).split() if x.strip()}
+    bad = sorted(usable - accepted)
+    assert not bad, f"速查表说可用的函数其实不存在: {bad}"
+
+    # 2b. "常量"那一行里的，必须真的能求值
+    mc = re.search(r"\*\*常量\*\*：`([^`]+)`", lang)
+    assert mc, "速查表里找不到「常量」那一行"
+    for const in (x.strip() for x in mc.group(1).split()):
+        proc = subprocess.run(
+            sculta.find_sculta() + ["eval", "--strict", "--json"],
+            input=f'units("mm")\np = box({const}, 4, 2, z0=0)\n',
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert '"ok":true' in proc.stdout.replace(" ", ""), f"常量 {const} 求不出值"
+
+    # 3. "没有"那一行里的，必须真的不存在
+    m2 = re.search(r"\*\*没有\*\*[^`]*`([^`]+)`", lang)
+    assert m2, "速查表里找不到「没有」那一行"
+    absent = {x.strip() for x in m2.group(1).split() if x.strip()}
+    still_there = sorted(absent & accepted)
+    assert not still_there, f"速查表说不存在的函数其实还在: {still_there}"
 
 
 def main() -> int:
