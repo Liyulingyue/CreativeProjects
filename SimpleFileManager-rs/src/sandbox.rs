@@ -78,7 +78,9 @@ pub async fn run_command(
     let data_path = data_dir
         .canonicalize()
         .unwrap_or_else(|_| data_dir.to_path_buf());
-    let relative_cwd = cwd_path.strip_prefix(&root_path).unwrap_or(std::path::Path::new(""));
+    let relative_cwd = cwd_path
+        .strip_prefix(&root_path)
+        .unwrap_or(std::path::Path::new(""));
     let cwd_string = if relative_cwd.as_os_str().is_empty() {
         "/storage".to_string()
     } else {
@@ -135,7 +137,11 @@ pub async fn run_command(
         root_path.to_string_lossy().to_string(),
         "/storage".into(),
         "--tmpfs".into(),
-        if data_in_sandbox.is_empty() { "/storage/.simplefilemanager".to_string() } else { data_in_sandbox.clone() },
+        if data_in_sandbox.is_empty() {
+            "/storage/.simplefilemanager".to_string()
+        } else {
+            data_in_sandbox.clone()
+        },
         "--proc".into(),
         "/proc".into(),
         "--dev".into(),
@@ -223,12 +229,27 @@ mod tests {
         let out = run_command(&root, &data, "echo sandbox-ok", "", 10)
             .await
             .expect("sandbox should run");
-        println!("sandbox output: {out}");
         assert_eq!(out.get("exit_code").and_then(|v| v.as_i64()), Some(0));
         assert!(out
             .get("stdout")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .contains("sandbox-ok"));
+
+        let hidden = run_command(
+            &root,
+            &data,
+            "test ! -e /storage/.simplefilemanager && echo hidden",
+            "",
+            10,
+        )
+        .await
+        .expect("sandbox should run");
+        assert_eq!(hidden.get("exit_code").and_then(|v| v.as_i64()), Some(0));
+        assert!(hidden
+            .get("stdout")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("hidden"));
     }
 }

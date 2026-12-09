@@ -152,8 +152,8 @@ POST /api/agent/chat/abort
 
 `run_command` 用 bubblewrap 运行：
 
-- 存储根可读写
-- `.simplefilemanager/`（数据库、auth、设置）被 tmpfs 遮住
+- 存储根挂载在 `/storage`，可读写
+- `/storage/.simplefilemanager/`（数据库、auth、设置）被 tmpfs 遮住
 - `data/.simplefilemanager/skills/` 只读挂载到 `/skills`
 - 网络被 unshare
 - 环境变量清空
