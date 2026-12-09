@@ -57,21 +57,31 @@ def check_example(ex: _discover.Example) -> list[str]:
 
     # --- 打印可行性（逐件）---
     if _HAS_PRINT:
+        waived = set(ex.expects_dfm())
         with tempfile.TemporaryDirectory() as td:
             parts = list(expected) or list(obs.parts)
             for part in parts:
                 stl = Path(td) / f"{ex.name}_{part}.stl"
                 sculta.run_eval(ex.path, out=stl, only=part)
                 report = sculta.print_check(stl)
+                failed = [
+                    k for k, v in report.get("checks", {}).items() if v != "pass"
+                ]
                 if not report.get("printable", False):
-                    failed = [
-                        k for k, v in report.get("checks", {}).items() if v != "pass"
-                    ]
-                    issues = report.get("issues", [])
-                    detail = "; ".join(
-                        f"{i.get('check')}: {i.get('message')}" for i in issues[:3]
+                    hard = [k for k in failed if k not in waived]
+                    if hard:
+                        issues = report.get("issues", [])
+                        detail = "; ".join(
+                            f"{i.get('check')}: {i.get('message')}" for i in issues[:3]
+                        )
+                        problems.append(
+                            f"DFM 判 {part} 不可打印 (失败项 {hard}) {detail}"
+                        )
+                elif waived:
+                    print(
+                        f"        note: {part} 需要支撑，已在配方里声明豁免 "
+                        f"{sorted(waived)}"
                     )
-                    problems.append(f"DFM 判 {part} 不可打印 (失败项 {failed}) {detail}")
 
     return problems
 
@@ -105,6 +115,15 @@ def main() -> int:
         return 1
     extra = "" if _HAS_PRINT else "  (sculta-print 未安装，跳过 DFM 审计)"
     print(f"all recipe checks passed ({len(examples)}){extra}")
+
+    # 装配检查：机构对不对，逐件检查是看不出来的
+    from checks import clepsydra_assembly  # noqa: E402
+
+    print()
+    print("刻漏装配检查")
+    print("-" * 70)
+    if clepsydra_assembly.main() != 0:
+        return 1
     return 0
 
 

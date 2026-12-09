@@ -9,6 +9,8 @@ __pycache__/
 .venv/
 .env
 references/
+# 但 skill 里的 references/ 是 skill 规范的一部分，必须进版本库
+!skills/*/references/
 .agents/
 .zcode/
 

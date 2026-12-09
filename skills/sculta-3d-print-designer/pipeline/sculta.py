@@ -301,7 +301,10 @@ def run_eval(
         cmd += ["--draw", str(draw)]
 
     path = Path(script)
-    if path.is_file():
+    if isinstance(script, str) and ("\n" in script or len(script) > 4096):
+        # 明显是脚本文本而不是路径
+        source = script
+    elif path.is_file():
         source = path.read_text(encoding="utf-8")
     else:
         source = str(script)
@@ -327,12 +330,12 @@ def run_lint(script: str | Path, *, unit: str | None = None) -> dict:
     cmd = find_sculta() + ["lint", "--json"]
     if unit:
         cmd += ["--unit", unit]
-    path = Path(script)
-    if path.is_file():
-        cmd.append(str(path))
+    if isinstance(script, str) and ("\n" in script or len(script) > 4096):
+        proc = _run(cmd, stdin=script)
+    elif Path(script).is_file():
+        cmd.append(str(script))
         proc = _run(cmd)
     else:
-        cmd.append("-")
         proc = _run(cmd, stdin=str(script))
     return _parse_json(proc)
 

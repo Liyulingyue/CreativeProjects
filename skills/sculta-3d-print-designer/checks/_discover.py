@@ -22,6 +22,7 @@ from pathlib import Path
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
 
 _EXPECT_RE = re.compile(r"^\s*#\s*expect:\s*(.+?)\s*$", re.MULTILINE)
+_EXPECT_DFM_RE = re.compile(r"^\s*#\s*expect-dfm:\s*(.+?)\s*$", re.MULTILINE)
 
 
 @dataclass
@@ -39,6 +40,21 @@ class Example:
     def expects(self) -> tuple[str, ...]:
         """从头部标注里解析出期望的部件名。"""
         m = _EXPECT_RE.search(self.source)
+        if not m:
+            return ()
+        return tuple(x.strip() for x in m.group(1).split(",") if x.strip())
+
+    def expects_dfm(self) -> tuple[str, ...]:
+        """从头部标注里解析出 DFM 审计可以豁免的检查项。
+
+        ``# expect-dfm: support`` 表示"这个件合法地需要支撑"，
+        于是 bridges 这项的失败不算问题 —— 但其它项该失败还得失败。
+
+        什么东西会合法地需要支撑？水平悬臂。它底面天生朝下，
+        1.5mm 厚的薄片悬臂在切片器里给一点支撑很正常，
+        不该被当成设计缺陷。
+        """
+        m = _EXPECT_DFM_RE.search(self.source)
         if not m:
             return ()
         return tuple(x.strip() for x in m.group(1).split(",") if x.strip())
