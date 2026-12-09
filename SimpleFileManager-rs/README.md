@@ -36,6 +36,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | 上下文预算与自动摘要压缩 | ✅ |
 | 内置技能（整理 / 去重 / 摘要 / 找旧文件） | ✅ |
 | 自定义技能 / 资源文件 / ZIP 导入 | ✅ |
+| Bash 沙箱（`run_command` + bwrap） | ✅ |
 | 计划审批（创建 / 批准 / 驳回 / 执行 / 日志） | ✅ 基础版 |
 | 知识日报（生成 / 列表 / 查看） | ✅ 基础版 |
 | 目录快照与对比 | ✅ 基础版 |
@@ -47,7 +48,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 ### 还没做 / 下一步
 
 - **图片索引 / OCR 不做时间窗口调度**：两者都在外部服务里跑，不占本机推理资源；保留手动「开始索引 / 开始识别」即可。
-- **`run_command` 沙箱**：有意没有移植。没有 bwrap 边界时，不给模型执行 shell 的能力。
+- **Bash 沙箱依赖系统 bubblewrap**：Ubuntu 24.04 需要安装仓库里的 `deploy/apparmor.d/bwrap` profile；没有它时 `run_command` 会拒绝执行，不会无沙箱运行。
 - **自动日报调度**：手动生成已可用，定时/间隔调度未接。
 - **索引监听**：当前是轮询扫描；`notify` 文件系统事件监听待接。
 - **旧数据迁移工具**：SQLite schema 是新的统一 `app.db`，旧 Python 版的 `users.db` / `shares.db` / `versions.db` 等还没有导入脚本。
@@ -89,6 +90,12 @@ Rust axum :8080 ── 内嵌 React 静态资源
 - Rust 1.85+（开发时用 1.92）
 - Node 20+（只用于构建前端）
 - Linux 部署建议装 `poppler-utils`（PDF 文本抽取 / OCR 页渲染）
+- `run_command` 需要 `bubblewrap`；Ubuntu 24.04 还要装仓库里的 AppArmor profile：
+  ```bash
+  sudo apt install bubblewrap
+  sudo cp deploy/apparmor.d/bwrap /etc/apparmor.d/bwrap
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap
+  ```
 - Windows 开发可选装 poppler；没有时 PDF 会回退到纯 Rust 抽取器
 
 ### 本地构建

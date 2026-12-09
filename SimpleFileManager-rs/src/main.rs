@@ -10,6 +10,7 @@ mod files;
 mod models;
 mod permissions;
 mod routes;
+mod sandbox;
 mod search;
 mod settings;
 mod shares;

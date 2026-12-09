@@ -1,0 +1,20 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# Ubuntu 24.04 restricts unprivileged user namespaces. bubblewrap needs
+# them, and `attach_disconnected` is required while it sets up uid_map.
+# The profile is scoped to /usr/bin/bwrap; bwrap itself still enforces
+# the filesystem/network/pid boundaries for the command it runs.
+profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {
+  userns,
+  capability,
+  mount,
+  umount,
+  pivot_root,
+  file,
+  network,
+  unix,
+  signal,
+  ptrace,
+  dbus,
+}
