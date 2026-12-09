@@ -14,7 +14,8 @@ units("mm")
 #   seat_r   下壶定位凹坑半径，32.5
 #   leaf_z   棘爪下沿高度，60
 #   leaf_t   棘爪厚度，1.5
-#   leaf_h   棘爪高度，8
+#   leaf_h   棘爪根部高度，8
+#   leaf_tip_h 棘爪尖端高度，2（必须比齿薄，否则弹不回来）
 #   leaf_len 棘爪伸出长度，33
 #   cup_y    上壶中心 Y 偏移，26（要避开正中间的立杆）
 #   wedge_w  楔形宽，56
@@ -46,6 +47,7 @@ seat_r = 32.5
 leaf_z = 60
 leaf_t = 1.5
 leaf_h = 8
+leaf_tip_h = 2
 leaf_len = 33
 cup_y = 26
 wedge_w = 56
@@ -72,5 +74,13 @@ frame = frame | add(extrude2d(seat_profile, z0=0, z1=12)
                     | rot(90, 0, 90) | move(-2, 0, 0))
 
 # ---- 棘爪：水平悬臂，尖端在 x=3（贴着立杆），y 从 0 到 33 ----
-frame = frame | add(box(leaf_t, leaf_len, leaf_h, z0=leaf_z)
-                    | move(2.98 + leaf_t/2, 33 - leaf_len/2, 0))
+# 棘爪必须是**根部厚、尖端薄**的刀形，不是等截面的板：
+# 立杆的齿从下面扫过去的时候，齿会卡在棘爪的厚度范围内，
+# 棘爪就得一直被顶开不放 —— "啪"就变成"嗡"，一次都不响。
+# 尖端只留 2mm 高，齿一过顶点棘爪就能弹回来。
+# 单独命名成 _leaf：装配检查要把它单独拿出来，量它被立杆推开多少。
+leaf_profile = [(0, leaf_z), (leaf_len + 3, leaf_z),
+                (leaf_len + 3, leaf_z + leaf_h), (0, leaf_z + leaf_tip_h)]
+_leaf = extrude2d(leaf_profile, z0=0, z1=leaf_t)
+          | rot(90, 0, 90) | move(2.98, 0, 0)
+frame = frame | add(_leaf)

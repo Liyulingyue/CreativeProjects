@@ -53,8 +53,9 @@ cp target/release/sculta-print ~/.local/bin/
 | `clepsydra_*`（四件套） | **完整机构**：上壶滴水 → 下壶接水 → 浮子上升 → 棘齿顶开棘爪 → 啪 |
 
 刻漏那套是这 skill 的能力上限演示：四个零件全部通过 DFM 审计，
-装配间隙全部用 `clearance()` 验过，设计推理写在
-`references/clepsydra.md`。
+装配间隙用 `clearance()` 验过，**机构运动过程也扫掠验证过**
+（立杆走完整程，量棘爪被顶开多少、弹回几次），
+设计推理写在 `references/clepsydra.md`。
 
 ## 文档
 
