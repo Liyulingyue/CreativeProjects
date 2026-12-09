@@ -31,20 +31,24 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | 重复文件检测与一键清理 | ✅ |
 | 外接 LLM / Embedding / 图片 Embedding / OCR 客户端 | ✅ |
 | RAG 检索问答（非流式 + SSE） | ✅ |
-| Agent 对话 + 工具循环（列目录/读文件/找文件/搜内容/提交计划） | ✅ 基础版 |
+| Agent 对话 + 工具循环（9 个基础工具 + 技能写工具） | ✅ |
+| Agent 真流式输出 / 停止并保存半截回答 | ✅ |
+| 上下文预算与自动摘要压缩 | ✅ |
+| 内置技能（整理 / 去重 / 摘要 / 找旧文件） | ✅ |
+| 自定义技能 / 资源文件 / ZIP 导入 | ✅ |
 | 计划审批（创建 / 批准 / 驳回 / 执行 / 日志） | ✅ 基础版 |
 | 知识日报（生成 / 列表 / 查看） | ✅ 基础版 |
 | 目录快照与对比 | ✅ 基础版 |
 | 前端内嵌进二进制 | ✅ |
 | API Token 调用说明（[docs/api-tokens.md](docs/api-tokens.md)） | ✅ |
+| Agent / 技能说明（[docs/agent-skills.md](docs/agent-skills.md)） | ✅ |
 | 单容器 Docker 部署 | ✅ |
 
 ### 还没做 / 下一步
 
-- **Agent 工具循环的细节**：基础循环已经接上，但还没有上下文压缩、逐 token 流式、abort 落盘；模型每步的工具选择质量取决于外接 LLM。
 - **图片索引的调度**：`images/index/start` 已经能后台扫描并调用外部图片 embedding；还没有按时间窗口调度、和对话抢占 CPU 的租约。
 - **OCR 的调度**：`ocr/start` 已经能扫图片和 PDF（poppler 逐页渲染）并调用外部 OCR；还没有按时间窗口调度和“照片要不要认”的开关过滤。
-- **Skills / 沙箱命令**：`/api/skills` 目前返回空状态；`run_command` 沙箱未移植。
+- **`run_command` 沙箱**：有意没有移植。没有 bwrap 边界时，不给模型执行 shell 的能力。
 - **自动日报调度**：手动生成已可用，定时/间隔调度未接。
 - **索引监听**：当前是轮询扫描；`notify` 文件系统事件监听待接。
 - **旧数据迁移工具**：SQLite schema 是新的统一 `app.db`，旧 Python 版的 `users.db` / `shares.db` / `versions.db` 等还没有导入脚本。

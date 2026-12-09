@@ -4,9 +4,9 @@ use crate::models::*;
 use crate::state::AppState;
 use crate::util::*;
 use axum::body::Body;
-use axum::extract::{Extension, Path as AxumPath, Query, State};
+use axum::extract::{Extension, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bytes::Bytes;
 use futures_util::stream;
@@ -736,7 +736,40 @@ fn skills_state_path(state: &AppState) -> std::path::PathBuf {
 fn default_skills_state() -> Value {
     json!({
         "master": false,
-        "skills": {},
+        "skills": {
+            "organize": {
+                "id": "organize",
+                "label": "整理文件",
+                "description": "按类型、日期整理杂乱的目录",
+                "instruction": "整理文件的方法：\n1. 先用 list_directory 看清目录结构\n2. 按文件类型或修改日期分组（图片、文档、视频等）\n3. 必要时用 create_folder 创建子目录\n4. 用 move_file 把文件移入对应目录\n5. 每一步都告诉用户你做了什么\n永远不要未经用户确认就删除任何文件。",
+                "enabled": true,
+                "builtin": true
+            },
+            "deduplicate": {
+                "id": "deduplicate",
+                "label": "去重清理",
+                "description": "找出重复文件并清理多余副本",
+                "instruction": "去重的方法：\n1. 用 list_directory 或 search_content 扫描目录\n2. 用 file_info 对比大小和修改时间\n3. 列出重复文件让用户确认\n4. 确认后用 delete_file 删除多余副本\n删除前必须得到用户明确同意。",
+                "enabled": true,
+                "builtin": true
+            },
+            "summarize": {
+                "id": "summarize",
+                "label": "内容摘要",
+                "description": "总结一个文件或目录的内容",
+                "instruction": "总结内容的方法：\n1. 先 list_directory 了解目录下有哪些文件\n2. read_file 读取关键文件\n3. 用简洁的中文给用户一个总结",
+                "enabled": true,
+                "builtin": true
+            },
+            "find_old": {
+                "id": "find_old",
+                "label": "旧文件搜寻",
+                "description": "按时间、名称等条件搜寻老旧文件",
+                "instruction": "找旧文件的方法：\n1. 用 list_directory 或 search_content 缩小范围\n2. 用 file_info 查看修改时间\n3. 帮用户定位很久没动过的文件或特定时间段的文件\n按修改时间排序展示结果。",
+                "enabled": false,
+                "builtin": true
+            }
+        },
         "tools": {
             "write_file": {"enabled": true, "executable": true},
             "create_folder": {"enabled": true, "executable": true},
@@ -758,13 +791,17 @@ fn load_skills_state(state: &AppState) -> Value {
     if !value.get("skills").is_some() {
         value["skills"] = json!({});
     }
+    if let Some(builtins) = defaults["skills"].as_object() {
+        for (id, skill) in builtins {
+            if value["skills"].get(id).is_none() {
+                value["skills"][id] = skill.clone();
+            }
+        }
+    }
     if !value.get("tools").is_some() {
         value["tools"] = defaults["tools"].clone();
-    } else {
-        for (name, tool) in defaults["tools"]
-            .as_object()
-            .unwrap_or(&serde_json::Map::new())
-        {
+    } else if let Some(tools) = defaults["tools"].as_object() {
+        for (name, tool) in tools {
             if value["tools"].get(name).is_none() {
                 value["tools"][name] = tool.clone();
             }
@@ -811,9 +848,42 @@ fn skill_json(id: &str, skill: &Value) -> Value {
         "description": skill.get("description").and_then(|v| v.as_str()).unwrap_or(""),
         "instruction": skill.get("instruction").and_then(|v| v.as_str()).unwrap_or(""),
         "enabled": skill.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-        "builtin": false,
-        "source": "inline",
+        "builtin": skill.get("builtin").and_then(|v| v.as_bool()).unwrap_or(false),
+        "source": if skill.get("builtin").and_then(|v| v.as_bool()).unwrap_or(false) { "builtin" } else { "inline" },
     })
+}
+
+fn enabled_skill_instructions(state: &AppState) -> String {
+    if !skills_master_enabled(state) {
+        return String::new();
+    }
+    let value = load_skills_state(state);
+    let mut parts = Vec::new();
+    if let Some(skills) = value.get("skills").and_then(|v| v.as_object()) {
+        for (id, skill) in skills {
+            let enabled = skill
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let instruction = skill
+                .get("instruction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if enabled && !instruction.trim().is_empty() {
+                let label = skill.get("label").and_then(|v| v.as_str()).unwrap_or(id);
+                parts.push(format!(
+                    "【{label}】
+{instruction}"
+                ));
+            }
+        }
+    }
+    let text = parts.join(
+        "
+
+",
+    );
+    text.chars().take(8000).collect()
 }
 
 pub async fn agent_tools(Extension(_user): Extension<AuthUser>) -> Json<Value> {
@@ -873,6 +943,46 @@ pub async fn agent_tools(Extension(_user): Extension<AuthUser>) -> Json<Value> {
             }
         },
         {
+            "name": "semantic_search",
+            "risk_label": "只读",
+            "display": {
+                "title": "语义检索",
+                "summary": "按意思找文件，而不只是关键词",
+                "risk": "read",
+                "params": {"query": "要查找的意思", "top_k": "返回条数"}
+            }
+        },
+        {
+            "name": "file_info",
+            "risk_label": "只读",
+            "display": {
+                "title": "文件信息",
+                "summary": "查看文件大小、修改时间、类型",
+                "risk": "read",
+                "params": {"path": "文件路径"}
+            }
+        },
+        {
+            "name": "search_images",
+            "risk_label": "只读",
+            "display": {
+                "title": "以文搜图",
+                "summary": "用一句话描述要找的图片",
+                "risk": "read",
+                "params": {"query": "图片描述", "top_k": "返回条数"}
+            }
+        },
+        {
+            "name": "find_similar_images",
+            "risk_label": "只读",
+            "display": {
+                "title": "找相似图片",
+                "summary": "找和某张图片相似的其他图片",
+                "risk": "read",
+                "params": {"path": "参考图片路径", "top_k": "返回条数"}
+            }
+        },
+        {
             "name": "submit_plan",
             "risk_label": "需审批",
             "display": {
@@ -900,23 +1010,135 @@ pub struct AgentRequest {
     pub provider_id: Option<String>,
 }
 
-fn build_history(state: &AppState, session_id: &str) -> AppResult<Vec<Value>> {
+fn estimate_tokens(text: &str) -> usize {
+    let mut cjk = 0usize;
+    let mut other = 0usize;
+    for ch in text.chars() {
+        if (ch as u32) >= 0x2E80 {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    other / 4 + cjk + 1
+}
+
+fn estimate_messages_tokens(messages: &[Value]) -> usize {
+    messages
+        .iter()
+        .map(|message| {
+            let content = message
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let tool_calls = message
+                .get("tool_calls")
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            estimate_tokens(content) + estimate_tokens(&tool_calls)
+        })
+        .sum()
+}
+
+async fn summarize_older(
+    state: &AppState,
+    provider: Option<crate::state::LlmConfig>,
+    older: &[Value],
+) -> String {
+    let text = older
+        .iter()
+        .map(|message| {
+            let role = message
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("user");
+            let content = message
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            format!("{role}: {content}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(12_000)
+        .collect::<String>();
+    let body = json!({
+        "messages": [
+            {"role": "system", "content": "把下面的对话压缩成一段简洁的工作记忆。保留用户目标、已确认的决定、已做过的操作和未完成的事项。不要编造。"},
+            {"role": "user", "content": text}
+        ],
+        "temperature": 0.2,
+    });
+    match crate::ai::chat_completion_value(state, body, provider).await {
+        Ok(result) => result
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(2000)
+            .collect(),
+        Err(_) => format!("（较早的 {} 条对话已省略）", older.len()),
+    }
+}
+
+async fn build_history(
+    state: &AppState,
+    session_id: &str,
+    provider: Option<crate::state::LlmConfig>,
+) -> AppResult<Vec<Value>> {
     let messages = messages_for(state, session_id)?;
-    let mut out = vec![json!({
-        "role": "system",
-        "content": "你是一个本地文件管理助手。回答要简洁；涉及删除、移动等改动时，先提出计划让用户确认。"
-    })];
-    for message in messages
+    let master = skills_master_enabled(state);
+    let mut system = String::from(
+        "你是一个本地文件管理助手。回答要简洁；涉及删除、移动等改动时，先提出计划让用户确认。",
+    );
+    system.push_str(if master {
+        "\n当前技能总开关已开启：你可以使用写操作工具，但删除/移动前要说明原因；标为「仅计划」的工具必须走 submit_plan。"
+    } else {
+        "\n当前技能总开关已关闭：你只能读取文件；任何修改都请用 submit_plan 提交计划。"
+    });
+    let instructions = enabled_skill_instructions(state);
+    if !instructions.is_empty() {
+        system.push_str("\n\n你可以参考以下技能方法论：\n");
+        system.push_str(&instructions);
+    }
+
+    let mut history: Vec<Value> = messages
         .into_iter()
+        .filter(|message| message.role == "user" || message.role == "assistant")
         .rev()
-        .take(20)
+        .take(100)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
+        .map(|message| json!({"role": message.role, "content": message.content}))
+        .collect();
+
+    let budget = state
+        .settings
+        .get()
+        .max_context_tokens
+        .saturating_sub(4096)
+        .max(1024);
+    let mut out = vec![json!({"role": "system", "content": system})];
+
+    if estimate_messages_tokens(&history) + estimate_messages_tokens(&out) > budget
+        && history.len() > 4
     {
-        if message.role == "user" || message.role == "assistant" {
-            out.push(json!({"role": message.role, "content": message.content}));
-        }
+        let split = history.len() / 2;
+        let older: Vec<Value> = history.drain(..split).collect();
+        let summary = summarize_older(state, provider, &older).await;
+        out.push(json!({
+            "role": "system",
+            "content": format!("工作记忆摘要（较早的对话）：\n{summary}")
+        }));
+    }
+
+    out.extend(history);
+    // If the summary itself is still too large, drop the oldest turns
+    // rather than letting the provider reject the request.
+    while estimate_messages_tokens(&out) > budget && out.len() > 3 {
+        out.remove(1);
     }
     Ok(out)
 }
@@ -982,10 +1204,21 @@ pub async fn agent_chat(
 ) -> AppResult<Json<Value>> {
     let session_id = ensure_session(&state, &user, req.session_id.as_deref())?;
     save_message(&state, &session_id, "user", &req.message, "", json!([]));
-    let mut messages = build_history(&state, &session_id)?;
+    let provider = resolve_llm_config(&state, req.provider_id.as_deref())?;
+    let mut messages = build_history(&state, &session_id, provider.clone()).await?;
     messages.push(json!({"role": "user", "content": req.message}));
     let started = std::time::Instant::now();
-    let answer = crate::ai::chat_text(&state, messages, 0.7).await?;
+    let result = crate::ai::chat_completion_value(
+        &state,
+        json!({"messages": messages, "temperature": 0.7}),
+        provider,
+    )
+    .await?;
+    let answer = result
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     save_message(&state, &session_id, "assistant", &answer, "", json!([]));
     Ok(Json(json!({
         "session_id": session_id,
@@ -1072,6 +1305,63 @@ fn agent_tool_definitions() -> Value {
                     "type": "object",
                     "properties": {"pattern": {"type": "string", "description": "要搜索的文字"}},
                     "required": ["pattern"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "semantic_search",
+                "description": "按语义查找文件。适合“合同”“预算表”这类描述，而不只是精确关键词。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "要查找的意思"},
+                        "top_k": {"type": "integer", "description": "返回条数，默认 5"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "file_info",
+                "description": "查看一个文件或文件夹的大小、修改时间、类型。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string", "description": "路径"}},
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_images",
+                "description": "用一句描述查找图片。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "图片描述"},
+                        "top_k": {"type": "integer", "description": "返回条数，默认 8"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "find_similar_images",
+                "description": "找和某张图片相似的其他图片。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "参考图片路径"},
+                        "top_k": {"type": "integer", "description": "返回条数，默认 8"}
+                    },
+                    "required": ["path"]
                 }
             }
         },
@@ -1178,7 +1468,478 @@ fn skill_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "copy_file",
+                "description": "复制文件或文件夹。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": {"type": "string", "description": "原路径"},
+                        "target": {"type": "string", "description": "目标路径"}
+                    },
+                    "required": ["source", "target"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_skill_files",
+                "description": "列出一个技能包里的资源文件。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "skill_id": {"type": "string", "description": "技能 ID"}
+                    },
+                    "required": ["skill_id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_skill",
+                "description": "读取技能的 SKILL.md 或资源文件。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "skill_id": {"type": "string", "description": "技能 ID"},
+                        "file": {"type": "string", "description": "资源路径，默认 SKILL.md"}
+                    },
+                    "required": ["skill_id"]
+                }
+            }
+        }),
     ]
+}
+
+fn safe_skill_rel(name: &str) -> Option<String> {
+    let name = name.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return None;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn skill_is_builtin(state: &AppState, skill_id: &str) -> bool {
+    skill_instruction(state, skill_id)
+        .and_then(|skill| skill.get("builtin").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
+fn write_skill_tree(
+    state: &AppState,
+    skill_id: &str,
+    entries: Vec<(String, Vec<u8>)>,
+) -> AppResult<Value> {
+    if !skill_id_valid(skill_id) {
+        return Err(AppError::BadRequest("技能 ID 不合法".into()));
+    }
+    if skill_is_builtin(state, skill_id) || skill_dir(state, skill_id)?.exists() {
+        return Err(AppError::Conflict("这个技能 ID 已经存在".into()));
+    }
+    let Some((_, md)) = entries
+        .iter()
+        .find(|(name, _)| name.rsplit('/').next() == Some("SKILL.md"))
+    else {
+        return Err(AppError::BadRequest("技能包必须包含 SKILL.md".into()));
+    };
+    if entries.len() > 200 {
+        return Err(AppError::BadRequest("技能包文件数超过 200".into()));
+    }
+    let total: usize = entries.iter().map(|(_, data)| data.len()).sum();
+    if total > 50 * 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge("技能包超过 50 MB".into()));
+    }
+    let dir = skill_dir(state, skill_id)?;
+    if dir.exists() {
+        return Err(AppError::Conflict("这个技能 ID 已经存在".into()));
+    }
+    std::fs::create_dir_all(&dir)?;
+    for (name, data) in &entries {
+        let target = skill_resource_path(state, skill_id, name)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, data)?;
+    }
+    let md_text = String::from_utf8_lossy(md).to_string();
+    let label = md_text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("# ").map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| skill_id.to_string());
+    let instruction: String = md_text.chars().take(8000).collect();
+    let mut value = load_skills_state(state);
+    value["skills"][skill_id] = json!({
+        "id": skill_id,
+        "label": label,
+        "description": "从技能包导入",
+        "instruction": instruction,
+        "enabled": true,
+        "builtin": false,
+    });
+    save_skills_state(state, &value)?;
+    let skill = value["skills"][skill_id].clone();
+    Ok(skill_json(skill_id, &skill))
+}
+
+fn add_skill_resources(
+    state: &AppState,
+    skill_id: &str,
+    files: Vec<(String, Vec<u8>)>,
+) -> AppResult<Value> {
+    if skill_is_builtin(state, skill_id) {
+        return Err(AppError::Forbidden("内置技能不能修改资源".into()));
+    }
+    if files.is_empty() {
+        return Err(AppError::BadRequest("没有收到文件".into()));
+    }
+    let total: usize = files.iter().map(|(_, data)| data.len()).sum();
+    if total > 50 * 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge("资源总大小超过 50 MB".into()));
+    }
+    let dir = skill_dir(state, skill_id)?;
+    std::fs::create_dir_all(&dir)?;
+    let mut added = Vec::new();
+    for (name, data) in files {
+        let Some(rel) = safe_skill_rel(&name) else {
+            return Err(AppError::BadRequest("资源路径不合法".into()));
+        };
+        if rel == "SKILL.md" {
+            continue;
+        }
+        let target = skill_resource_path(state, skill_id, &rel)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, data)?;
+        added.push(rel);
+    }
+    Ok(json!({"files": added, "count": added.len()}))
+}
+
+fn import_zip_skill(state: &AppState, data: &[u8], requested_id: &str) -> AppResult<Value> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data))
+        .map_err(|_| AppError::BadRequest("不是有效的 ZIP 文件".into()))?;
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total = 0usize;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|e| AppError::BadRequest(format!("读取 ZIP 失败：{e}")))?;
+        if file.is_dir() {
+            continue;
+        }
+        let Some(name) = safe_skill_rel(file.name()) else {
+            return Err(AppError::BadRequest("ZIP 中包含不安全的路径".into()));
+        };
+        let mut buffer = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut buffer)?;
+        total += buffer.len();
+        if total > 50 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge("技能包超过 50 MB".into()));
+        }
+        entries.push((name, buffer));
+        if entries.len() > 200 {
+            return Err(AppError::BadRequest("技能包文件数超过 200".into()));
+        }
+    }
+    let Some(md_name) = entries
+        .iter()
+        .find(|(name, _)| name.rsplit('/').next() == Some("SKILL.md"))
+        .map(|(name, _)| name.clone())
+    else {
+        return Err(AppError::BadRequest("ZIP 中缺少 SKILL.md".into()));
+    };
+    let prefix = md_name
+        .rsplit_once('/')
+        .map(|(prefix, _)| prefix.to_string())
+        .unwrap_or_default();
+    let entries: Vec<(String, Vec<u8>)> = entries
+        .into_iter()
+        .map(|(name, data)| {
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                name.strip_prefix(&format!("{prefix}/"))
+                    .unwrap_or(&name)
+                    .to_string()
+            };
+            (rel, data)
+        })
+        .filter(|(name, _)| !name.is_empty())
+        .collect();
+    let skill_id = if requested_id.trim().is_empty() {
+        prefix
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("skill-{}", random_hex(3)))
+    } else {
+        requested_id.trim().to_string()
+    };
+    write_skill_tree(state, &skill_id, entries)
+}
+
+fn import_files_skill(
+    state: &AppState,
+    files: Vec<(String, Vec<u8>)>,
+    requested_id: &str,
+) -> AppResult<Value> {
+    let entries: Vec<(String, Vec<u8>)> = files
+        .into_iter()
+        .filter_map(|(name, data)| safe_skill_rel(&name).map(|rel| (rel, data)))
+        .collect();
+    let Some(md_name) = entries
+        .iter()
+        .find(|(name, _)| name.rsplit('/').next() == Some("SKILL.md"))
+        .map(|(name, _)| name.clone())
+    else {
+        return Err(AppError::BadRequest("请选择包含 SKILL.md 的文件".into()));
+    };
+    let prefix = md_name
+        .rsplit_once('/')
+        .map(|(prefix, _)| prefix.to_string())
+        .unwrap_or_default();
+    let entries: Vec<(String, Vec<u8>)> = entries
+        .into_iter()
+        .map(|(name, data)| {
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                name.strip_prefix(&format!("{prefix}/"))
+                    .unwrap_or(&name)
+                    .to_string()
+            };
+            (rel, data)
+        })
+        .filter(|(name, _)| !name.is_empty())
+        .collect();
+    let skill_id = if requested_id.trim().is_empty() {
+        prefix
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("skill-{}", random_hex(3)))
+    } else {
+        requested_id.trim().to_string()
+    };
+    write_skill_tree(state, &skill_id, entries)
+}
+
+fn skill_dir(state: &AppState, skill_id: &str) -> AppResult<std::path::PathBuf> {
+    if !skill_id_valid(skill_id) {
+        return Err(AppError::BadRequest("技能 ID 不合法".into()));
+    }
+    Ok(state.cfg.data_dir.join("skills").join(skill_id))
+}
+
+fn skill_resource_path(
+    state: &AppState,
+    skill_id: &str,
+    file: &str,
+) -> AppResult<std::path::PathBuf> {
+    let base = skill_dir(state, skill_id)?;
+    let mut out = base.clone();
+    for part in file.trim().trim_matches('/').split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err(AppError::Forbidden("资源路径越界".into()));
+        }
+        out.push(part);
+    }
+    if !out.starts_with(&base) {
+        return Err(AppError::Forbidden("资源路径越界".into()));
+    }
+    Ok(out)
+}
+
+fn skill_instruction(state: &AppState, skill_id: &str) -> Option<Value> {
+    let value = load_skills_state(state);
+    value.get("skills").and_then(|v| v.get(skill_id)).cloned()
+}
+
+fn list_skill_files_value(state: &AppState, skill_id: &str) -> AppResult<Value> {
+    let dir = skill_dir(state, skill_id)?;
+    let mut files = Vec::new();
+    if dir.exists() {
+        for entry in walkdir::WalkDir::new(&dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if let Ok(rel) = entry.path().strip_prefix(&dir) {
+                files.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            if files.len() >= 200 {
+                break;
+            }
+        }
+    }
+    let builtin = skill_instruction(state, skill_id)
+        .and_then(|skill| skill.get("builtin").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    if builtin && files.is_empty() {
+        files.push("SKILL.md".into());
+    }
+    Ok(json!({
+        "skill_id": skill_id,
+        "files": files,
+        "total": files.len(),
+        "builtin": builtin,
+    }))
+}
+
+fn read_skill_value(state: &AppState, skill_id: &str, file: &str) -> AppResult<Value> {
+    let file = if file.trim().is_empty() {
+        "SKILL.md"
+    } else {
+        file.trim()
+    };
+    let path = skill_resource_path(state, skill_id, file)?;
+    if path.is_file() {
+        let raw = std::fs::read(&path)?;
+        let text = String::from_utf8_lossy(&raw)
+            .chars()
+            .take(20_000)
+            .collect::<String>();
+        return Ok(json!({
+            "skill_id": skill_id,
+            "file": file,
+            "content": text,
+            "builtin": false,
+        }));
+    }
+    if let Some(skill) = skill_instruction(state, skill_id) {
+        if skill
+            .get("builtin")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return Ok(json!({
+                "skill_id": skill_id,
+                "file": "SKILL.md",
+                "content": skill.get("instruction").and_then(|v| v.as_str()).unwrap_or(""),
+                "builtin": true,
+            }));
+        }
+    }
+    Err(AppError::NotFound("找不到这个技能资源".into()))
+}
+
+async fn image_search_tool(
+    state: &Arc<AppState>,
+    user: &AuthUser,
+    query: Option<&str>,
+    image_path: Option<&str>,
+    top_k: usize,
+) -> AppResult<Value> {
+    let vector = if let Some(query) = query {
+        crate::ai::embed_image_text(state, query).await?
+    } else if let Some(path) = image_path {
+        let target = crate::util::resolve_under_root(&state.cfg.storage_root, path)?;
+        crate::permissions::check_access(
+            state,
+            user,
+            &target,
+            crate::permissions::AccessMode::Read,
+        )?;
+        let data = std::fs::read(&target)?;
+        crate::ai::embed_image(state, &data).await?
+    } else {
+        return Err(AppError::BadRequest("缺少 query 或 path".into()));
+    };
+    let rows: Vec<(String, Vec<u8>)> = state.db.call_sync(|conn| {
+        let mut stmt = conn.prepare("SELECT file_path, vector FROM image_vectors")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    })?;
+    let mut scored: Vec<(String, f32)> = rows
+        .into_iter()
+        .map(|(rel, blob)| {
+            let other: Vec<f32> = blob
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let mut dot = 0.0;
+            let mut na = 0.0;
+            let mut nb = 0.0;
+            for i in 0..vector.len().min(other.len()) {
+                dot += vector[i] * other[i];
+                na += vector[i] * vector[i];
+                nb += other[i] * other[i];
+            }
+            let score = if na > 0.0 && nb > 0.0 {
+                dot / (na.sqrt() * nb.sqrt())
+            } else {
+                0.0
+            };
+            (rel, score)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(top_k.clamp(1, 50));
+    let mut results = Vec::new();
+    for (rel, score) in scored {
+        let target = state.cfg.storage_root.join(&rel);
+        if !target.exists() {
+            continue;
+        }
+        if !crate::permissions::can_access(
+            state,
+            user,
+            &target,
+            crate::permissions::AccessMode::Read,
+        ) {
+            continue;
+        }
+        if let Ok(node) = crate::files::file_node(state, &target) {
+            results.push(json!({
+                "path": format!("/{rel}"),
+                "name": node.name,
+                "score": score,
+            }));
+        }
+    }
+    Ok(json!({"results": results, "total": results.len()}))
+}
+
+fn cap_tool_result(value: Value) -> Value {
+    let text = value.to_string();
+    if text.chars().count() > 8000 {
+        json!({
+            "truncated": true,
+            "preview": text.chars().take(8000).collect::<String>(),
+        })
+    } else {
+        value
+    }
 }
 
 async fn execute_agent_tool(
@@ -1189,7 +1950,7 @@ async fn execute_agent_tool(
 ) -> AppResult<Value> {
     let is_skill_tool = matches!(
         name,
-        "write_file" | "create_folder" | "move_file" | "delete_file"
+        "write_file" | "create_folder" | "move_file" | "delete_file" | "copy_file"
     );
     if is_skill_tool {
         if !skills_master_enabled(state) {
@@ -1322,6 +2083,39 @@ async fn execute_agent_tool(
             }
             crate::search::hybrid_search(state, user, pattern, "keyword", "", 10).await
         }
+        "semantic_search" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            if query.trim().is_empty() {
+                return Err(AppError::BadRequest("query 不能为空".into()));
+            }
+            let top_k = args.get("top_k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
+            crate::search::hybrid_search(state, user, query, "semantic", "", top_k).await
+        }
+        "file_info" => {
+            let requested = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let target = crate::util::resolve_under_root(&state.cfg.storage_root, requested)?;
+            crate::permissions::check_access(
+                state,
+                user,
+                &target,
+                crate::permissions::AccessMode::Read,
+            )?;
+            serde_json::to_value(crate::files::file_node(state, &target)?)
+                .map_err(AppError::internal)
+        }
+        "search_images" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            if query.trim().is_empty() {
+                return Err(AppError::BadRequest("query 不能为空".into()));
+            }
+            let top_k = args.get("top_k").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+            image_search_tool(state, user, Some(query), None, top_k).await
+        }
+        "find_similar_images" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let top_k = args.get("top_k").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+            image_search_tool(state, user, None, Some(path), top_k).await
+        }
         "submit_plan" => {
             let title = args
                 .get("title")
@@ -1425,8 +2219,68 @@ async fn execute_agent_tool(
             let op = crate::files::delete_path(state, user, requested, false)?;
             Ok(json!({"message": op.message, "path": op.path}))
         }
+        "copy_file" => {
+            let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+            let op = crate::files::copy_path(state, user, source, target, "never")?;
+            Ok(json!({"message": op.message, "path": op.path}))
+        }
+        "list_skill_files" => {
+            let skill_id = args.get("skill_id").and_then(|v| v.as_str()).unwrap_or("");
+            list_skill_files_value(state, skill_id)
+        }
+        "read_skill" => {
+            let skill_id = args.get("skill_id").and_then(|v| v.as_str()).unwrap_or("");
+            let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("");
+            read_skill_value(state, skill_id, file)
+        }
         other => Err(AppError::BadRequest(format!("不认识的工具：{other}"))),
     }
+}
+
+static CANCEL_FLAGS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
+> = std::sync::OnceLock::new();
+
+fn cancel_flags() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>> {
+    CANCEL_FLAGS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cancel_flag(session_id: &str) -> Arc<AtomicBool> {
+    let mut flags = cancel_flags().lock().unwrap();
+    flags
+        .entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone()
+}
+
+fn request_cancel(session_id: &str) -> bool {
+    let flags = cancel_flags().lock().unwrap();
+    if let Some(flag) = flags.get(session_id) {
+        flag.store(true, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
+}
+
+fn remove_cancel_flag(session_id: &str) {
+    cancel_flags().lock().unwrap().remove(session_id);
+}
+
+fn sse_response_stream(rx: tokio::sync::mpsc::UnboundedReceiver<Bytes>) -> Response {
+    let stream = stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|bytes| (Ok::<Bytes, std::io::Error>(bytes), rx))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONNECTION, "keep-alive")
+        .body(Body::from_stream(stream))
+        .unwrap()
 }
 
 pub async fn agent_chat_stream(
@@ -1436,150 +2290,221 @@ pub async fn agent_chat_stream(
 ) -> AppResult<Response> {
     let session_id = ensure_session(&state, &user, req.session_id.as_deref())?;
     save_message(&state, &session_id, "user", &req.message, "", json!([]));
-    let mut messages = build_history(&state, &session_id)?;
-    messages.push(json!({"role": "user", "content": req.message}));
-
     let provider = resolve_llm_config(&state, req.provider_id.as_deref())?;
     let master = skills_master_enabled(&state);
     let tools = agent_tool_definitions_with_skills(master);
-    let started = std::time::Instant::now();
-    let mut frames = vec![sse_frame(
-        "meta",
-        json!({"steps_max": state.cfg.max_agent_steps}),
-    )];
-    let mut activity = Vec::new();
-    let mut plans: Vec<Value> = Vec::new();
-    let mut final_text = String::new();
-    let mut steps_used = 0usize;
 
-    for step in 1..=state.cfg.max_agent_steps.max(1) {
-        frames.push(sse_frame(
-            "step",
-            json!({"step": step, "of": state.cfg.max_agent_steps}),
-        ));
-        let body = json!({
-            "messages": &messages,
-            "tools": &tools,
-            "tool_choice": "auto",
-            "temperature": 0.4,
-        });
-        let result = match crate::ai::chat_completion_value(&state, body, provider.clone()).await {
-            Ok(result) => result,
-            Err(e) => {
-                frames.push(sse_frame("error", json!({"message": e.to_string()})));
-                return Ok(sse_response(frames));
-            }
-        };
-        let message = result
-            .pointer("/choices/0/message")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let content = message
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let reasoning = message
-            .get("reasoning_content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if !reasoning.is_empty() {
-            frames.push(sse_frame("reasoning", json!({"text": reasoning})));
-            activity.push(json!({"kind": "reasoning", "text": reasoning}));
-        }
-        let tool_calls = message
-            .get("tool_calls")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        steps_used = step;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+    let state_for_task = state.clone();
+    let user_for_task = user.clone();
+    let session_for_task = session_id.clone();
+    let message_for_task = req.message.clone();
 
-        if tool_calls.is_empty() {
-            final_text = content.to_string();
-            if !content.is_empty() {
-                frames.push(sse_frame("token", json!({"text": content})));
-            }
-            break;
-        }
-
-        messages.push(message.clone());
-        for call in tool_calls {
-            let call_id = call
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let name = call
-                .pointer("/function/name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let args_text = call
-                .pointer("/function/arguments")
-                .and_then(|v| v.as_str())
-                .unwrap_or("{}");
-            let args: Value = serde_json::from_str(args_text).unwrap_or_else(|_| json!({}));
-            frames.push(sse_frame("tool_start", json!({"tool": name, "args": args})));
-            let result = execute_agent_tool(&state, &user, &name, &args).await;
-            let (ok, result_value) = match result {
-                Ok(value) => (true, value),
-                Err(e) => (false, json!({"error": e.to_string()})),
+    tokio::spawn(async move {
+        let cancel = cancel_flag(&session_for_task);
+        cancel.store(false, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let mut messages =
+            match build_history(&state_for_task, &session_for_task, provider.clone()).await {
+                Ok(messages) => messages,
+                Err(e) => {
+                    let _ = tx.send(sse_frame("error", json!({"message": e.to_string()})));
+                    remove_cancel_flag(&session_for_task);
+                    return;
+                }
             };
-            if name == "submit_plan" && ok {
-                plans.push(result_value.clone());
-            }
-            frames.push(sse_frame(
-                "tool",
-                json!({"tool": name, "args": args, "result": result_value}),
-            ));
-            activity.push(json!({
-                "kind": "tool",
-                "tool": name,
-                "status": "done",
-                "args": args,
-                "result": result_value,
-            }));
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": result_value.to_string(),
-            }));
-        }
-    }
+        messages.push(json!({"role": "user", "content": message_for_task}));
+        let _ = tx.send(sse_frame(
+            "meta",
+            json!({"steps_max": state_for_task.cfg.max_agent_steps}),
+        ));
 
-    if final_text.is_empty() {
-        final_text = "（模型没有给出文字回复）".to_string();
-    }
-    save_message(
-        &state,
-        &session_id,
-        "assistant",
-        &final_text,
-        "",
-        Value::Array(activity),
-    );
-    let total = started.elapsed().as_millis() as i64;
-    frames.push(sse_frame(
-        "done",
-        json!({
-            "response": final_text,
-            "reasoning": "",
-            "plans": plans,
-            "steps_used": steps_used,
-            "ttft_ms": total,
-            "total_ms": total,
-            "tokens": 0,
-            "tps": 0.0,
-            "session_id": session_id,
-        }),
-    ));
-    Ok(sse_response(frames))
+        let mut activity = Vec::new();
+        let mut plans: Vec<Value> = Vec::new();
+        let mut final_text = String::new();
+        let mut final_reasoning = String::new();
+        let mut steps_used = 0usize;
+
+        for step in 1..=state_for_task.cfg.max_agent_steps.max(1) {
+            if cancel.load(Ordering::SeqCst) || tx.is_closed() {
+                break;
+            }
+            if tx
+                .send(sse_frame(
+                    "step",
+                    json!({"step": step, "of": state_for_task.cfg.max_agent_steps}),
+                ))
+                .is_err()
+            {
+                break;
+            }
+            let body = json!({
+                "messages": &messages,
+                "tools": &tools,
+                "tool_choice": "auto",
+                "temperature": 0.4,
+            });
+            let streamed = crate::ai::stream_chat_completion(
+                &state_for_task,
+                body,
+                provider.clone(),
+                |event| {
+                    if cancel.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    match event {
+                        crate::ai::StreamEvent::Content(text) => {
+                            tx.send(sse_frame("token", json!({"text": text}))).is_ok()
+                        }
+                        crate::ai::StreamEvent::Reasoning(text) => tx
+                            .send(sse_frame("reasoning", json!({"text": text})))
+                            .is_ok(),
+                    }
+                },
+            )
+            .await;
+            let (message, cancelled) = match streamed {
+                Ok(value) => value,
+                Err(e) => {
+                    let _ = tx.send(sse_frame("error", json!({"message": e.to_string()})));
+                    remove_cancel_flag(&session_for_task);
+                    return;
+                }
+            };
+            steps_used = step;
+            let content = message
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let reasoning = message
+                .get("reasoning_content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !reasoning.is_empty() {
+                final_reasoning = reasoning.clone();
+                activity.push(json!({"kind": "reasoning", "text": reasoning}));
+            }
+            let tool_calls = message
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+
+            if cancelled {
+                final_text = content;
+                break;
+            }
+            if tool_calls.is_empty() {
+                final_text = content;
+                break;
+            }
+
+            messages.push(message.clone());
+            for call in tool_calls {
+                if cancel.load(Ordering::SeqCst) || tx.is_closed() {
+                    break;
+                }
+                let call_id = call
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let name = call
+                    .pointer("/function/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let args_text = call
+                    .pointer("/function/arguments")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("{}");
+                let args: Value = serde_json::from_str(args_text).unwrap_or_else(|_| json!({}));
+                let _ = tx.send(sse_frame("tool_start", json!({"tool": name, "args": args})));
+                let result =
+                    execute_agent_tool(&state_for_task, &user_for_task, &name, &args).await;
+                let (ok, result_value) = match result {
+                    Ok(value) => (true, cap_tool_result(value)),
+                    Err(e) => (false, json!({"error": e.to_string()})),
+                };
+                if name == "submit_plan" && ok {
+                    plans.push(result_value.clone());
+                }
+                let _ = tx.send(sse_frame(
+                    "tool",
+                    json!({"tool": name, "args": args, "result": result_value}),
+                ));
+                activity.push(json!({
+                    "kind": "tool",
+                    "tool": name,
+                    "status": "done",
+                    "args": args,
+                    "result": result_value,
+                }));
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": result_value.to_string(),
+                }));
+            }
+        }
+
+        if final_text.is_empty() {
+            final_text = if cancel.load(Ordering::SeqCst) {
+                "（已停止）".to_string()
+            } else {
+                "（模型没有给出文字回复）".to_string()
+            };
+        }
+        save_message(
+            &state_for_task,
+            &session_for_task,
+            "assistant",
+            &final_text,
+            &final_reasoning,
+            Value::Array(activity),
+        );
+        let total = started.elapsed().as_millis() as i64;
+        let _ = tx.send(sse_frame(
+            "done",
+            json!({
+                "response": final_text,
+                "reasoning": final_reasoning,
+                "plans": plans,
+                "steps_used": steps_used,
+                "ttft_ms": total,
+                "total_ms": total,
+                "tokens": 0,
+                "tps": 0.0,
+                "session_id": session_for_task,
+            }),
+        ));
+        remove_cancel_flag(&session_for_task);
+    });
+
+    Ok(sse_response_stream(rx))
 }
 
 pub async fn agent_abort(
+    State(_state): State<Arc<AppState>>,
     Extension(_user): Extension<AuthUser>,
-    Json(_req): Json<Value>,
-) -> Json<Value> {
-    Json(json!({"success": true, "saved_message_id": null}))
+    Json(req): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let session_id = req
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if session_id.is_empty() {
+        return Err(AppError::BadRequest("缺少 session_id".into()));
+    }
+    let cancelled = request_cancel(&session_id);
+    Ok(Json(json!({
+        "success": true,
+        "cancelled": cancelled,
+        "saved_message_id": Value::Null,
+    })))
 }
 
 pub async fn chat_query(
@@ -3127,7 +4052,26 @@ pub async fn skills_list(
     let mut skills = Vec::new();
     if let Some(map) = value.get("skills").and_then(|v| v.as_object()) {
         for (id, skill) in map {
-            skills.push(skill_json(id, skill));
+            let mut item = skill_json(id, skill);
+            let builtin = skill
+                .get("builtin")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !builtin {
+                if let Ok(listing) = list_skill_files_value(&state, id) {
+                    if let Some(files) = listing.get("files").cloned() {
+                        let has_files = files
+                            .as_array()
+                            .map(|items| !items.is_empty())
+                            .unwrap_or(false);
+                        item["files"] = files;
+                        if has_files {
+                            item["source"] = json!("file");
+                        }
+                    }
+                }
+            }
+            skills.push(item);
         }
     }
     skills.sort_by(|a, b| {
@@ -3144,12 +4088,15 @@ pub async fn skills_list(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let (enabled, executable) = skills_tool_config(&state, name);
-        let (label, danger) = match name {
-            "write_file" => ("写入文件", "low"),
-            "create_folder" => ("新建文件夹", "low"),
-            "move_file" => ("移动 / 重命名", "medium"),
-            "delete_file" => ("删除到回收站", "high"),
-            _ => (name, "medium"),
+        let (label, danger, always_on, agent_builtin) = match name {
+            "write_file" => ("写入文件", "low", false, false),
+            "create_folder" => ("新建文件夹", "low", false, false),
+            "move_file" => ("移动 / 重命名", "medium", false, false),
+            "delete_file" => ("删除到回收站", "high", false, false),
+            "copy_file" => ("复制文件", "medium", false, false),
+            "read_skill" => ("读取技能", "safe", true, true),
+            "list_skill_files" => ("列出技能文件", "safe", true, true),
+            _ => (name, "medium", false, false),
         };
         tools.push(json!({
             "name": name,
@@ -3157,9 +4104,9 @@ pub async fn skills_list(
             "description": def.pointer("/function/description").and_then(|v| v.as_str()).unwrap_or(""),
             "danger": danger,
             "enabled": enabled,
-            "always_on": false,
+            "always_on": always_on,
             "builtin_base": false,
-            "agent_builtin": false,
+            "agent_builtin": agent_builtin,
             "direct_executable": executable,
             "parameters": def.pointer("/function/parameters").cloned().unwrap_or(json!({})),
         }));
@@ -3247,6 +4194,9 @@ pub async fn skills_update(
     Json(req): Json<Value>,
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
+    if skill_is_builtin(&state, &id) {
+        return Err(AppError::Forbidden("内置技能不能编辑".into()));
+    }
     let mut value = load_skills_state(&state);
     if value.get("skills").and_then(|v| v.get(&id)).is_none() {
         return Err(AppError::NotFound("找不到这个技能".into()));
@@ -3267,6 +4217,9 @@ pub async fn skills_delete(
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
+    if skill_is_builtin(&state, &id) {
+        return Err(AppError::Forbidden("内置技能不能删除".into()));
+    }
     let mut value = load_skills_state(&state);
     let removed = value
         .get_mut("skills")
@@ -3275,6 +4228,7 @@ pub async fn skills_delete(
     if removed.is_none() {
         return Err(AppError::NotFound("找不到这个技能".into()));
     }
+    let _ = std::fs::remove_dir_all(skill_dir(&state, &id)?);
     save_skills_state(&state, &value)?;
     Ok(Json(json!({"success": true})))
 }
@@ -3358,4 +4312,223 @@ pub async fn skills_tools_all(
     }
     save_skills_state(&state, &value)?;
     Ok(Json(json!({"all_enabled": req.enabled})))
+}
+
+// ---- skill resources -------------------------------------------------
+
+pub async fn skills_files_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    AxumPath(skill_id): AxumPath<String>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    Ok(Json(list_skill_files_value(&state, &skill_id)?))
+}
+
+pub async fn skills_file_get(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    AxumPath((skill_id, path)): AxumPath<(String, String)>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    let value = read_skill_value(&state, &skill_id, &path)?;
+    let content = value
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if content.as_bytes().iter().take(2048).any(|b| *b == 0) {
+        return Err(AppError::BadRequest("二进制文件不支持在线编辑".into()));
+    }
+    Ok(Json(json!({
+        "path": path,
+        "content": content,
+        "size": content.len(),
+    })))
+}
+
+pub async fn skills_file_put(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    AxumPath((skill_id, path)): AxumPath<(String, String)>,
+    Json(req): Json<Value>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    if skill_is_builtin(&state, &skill_id) {
+        return Err(AppError::Forbidden("内置技能不能修改资源".into()));
+    }
+    let content = req.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    if content.len() > 4 * 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge("资源超过 4 MB".into()));
+    }
+    let target = skill_resource_path(&state, &skill_id, &path)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&target, content.as_bytes())?;
+    Ok(Json(json!({"path": path, "size": content.len()})))
+}
+
+pub async fn skills_file_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    AxumPath((skill_id, path)): AxumPath<(String, String)>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    if skill_is_builtin(&state, &skill_id) {
+        return Err(AppError::Forbidden("内置技能不能修改资源".into()));
+    }
+    let target = skill_resource_path(&state, &skill_id, &path)?;
+    if !target.is_file() {
+        return Err(AppError::NotFound("找不到这个资源".into()));
+    }
+    std::fs::remove_file(&target)?;
+    Ok(Json(json!({"deleted": path})))
+}
+
+pub async fn skills_files_upload(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    AxumPath(skill_id): AxumPath<String>,
+    mut multipart: Multipart,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    let mut files = Vec::new();
+    let mut total = 0usize;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?
+    {
+        let name = field.file_name().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let data = field
+            .bytes()
+            .await
+            .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?;
+        total += data.len();
+        if total > 50 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge("资源总大小超过 50 MB".into()));
+        }
+        files.push((name, data.to_vec()));
+    }
+    Ok(Json(add_skill_resources(&state, &skill_id, files)?))
+}
+
+pub async fn skills_file_download(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    AxumPath((skill_id, path)): AxumPath<(String, String)>,
+) -> AppResult<Response> {
+    crate::auth::ensure_admin(&user)?;
+    let target = skill_resource_path(&state, &skill_id, &path)?;
+    if !target.is_file() {
+        return Err(AppError::NotFound("找不到这个资源".into()));
+    }
+    let data = std::fs::read(&target)?;
+    let mime = mime_guess::from_path(&target)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download");
+    let disposition = format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+        name.replace('"', ""),
+        percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC)
+    );
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        Body::from(data),
+    )
+        .into_response())
+}
+
+pub async fn skills_import_zip(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    mut multipart: Multipart,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    let mut data: Option<Vec<u8>> = None;
+    let mut skill_id = String::new();
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?
+    {
+        match field.name() {
+            Some("skill_id") => {
+                skill_id = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("读取 skill_id 失败：{e}")))?;
+            }
+            Some("file") => {
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("读取 ZIP 失败：{e}")))?;
+                data = Some(bytes.to_vec());
+            }
+            _ => {}
+        }
+    }
+    let Some(data) = data else {
+        return Err(AppError::BadRequest("没有收到 ZIP 文件".into()));
+    };
+    if data.len() > 50 * 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge("技能包超过 50 MB".into()));
+    }
+    Ok(Json(import_zip_skill(&state, &data, &skill_id)?))
+}
+
+pub async fn skills_import_files(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    mut multipart: Multipart,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    let mut files = Vec::new();
+    let mut skill_id = String::new();
+    let mut total = 0usize;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?
+    {
+        match field.name() {
+            Some("skill_id") => {
+                skill_id = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("读取 skill_id 失败：{e}")))?;
+            }
+            Some("files") => {
+                let name = field.file_name().unwrap_or("").to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("读取文件失败：{e}")))?;
+                total += data.len();
+                if total > 50 * 1024 * 1024 {
+                    return Err(AppError::PayloadTooLarge("技能包超过 50 MB".into()));
+                }
+                files.push((name, data.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    Ok(Json(import_files_skill(&state, files, &skill_id)?))
 }
