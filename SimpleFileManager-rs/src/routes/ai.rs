@@ -1518,7 +1518,7 @@ fn skill_tool_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "在沙箱里执行 shell 命令。只能读写存储目录，不能联网；技能资源在 /skills 只读。",
+                "description": "在沙箱里执行 shell 命令。存储目录挂载在 /storage，技能资源在 /skills 只读，不能联网。",
                 "parameters": {
                     "type": "object",
                     "properties": {
