@@ -239,6 +239,31 @@ sculta.print_export("out/fan.stl", "out/fan.3mf", printer="bambu_x1c")
 sculta.run_eval("examples/enclosure.sculta", out="out/lid.stl", only="lid")
 ```
 
+### 机构扫掠：`interference_sweep`
+
+机构不能只看静态几何。零件都合法、装配间隙都对，机构照样可能死。
+这个函数扫一遍行程，量"运动件"会把"弹性件"推开多少：
+
+```python
+sweep = sculta.interference_sweep(
+    "_comb",           # 运动件（立杆上的棘齿）
+    "_leaf",           # 会被顶开的弹性件（棘爪）
+    script=源码,
+    move_axis="z",     # 运动件往上走
+    move_range=(5.7, 30.7, 0.5),
+    flex_axis="x",     # 弹性件往外让位
+    flex_range=(0.0, 1.6, 0.2),
+)
+
+sweep.push_profile()     # 每个位置要被推开多少
+sweep.only_pushes_out()  # False = 被往里压 = 机构锁死
+sweep.teeth()            # 扫出几段"被顶开" = 响几次
+```
+
+> 干涉体积用 `cut` 算（运动件体积 - 切完的体积），**不用 `intersect`**：
+> 两个实体不相交时 `intersect` 直接报 "empty result" 整个脚本挂掉，
+> 而"不相交"恰恰是要测的东西。
+
 ## 加一个新配方
 
 `examples/<name>.sculta`，一个自包含的 Sculta-Pipe 脚本：

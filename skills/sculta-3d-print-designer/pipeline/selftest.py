@@ -114,6 +114,65 @@ def t_version_note_is_empty_only_when_matching() -> None:
         assert note, "版本对不上却没有提醒"
 
 
+def t_sweep_analysis_catches_a_jam() -> None:
+    """扫掠结果的分析：能认出"往里压"（夹死）和"响几次"。
+
+    这一层不跑 Sculta，纯逻辑，所以能把各种曲线摆出来试。
+    """
+    # 干涉随弹性件外移变大 = 弹性件被往里压 = 夹死
+    jammed = sculta.Sweep(
+        moves=[0.0, 1.0, 2.0],
+        flexes=[0.0, 0.5, 1.0],
+        matrix=[[1.0, 2.0, 3.0], [2.0, 3.0, 4.0], [3.0, 4.0, 5.0]],
+    )
+    assert not jammed.only_pushes_out(), "没认出往里压（机构会被夹死）"
+
+    # 干涉随外移变小 = 顶开了
+    ok = sculta.Sweep(
+        moves=[0.0, 1.0, 2.0],
+        flexes=[0.0, 0.5, 1.0],
+        matrix=[[3.0, 2.0, 0.0], [3.0, 2.0, 0.0], [0.0, 0.0, 0.0]],
+    )
+    assert ok.only_pushes_out(), "把正常的顶开误判成夹死"
+    assert ok.needed_push(0) == 1.0, f"算错要推开多少: {ok.needed_push(0)}"
+    assert ok.needed_push(2) == 0.0, "没有干涉时不该要求让位"
+    assert ok.teeth() == 1, f"数错了响几次: {ok.teeth()}"
+
+
+def t_interference_sweep_measures_a_push() -> None:
+    """真跑一次扫掠：立柱带着凸起往上走，横片往外让位。
+
+    这是刻漏那道检查的最小复现：凸起扫过横片的时候，
+    横片必须被推开，让开后干涉归零。
+    """
+    script = (
+        'units("mm")\n'
+        # 立柱 x ∈ [-2,2]，z ∈ [0,20]；凸起往 +x 伸出到 x=6，z ∈ [8,14]
+        'post = box(4, 4, 20, z0=0) | add(box(4, 4, 6, z0=8) | move(4, 0, 0))\n'
+        # 横片 x ∈ [2,12]，z ∈ [20,22]（尖端 x=2 正好贴着立柱）
+        'blade = box(10, 4, 2, z0=20) | move(7, 0, 0)\n'
+    )
+    sweep = sculta.interference_sweep(
+        "post",
+        "blade",
+        script=script,
+        move_axis="z",
+        move_range=(0.0, 16.0, 1.0),
+        flex_axis="x",
+        flex_range=(0.0, 5.0, 0.5),
+    )
+    profile = sweep.push_profile()
+    assert profile[0] == 0.0, f"起点不该有干涉: {profile[0]}"
+    assert any(p is not None and p > 0 for p in profile), (
+        f"没扫出被顶开的过程: {profile}"
+    )
+    # 凸起伸出 4mm，横片至少得让出 4mm 才躲得开
+    worst = max((p for p in profile if p is not None), default=0.0)
+    assert worst >= 3.5, f"算出来的让位量不对: {worst}"
+    assert sweep.only_pushes_out(), "把正常的顶开误判成夹死"
+    assert sweep.teeth() >= 1, "没数出被顶开的区段"
+
+
 def main() -> int:
     note = sculta.version_note()
     if note:

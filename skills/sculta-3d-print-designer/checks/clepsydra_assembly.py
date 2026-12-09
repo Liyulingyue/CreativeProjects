@@ -136,49 +136,24 @@ def _tooth_count() -> int | None:
     return int(m.group(1)) if m else None
 
 
-def mechanism_script() -> tuple[str, list[tuple[float, float]]]:
-    """造一个扫掠脚本，并返回 (脚本, [(浮子高度, 棘爪横移), ...])。
-
-    每个采样点都做一次 ``cut(棘齿, 棘爪)``：
-    棘齿的体积减去切完之后的体积 = 两者重叠了多少。
-    用 cut 而不是 intersect，是因为两个实体不相交时 intersect 会直接报错
-    （"empty result"），整个脚本就挂了 —— 而"不相交"恰恰是我们要测的东西。
-    """
-    chunks = ['units("mm")', _read("clepsydra_frame.sculta"), _read("clepsydra_float.sculta")]
-    chunks.append(f"mech_teeth = {MECH_TEETH}")
-    pairs: list[tuple[float, float]] = []
-    d = 0.0
-    while d <= MECH["stroke"] + 1e-9:
-        for dx in MECH["dxs"]:
-            name = f"mech_{_num(d)}_{_num(dx)}"
-            chunks.append(
-                f"{name} = cut({MECH_TEETH} | move(0, 0, {MECH['float_z'] + d}), "
-                f"{MECH_PAWL} | move({dx}, 0, 0))"
-            )
-            pairs.append((round(d, 3), round(dx, 3)))
-        d += MECH["step"]
-    return "\n".join(chunks), pairs
-
-
-def mechanism_profile() -> tuple[list[float], list[list[float]], list[str]]:
-    """扫一遍行程，返回 (各采样高度, 每个高度上各横移量的干涉体积, 问题列表)。
-
-    干涉体积矩阵的行列：行 = 浮子高度，列 = MECH["dxs"]。
-    """
-    script, pairs = mechanism_script()
-    obs = sculta.run_eval(script)
-    if not obs.ok:
-        return [], [], ["机构扫掠脚本跑不起来:\n" + obs.text]
-
-    teeth_vol = obs.volume("mech_teeth")
-    rows: dict[float, dict[float, float]] = {}
-    for d, dx in pairs:
-        vol = obs.volume(f"mech_{_num(d)}_{_num(dx)}")
-        rows.setdefault(d, {})[dx] = max(0.0, teeth_vol - vol)
-
-    heights = sorted(rows)
-    matrix = [[rows[d][dx] for dx in MECH["dxs"]] for d in heights]
-    return heights, matrix, []
+def mechanism_sweep() -> sculta.Sweep:
+    """扫一遍行程：立杆带着棘齿往上走，量棘爪被顶开多少。"""
+    script = "\n".join(
+        ['units("mm")', _read("clepsydra_frame.sculta"), _read("clepsydra_float.sculta")]
+    )
+    return sculta.interference_sweep(
+        MECH_TEETH,
+        MECH_PAWL,
+        script=script,
+        move_axis="z",
+        move_range=(
+            MECH["float_z"],
+            MECH["float_z"] + MECH["stroke"],
+            MECH["step"],
+        ),
+        flex_axis="x",
+        flex_range=(MECH["dxs"][0], MECH["dxs"][-1], MECH["dxs"][1] - MECH["dxs"][0]),
+    )
 
 
 def check_mechanism() -> list[str]:
@@ -198,56 +173,36 @@ def check_mechanism() -> list[str]:
     4. **响的次数 = 齿的个数。** 行程里应该出现和棘齿数量一样多段
        "被顶开"的区间，每段就是一声。
     """
-    heights, matrix, errs = mechanism_profile()
-    if errs:
-        return errs
-    if not heights:
-        return ["机构扫掠没有采样到任何数据"]
-
-    dxs = MECH["dxs"]
     eps = MECH["eps"]
-    problems: list[str] = []
+    try:
+        sweep = mechanism_sweep()
+    except sculta.ScultaError as exc:
+        return [f"机构扫掠跑不起来: {exc}"]
 
-    # 每行算：最小能把棘爪顶开多少（dx >= 0），以及体积是否随外移单调不增
-    required: list[float | None] = []
-    for d, row in zip(heights, matrix):
-        need = None
-        for dx, v in zip(dxs, row):
-            if dx >= 0 and v <= eps:
-                need = dx
-                break
-        required.append(need)
+    problems: list[str] = []
+    profile = sweep.push_profile(eps)
+
+    for mv, need in zip(sweep.moves, profile):
         if need is None:
             problems.append(
-                f"浮子升到 {d}mm 时棘爪被卡死：顶开 1.6mm 还脱不开身"
+                f"浮子升到 {mv - MECH['float_z']:.1f}mm 时棘爪被卡死："
+                f"顶开 {MECH['dxs'][-1]}mm 还脱不开身"
             )
-        # 单调性：棘爪往外移，干涉只能变小
-        for i in range(len(row) - 1):
-            if row[i + 1] > row[i] + 1e-6:
-                problems.append(
-                    f"浮子升到 {d}mm 时齿把棘爪往里压了："
-                    f"外移 {dxs[i + 1]}mm 干涉反而变大（{row[i]:.3f} -> {row[i + 1]:.3f} mm³）"
-                )
-                break
 
-    # 棘爪必须能回到立杆上：被顶开的量要有回到 0 的时刻
-    open_stretches = 0
-    was_open = False
-    for need in required:
-        is_open = need is not None and need > 0
-        if is_open and not was_open:
-            open_stretches += 1
-        was_open = is_open
+    if not sweep.only_pushes_out():
+        problems.append(
+            "齿把棘爪往里压了（干涉体积随棘爪外移反而变大）："
+            "棘爪会被夹在斜坡和立杆之间，机构锁死"
+        )
+
+    open_stretches = sweep.teeth(eps)
     if open_stretches == 0:
         problems.append("棘爪从头到尾都没被顶开过：这机构根本不会响")
-    else:
-        zeros = sum(1 for need in required if need == 0)
-        if zeros == 0:
-            problems.append(
-                "棘爪一次也没回到立杆上：一直被齿顶在外面，只会有嗡嗡声，不会啪"
-            )
+    elif not any(need == 0 for need in profile):
+        problems.append(
+            "棘爪一次也没回到立杆上：一直被齿顶在外面，只会有嗡嗡声，不会啪"
+        )
 
-    # 响的次数 = 齿的个数
     teeth = _tooth_count()
     if teeth is not None and open_stretches != teeth:
         problems.append(
@@ -255,8 +210,7 @@ def check_mechanism() -> list[str]:
             f"要么齿被挡住了，要么一次行程里挤了两次"
         )
 
-    # 顶开量不能超过棘爪的弹性余量
-    worst = max((n for n in required if n is not None), default=0.0)
+    worst = max((n for n in profile if n is not None), default=0.0)
     if worst > MECH["max_dx"]:
         problems.append(
             f"棘爪最多被顶开 {worst:.2f}mm，超过它能弹回去的余量 "
@@ -268,24 +222,20 @@ def check_mechanism() -> list[str]:
 
 def report_mechanism() -> tuple[list[str], str]:
     """跑一遍机构扫掠，返回 (问题列表, 给人看的一段摘要)。"""
-    heights, matrix, errs = mechanism_profile()
-    if errs:
-        return errs, ""
-    dxs = MECH["dxs"]
+    try:
+        sweep = mechanism_sweep()
+    except sculta.ScultaError as exc:
+        return [f"机构扫掠跑不起来: {exc}"], ""
     eps = MECH["eps"]
+    profile = sweep.push_profile(eps)
     lines = []
-    for d, row in zip(heights, matrix):
-        need = None
-        for dx, v in zip(dxs, row):
-            if dx >= 0 and v <= eps:
-                need = dx
-                break
+    for mv, row, need in zip(sweep.moves, sweep.matrix, profile):
         peak = max(row)
         if peak <= eps:
             continue
         lines.append(
-            f"    浮子 +{d:4.1f}mm   干涉峰值 {peak:5.2f} mm³   "
-            f"棘爪要被顶开 {need if need is not None else '>1.6'}mm"
+            f"    浮子 +{mv - MECH['float_z']:4.1f}mm   干涉峰值 {peak:5.2f} mm³   "
+            f"棘爪要被顶开 {need if need is not None else '>' + str(MECH['dxs'][-1])}mm"
         )
     summary = "\n".join(lines)
     return check_mechanism(), summary

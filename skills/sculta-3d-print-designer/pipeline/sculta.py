@@ -21,6 +21,7 @@ from pathlib import Path
 __all__ = [
     "ScultaError",
     "Observation",
+    "Sweep",
     "VERIFIED_SCULTA_VERSION",
     "VERIFIED_PRINT_VERSION",
     "find_sculta",
@@ -30,6 +31,7 @@ __all__ = [
     "version_note",
     "run_eval",
     "run_lint",
+    "interference_sweep",
     "print_check",
     "print_orient",
     "print_export",
@@ -349,6 +351,132 @@ def spec(topic: str | None = None) -> str:
     if topic:
         cmd += ["--topic", topic]
     return _run(cmd).stdout.strip()
+
+
+# ---------------------------------------------------------------- 机构扫掠
+
+
+@dataclass
+class Sweep:
+    """一次"运动件 × 弹性件"的干涉扫掠结果。
+
+    ``matrix[i][j]`` = 运动件走到 ``moves[i]``、弹性件被推开
+    ``flexes[j]`` 时，两者重叠了多少体积（mm³）。
+
+    机构对不对，只能这样量：零件都合法、装配间隙都对，机构照样可能死。
+    棘爪、卡爪、弹簧臂这些"会被顶开的件"，静态检查全看不出来。
+    """
+
+    moves: list[float]
+    flexes: list[float]
+    matrix: list[list[float]]
+
+    def needed_push(self, i: int, eps: float = 0.02) -> float | None:
+        """第 i 个位置，要让两者不打架，弹性件至少得被推开多少。
+
+        返回 None = 推到头还推不开（机构卡死）。
+        """
+        for dx, vol in zip(self.flexes, self.matrix[i]):
+            if dx >= 0 and vol <= eps:
+                return dx
+        return None
+
+    def push_profile(self, eps: float = 0.02) -> list[float | None]:
+        """整条行程上"被推开多少"的曲线。"""
+        return [self.needed_push(i, eps) for i in range(len(self.moves))]
+
+    def only_pushes_out(self, tol: float = 1e-6) -> bool:
+        """弹性件是不是只能被往外推。
+
+        往里推 = 被夹在运动件和固定件之间 = 机构锁死。
+        判据：干涉体积随弹性件外移单调不增。
+        """
+        for row in self.matrix:
+            for a, b in zip(row, row[1:]):
+                if b > a + tol:
+                    return False
+        return True
+
+    def teeth(self, eps: float = 0.02) -> int:
+        """扫出来有几段"被顶开"的区间 —— 一般就是响几次。"""
+        count = 0
+        was_open = False
+        for need in self.push_profile(eps):
+            is_open = need is not None and need > 0
+            if is_open and not was_open:
+                count += 1
+            was_open = is_open
+        return count
+
+
+def _axis_vec(axis: str, value: float) -> str:
+    axis = axis.lower()
+    if axis not in ("x", "y", "z"):
+        raise ValueError(f"axis 只能是 x/y/z，收到 {axis!r}")
+    x = value if axis == "x" else 0
+    y = value if axis == "y" else 0
+    z = value if axis == "z" else 0
+    return f"({x}, {y}, {z})"
+
+
+def interference_sweep(
+    moving: str,
+    flexing: str,
+    *,
+    script: str = "",
+    move_axis: str = "z",
+    move_range: tuple[float, float, float] = (0.0, 30.0, 0.5),
+    flex_axis: str = "x",
+    flex_range: tuple[float, float, float] = (-0.2, 1.6, 0.2),
+) -> Sweep:
+    """扫一遍行程，量"运动件"会把"弹性件"推开多少。
+
+    ``script`` 是建模代码，里面要有 ``moving`` 和 ``flexing`` 两个变量
+    （可以是下划线开头的中间件）。
+
+    例：立杆带着棘齿往上走 30mm，棘爪往外推 0~1.6mm，
+    每个组合量一次干涉体积。
+
+    实现上用 ``cut`` 而不是 ``intersect``：
+    **两个实体不相交时 ``intersect`` 直接报 "empty result"**，
+    整个脚本挂掉 —— 而"不相交"恰恰是要测的东西。
+    所以用 ``运动件体积 - cut(运动件, 弹性件)体积`` 算干涉。
+    """
+    m_from, m_to, m_step = move_range
+    f_from, f_to, f_step = flex_range
+    moves: list[float] = []
+    v = m_from
+    while v <= m_to + 1e-9:
+        moves.append(round(v, 4))
+        v += m_step
+    flexes: list[float] = []
+    v = f_from
+    while v <= f_to + 1e-9:
+        flexes.append(round(v, 4))
+        v += f_step
+
+    chunks = ['units("mm")', script]
+    for i, mv in enumerate(moves):
+        chunks.append(f"sweep_m_{i} = {moving} | move{_axis_vec(move_axis, mv)}")
+        for j, fx in enumerate(flexes):
+            chunks.append(
+                f"sweep_c_{i}_{j} = cut(sweep_m_{i}, "
+                f"{flexing} | move{_axis_vec(flex_axis, fx)})"
+            )
+
+    obs = run_eval("\n".join(chunks))
+    if not obs.ok:
+        raise ScultaError("扫掠脚本跑不起来:\n" + obs.text)
+
+    matrix: list[list[float]] = []
+    for i in range(len(moves)):
+        base = obs.volume(f"sweep_m_{i}")
+        row = []
+        for j in range(len(flexes)):
+            vol = obs.volume(f"sweep_c_{i}_{j}")
+            row.append(max(0.0, base - vol))
+        matrix.append(row)
+    return Sweep(moves=moves, flexes=flexes, matrix=matrix)
 
 
 # ---------------------------------------------------------------- 打印可行性
