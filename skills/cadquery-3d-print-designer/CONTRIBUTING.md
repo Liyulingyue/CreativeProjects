@@ -160,20 +160,34 @@ generator. It has no reuse value and it dilutes the library.
 **Do not add:** `bracket_for_the_nuc_on_my_desk.py`,
 `render_the_thing_the_user_asked_for.py`.
 
-**Instead:** if the part is genuinely reusable, turn it into an example with a
-spec. If it is not, write the build script in this skill's `out/` directory —
-it is gitignored, it never enters the repo, and the skill stays untouched.
-The rule of thumb:
+**Instead:** write the build script in this skill's `out/` directory — it is
+gitignored, it never enters the repo, and the skill stays untouched.
 
 | the part | where the code goes |
 | --- | --- |
-| parameterised, the next request will want a different size | `examples/<name>.py` |
-| one specific thing, one specific request | `out/<name>.py`, not committed |
+| any new part, the first time | `out/<name>.py`, not committed |
+| the same part again, a different size | edit that `out/` script; it is still a script |
+
+**Promotion is decided after the part exists, not before.** Build it in `out/`,
+look at the result, and only then ask whether it has earned a permanent place.
+Promote it to `examples/<name>.py` when **both** hold:
+
+- the method generalises — the next request of this kind wants a different
+  size, a different mount or a different print, and this script would still
+  be the right starting point;
+- it teaches a technique worth copying — a sweep along a curve, a mitred
+  rim, a mixed-diameter pocket layout, a colour split.
+
+A promoted generator also owes the repo its three-part payload — the
+generator, its own `t_*` checks, its own `demo(outdir)` — plus a row in the
+examples table in `SKILL.md` and `SKILL_zh.md`. `python run_tests.py` must
+pass before the promotion counts as done.
 
 Getting this wrong is expensive in both directions: a one-off script promoted
 into `examples/` adds dead weight to a library meant to stay small, and a
-reusable generator buried in `out/` means the next request rebuilds it from
-scratch.
+reusable generator buried in `out/` forever means the next request rebuilds it
+from scratch. Most work stays in `out/`; `examples/` is the small, curated
+minority — the pieces kept as reference, not a dumping ground.
 
 ### 2. Versioned copies of the same generator
 
@@ -197,6 +211,10 @@ request is genuinely one-off, the throwaway build script that produced them.
 It is gitignored, and it should never be committed.
 
 **Do not add:** anything under `out/`, any `.stl`, any `.png`, any `.3mf`.
+
+The default landing place for *everything* is `out/`. A file that has not been
+promoted belongs there — build output and build script side by side, so a
+one-off request leaves the repo exactly as it found it.
 
 ### 4. Rendering scripts that only wrap one generator
 
@@ -252,8 +270,10 @@ example's docstring, not in the skill's main document.
 ## Adding an example: checklist
 
 1. **Is it reusable?** If you cannot name a second situation where it would be
-   useful, it does not belong here.
+   useful, it does not belong here — it stays in `out/`.
 2. **Does it teach a technique?** If it is just "another part", it is noise.
+   Both of these are promotion criteria, applied *after* the part is built:
+   see "One-off scripts" above.
 3. **Does it take a spec?** Plain numbers in, solid out. No globals, no
    reading a config file, no depending on the current working directory.
 4. **Does it call `verify()`?** One solid, one shell, valid BRep. If it
