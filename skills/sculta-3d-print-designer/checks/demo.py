@@ -47,14 +47,9 @@ def main(outdir: str | Path = "out") -> int:
     except ImportError:
         clepsydra_assembly = None
     if clepsydra_assembly is not None:
-        script = "\n".join(
-            line
-            for line in clepsydra_assembly.build_script().split("\n")
-            if not line.startswith("clearance(")
-        )
         try:
             sculta.run_eval(
-                script,
+                clepsydra_assembly.build_scene_script(),
                 out=out / "clepsydra_assembly.stl",
                 render=out / "clepsydra_assembly.png",
                 view="quad",
