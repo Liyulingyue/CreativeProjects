@@ -22,18 +22,40 @@ Activate this skill when the user requests:
 
 ## Scope: does this request earn a place in the skill?
 
-A new part is **not** automatically a new generator. Decide before you write
-any code, because the two outcomes have very different costs:
+**Default: everything goes in `out/`.** A new part is **not** automatically a
+new generator, and the burden of proof runs the other way round — not "is this
+worth entering the skill?" but "after it is built, is it worth keeping?".
 
 | the request | where the code goes |
 | --- | --- |
-| parameterised — the next request will want a different size | a new file in `examples/`: generator + its own `t_*` checks + its own `demo()` |
-| one specific thing, one specific request | a throwaway build script in `out/` — **do not touch the skill** |
+| any new part, the first time | a build script in `out/` — **do not touch the skill** |
+| the same part again, a different size | edit that `out/` script; it is still a script |
 
-`out/` is gitignored, so a one-off script and its STL/3MF never enter the
-repo and the skill stays exactly as it was. Promoting a one-off into
-`examples/` adds dead weight to a library meant to stay small; burying a
-reusable generator in `out/` means the next request rebuilds it from scratch.
+`out/` is gitignored, so a build script and its STL/3MF never enter the repo
+and the skill stays exactly as it was.
+
+**Promotion is a post-hoc decision.** Build it in `out/` first, look at what
+came out, and only then decide whether it has earned a permanent place.
+Promote into `examples/` when **both** hold:
+
+- **the method generalises** — the next request of this kind will want a
+  different size, a different mount or a different print, and the script
+  would still be the right starting point;
+- **it teaches a technique** — a sweep along a curve, a mitred rim, a
+  mixed-diameter pocket layout, a colour split — something a future
+  generator could copy.
+
+A promoted part becomes a new file in `examples/`: the generator, its own
+`t_*` checks, its own `demo(outdir)`, and one row in the examples table
+below. `python run_tests.py` must pass before the promotion counts as done.
+
+**Most work stays in `out/`.** `examples/` is the small, curated minority —
+the pieces kept as reference, not a dumping ground.
+
+Getting this wrong is expensive in both directions: a one-off script promoted
+into `examples/` adds dead weight to a library meant to stay small; burying a
+reusable generator in `out/` forever means the next request rebuilds it from
+scratch. That trade-off is worth making only once the part exists.
 
 **Do not restructure the skill (directories, test framework, layering, docs)
 for a one-off request.** That only happens when the user asks for it. The
