@@ -40,8 +40,21 @@ cp target/release/sculta-print ~/.local/bin/
 |---|---|
 | `examples/` | 参数化配方（Sculta-Pipe 脚本），改顶部标量就能换尺寸 |
 | `pipeline/` | 方法层：怎么驱动 Sculta / sculta-print |
-| `checks/` | 运行器：发现配方、跑检查、渲染展示件 |
-| `references/` | 工艺判据表、语法速查、DFM 后端用法 |
+| `checks/` | 运行器：发现配方、跑检查、渲染展示件、装配检查 |
+| `references/` | 工艺判据表、语法速查、DFM 后端用法、刻漏机构 |
+
+## 里面有什么
+
+九个配方，从单件到整机构：
+
+| 配方 | 是什么 |
+|---|---|
+| `fan_mount` / `vent_grille` / `enclosure` / `cable_clip` / `text_tag` | 单个零件：面板、壳体、卡扣、文字 |
+| `clepsydra_*`（四件套） | **完整机构**：上壶滴水 → 下壶接水 → 浮子上升 → 棘齿顶开棘爪 → 啪 |
+
+刻漏那套是这 skill 的能力上限演示：四个零件全部通过 DFM 审计，
+装配间隙全部用 `clearance()` 验过，设计推理写在
+`references/clepsydra.md`。
 
 ## 文档
 
