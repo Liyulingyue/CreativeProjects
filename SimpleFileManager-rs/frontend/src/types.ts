@@ -132,11 +132,7 @@ export interface AppSettings {
   auto_digest_mode: 'scheduled' | 'interval';
   auto_digest_hour: number;
   auto_digest_interval_hours: number;
-  /** 定时建立图片索引：开关 + 时间段（"HH:MM-HH:MM"，到点就停）。 */
-  image_index_enabled: boolean;
-  image_index_window: string;
-  ocr_enabled: boolean;
-  ocr_window: string;
+  /** 手动 OCR 时，是否也识别照片（而不只是扫描件 PDF）。 */
   ocr_images: boolean;
   max_context_tokens: number;
   max_output_tokens: number;

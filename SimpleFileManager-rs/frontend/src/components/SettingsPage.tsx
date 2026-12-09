@@ -862,59 +862,17 @@ export function SettingsPage() {
             </div>
           </Card>
 
-          <Card icon="image" tone="text-emerald-500" title="图片索引">
-            <div className="space-y-3">
-              <Toggle
-                checked={settings.image_index_enabled}
-                onChange={() => set({ image_index_enabled: !settings.image_index_enabled })}
-                label="定时建立图片索引"
-                hint="在指定时间段内自动编码图片，用来做以文搜图"
-              />
-              {settings.image_index_enabled && (
-                <Field
-                  label="执行时间段"
-                  hint="到点自动开始，时间一到就停（哪怕还有没做完的，下次接着做）"
-                >
-                  <input
-                    type="text"
-                    className={inputClass}
-                    value={settings.image_index_window ?? '09:00-09:30'}
-                    onChange={e => set({ image_index_window: e.target.value })}
-                    placeholder="09:00-09:30"
-                  />
-                </Field>
-              )}
-            </div>
-          </Card>
-
           <Card icon="fileText" tone="text-sky-500" title="扫描件识别">
             <div className="space-y-3">
-              <Toggle
-                checked={settings.ocr_enabled}
-                onChange={() => set({ ocr_enabled: !settings.ocr_enabled })}
-                label="定时识别扫描件"
-                hint="把扫描件里的字认出来，认完就能搜到、用智能助手读"
-              />
+              <p className="text-xs text-slate-500">
+                识别改为手动：在「索引管理」页点「开始识别」。OCR 在外部服务，不再需要按时间窗口调度。
+              </p>
               <Toggle
                 checked={settings.ocr_images ?? true}
                 onChange={() => set({ ocr_images: !(settings.ocr_images ?? true) })}
                 label="照片也认"
-                hint="手机拍的会议纪要、收据也算文档，会一起认；只是照片的不会认。关掉就只认扫描件。"
+                hint="手动识别时，手机拍的会议纪要、收据也一起认；关掉就只认扫描件 PDF。"
               />
-              {settings.ocr_enabled && (
-                <Field
-                  label="执行时间段"
-                  hint="认一页要一秒多，认一本要几分钟；认的时候会占着大核，所以放在没人用机器的时候"
-                >
-                  <input
-                    type="text"
-                    className={inputClass}
-                    value={settings.ocr_window ?? 'all'}
-                    onChange={e => set({ ocr_window: e.target.value })}
-                    placeholder="all 或 09:00-09:30"
-                  />
-                </Field>
-              )}
             </div>
           </Card>
 
