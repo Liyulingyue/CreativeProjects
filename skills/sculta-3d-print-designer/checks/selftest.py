@@ -118,11 +118,18 @@ def main() -> int:
 
     # 装配检查：机构对不对，逐件检查是看不出来的
     from checks import clepsydra_assembly  # noqa: E402
+    from checks import lever_clepsydra_assembly  # noqa: E402
 
     print()
-    print("刻漏装配检查")
+    print("刻漏 V1（棘齿棘爪）装配检查")
     print("-" * 70)
     if clepsydra_assembly.main() != 0:
+        return 1
+
+    print()
+    print("刻漏 V2（浮力杠杆）装配检查")
+    print("-" * 70)
+    if lever_clepsydra_assembly.main() != 0:
         return 1
     return 0
 

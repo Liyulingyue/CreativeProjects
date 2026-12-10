@@ -1,0 +1,110 @@
+units("mm")
+# 刻漏 V2 —— 摆台（底板 + 立板 + 托板 + 支点柱）
+#
+# expect: stand
+# deliver: bambu_p1s, PLA
+# expect-dfm: bridges
+#
+# 参数：
+#   base_x   底板宽，150（X 从 -95 到 55）
+#   base_y   底板进深，90（Y 从 -45 到 45）
+#   base_t   底板厚，4
+#   panel_x0 立板左端，-80
+#   panel_x1 立板右端，20
+#   panel_y0 立板前面，20
+#   panel_t  立板厚，6
+#   panel_h  立板高，66（从底板顶算起）
+#   shelf_x0 托板左端，-72
+#   shelf_x1 托板右端，-44
+#   shelf_y0 托板前面，-12
+#   shelf_z  托板下表面，36
+#   shelf_t  托板厚，4
+#   post_x   支点柱半宽，13
+#   post_y0  支点柱前面，9
+#   post_y1  支点柱后面，20
+#   post_h   支点柱高，30（从底板顶算起）
+#   peg_h    方榫边长，4.6
+#   peg_y0   方榫前端，0（跟杠杆支点凸台前面齐平）
+#   pivot_z  支点高度，38
+#   stop_x0  限位销左端，-15
+#   stop_x1  限位销右端，-11
+#   stop_z   限位销顶面，30.96
+#   cup_x    滴水壶/接水壶的 X 位置，-54.17
+#   hole_y   滴水壶滴孔（= 托板洞）的 Y 位置，8.5
+#   seat_r   接水壶定位凹坑半径，16.2
+#   ball_x   小球落点，38
+#
+# 技巧：
+# - **限位销的高度是算出来的，不是量出来的。**
+#   杠杆静止时倾斜 10°，它下表面最低的那一点是长段 X=-15 处：
+#   z = pivot_z - 15·sin(10°) - 4.5·cos(10°) = 30.96。
+#   限位销就顶在这个高度，杠杆再往下压就被它挡住。
+#   改静止角，这里要跟着改（见 references/lever-clepsydra.md）。
+# - **托板是一块横着的板子**，从立板伸出来。
+#   水从滴水壶的滴孔落下来，正好穿过托板上的洞，
+#   再落到接水壶里。托板下面加了根柱子撑着。
+# - **支点用方榫，不用圆销**：圆孔的孔壁在打印姿态下是 90° 悬垂，
+#   方孔四面都是平的，没这个问题。方榫跟杠杆是同一个零件，
+#   省掉一根单独的销。
+# - **支点和限位销要分开摆**：方榫在支点上，限位销在支点左 15mm。
+#   杠杆往上抬的时候先离开限位销，方榫始终不脱开。
+# - 底板和立板、柱子之间都留 2mm 的重叠：正好贴着的两个面做布尔，
+#   会留下一条 0.03mm 的薄片（DFM 会判"薄壁"）。
+
+base_x = 150
+base_y = 90
+base_t = 4
+panel_x0 = -80
+panel_x1 = 20
+panel_y0 = 20
+panel_t = 6
+panel_h = 66
+shelf_x0 = -72
+shelf_x1 = -40
+shelf_y0 = -22
+shelf_z = 36
+shelf_t = 4
+post_x = 13
+post_y0 = 9
+post_y1 = 20
+post_h = 30
+peg_h = 4.6
+peg_y0 = 0
+pivot_z = 38
+stop_x0 = -15
+stop_x1 = -11
+stop_z = 30.96
+cup_x = -54.17
+hole_y = 8.5
+seat_r = 16.2
+ball_x = 38
+
+# ---- 底板 ----
+stand = box(base_x, base_y, base_t, z0=0) | move(-20, 0, 0)
+
+# ---- 立板：竖在后面（往下扎进底板 2mm，避免共面）----
+stand = stand | add(box(panel_x1 - panel_x0, panel_t, panel_h + 2, z0=base_t - 2)
+                    | move((panel_x0 + panel_x1) / 2, panel_y0 + panel_t / 2, 0))
+
+# ---- 托板：从立板伸出来的一块板子 ----
+stand = stand | add(box(shelf_x1 - shelf_x0, 21 - shelf_y0, shelf_t, z0=shelf_z)
+                    | move((shelf_x0 + shelf_x1) / 2, (shelf_y0 + 21) / 2, 0))
+# 托板上的洞，对正滴水壶的滴孔
+stand = stand | cut(cyl(1.8, shelf_t + 2, z0=shelf_z - 1) | move(cup_x, hole_y, 0))
+# 托板下的柱子
+stand = stand | add(box(6, 6, shelf_z - base_t + 2, z0=base_t - 2) | move(cup_x, -19, 0))
+
+# ---- 支点柱 + 方榫 + 限位销 ----
+stand = stand | add(box(post_x * 2, post_y1 - post_y0, post_h + 2, z0=base_t - 2)
+                    | move(0, (post_y0 + post_y1) / 2, 0))
+# 方榫：从柱子上伸出来，穿过杠杆的方孔
+stand = stand | add(box(peg_h, post_y1 + 1 - peg_y0, peg_h, z0=pivot_z - peg_h / 2)
+                    | move(0, (peg_y0 + post_y1 + 1) / 2, 0))
+# 限位销：顶面正好顶住杠杆下表面
+stand = stand | add(box(stop_x1 - stop_x0, post_y1 + 1 - peg_y0, 4, z0=stop_z - 4)
+                    | move((stop_x0 + stop_x1) / 2, (peg_y0 + post_y1 + 1) / 2, 0))
+
+# ---- 接水壶定位凹坑 ----
+stand = stand | cut(cyl(seat_r, 3, z0=base_t - 2) | move(cup_x, 0, 0))
+# ---- 小球落点：一个浅坑，球掉进去不会滚跑 ----
+stand = stand | cut(cyl(5, 3, z0=base_t - 1.2) | move(ball_x, 0, 0))

@@ -136,6 +136,7 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 | `examples/text_tag.sculta` | 凸字铭牌 | 文字实体、居中对齐、浅浮雕 |
 | `examples/insert_boss.sculta` | 热熔螺母柱 | 导入倒角、盲孔深度、柱径下限（规格抄自工艺判据表） |
 | `examples/clepsydra_*.sculta` | **刻漏**（四件套） | 浮筒 + 棘齿 + 棘爪的完整机构，见 `references/clepsydra.md` |
+| `examples/lever_clepsydra_*.sculta` | **刻漏 V2**（五件套） | 浮力杠杆版：倒扣的浮子 + 折了 5° 的短段 + 小球掉落发声，见 `references/lever-clepsydra.md` |
 
 每个配方头部有 `# expect:` 标注，声明它期望导出哪些部件。
 
@@ -173,10 +174,16 @@ DFM 审计的判据完全取决于**打印机**和**材料** —— 缺了它们
 每个零件都合法，装配间隙也都对，机构照样可能死。
 
 所以做机构要加一道**扫掠**：让运动件走完整程，每一步问
-"这个零件被顶开多少才不打架"。刻漏那套就是这么验的：
+"这个零件被顶开多少才不打架"。刻漏 V1 那套就是这么验的：
 三次"被顶开 1.2mm → 弹回"，三声"啪"。
 
-细节见 `references/clepsydra.md`。
+刻漏 V2 换了个验法：机构是连续运动的水浮力，
+没法一格一格扫，就改成**算**——算浮子能把杠杆顶多少度、
+算这个角度够不够让球滚出去、算水位到哪儿球才掉。
+算出来的数由 `checks/lever_clepsydra_assembly.py` 每次重跑，
+改尺寸不用重算，改了参数立刻就能看出机构死没死。
+
+细节见 `references/clepsydra.md` 和 `references/lever-clepsydra.md`。
 
 ### 然后是三道关
 
@@ -308,12 +315,14 @@ references/
   sculta-print.md      DFM 后端用法、3MF 交付、18 个打印机档位
   upstream.md          上游源码地图：出问题该读哪个文件
   clepsydra.md         刻漏机构：完整的设计推理和踩过的坑
+  lever-clepsydra.md   刻漏 V2：浮力杠杆版的推理、水路怎么走、打印姿态的坑
 pipeline/
   sculta.py            方法层：怎么驱动 Sculta / sculta-print
   selftest.py          方法层自检
 examples/              参数化配方（Sculta-Pipe）
 checks/                运行器：发现配方、跑检查、渲染展示件
   clepsydra_assembly.py  装配检查：机构对不对，逐件检查是看不出来的
+  lever_clepsydra_assembly.py  刻漏 V2 的装配 + 机构检查（算浮子能顶多少度）
 run_tests.py           全部检查，一个退出码
 out/                   构建产物（gitignored）
 ```

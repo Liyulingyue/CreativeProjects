@@ -64,6 +64,30 @@ def main(outdir: str | Path = "out") -> int:
                 f"{out / 'clepsydra_assembly.stl'}, {out / 'clepsydra_assembly.png'}"
             )
 
+    # 刻漏 V2（浮力杠杆版）也渲染一张装配图
+    try:
+        from checks import lever_clepsydra_assembly
+    except ImportError:
+        lever_clepsydra_assembly = None
+    if lever_clepsydra_assembly is not None:
+        try:
+            sculta.run_eval(
+                lever_clepsydra_assembly.build_scene_script(),
+                out=out / "lever_clepsydra_assembly.stl",
+                render=out / "lever_clepsydra_assembly.png",
+                view="quad",
+                scene=True,
+            )
+        except sculta.ScultaError as exc:
+            failed += 1
+            print(f"  FAIL  lever clepsydra assembly: {exc}")
+        else:
+            print(
+                f"  ok    lever clepsydra assembly  ->  "
+                f"{out / 'lever_clepsydra_assembly.stl'}, "
+                f"{out / 'lever_clepsydra_assembly.png'}"
+            )
+
     print()
     if failed:
         print(f"{failed} demos failed")
