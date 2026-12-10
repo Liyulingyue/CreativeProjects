@@ -125,7 +125,7 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 
 ## 配方
 
-`examples/` 里是十个可直接改参数重跑的配方，改顶部标量就能换尺寸。
+`examples/` 里是六个可直接改参数重跑的配方。
 
 | 配方 | 是什么 | 演示的技巧 |
 |---|---|---|
@@ -135,8 +135,6 @@ sculta-print export part.stl --out part.3mf --printer bambu_x1c --material PETG
 | `examples/cable_clip.sculta` | 线缆沉底卡槽 | 圆柱切槽、避免侧面悬垂、实体重叠 |
 | `examples/text_tag.sculta` | 凸字铭牌 | 文字实体、居中对齐、浅浮雕 |
 | `examples/insert_boss.sculta` | 热熔螺母柱 | 导入倒角、盲孔深度、柱径下限（规格抄自工艺判据表） |
-| `examples/clepsydra_*.sculta` | **刻漏**（四件套） | 浮筒 + 棘齿 + 棘爪的完整机构，见 `references/clepsydra.md` |
-| `examples/lever_clepsydra_*.sculta` | **刻漏 V2**（五件套） | 浮力杠杆版：倒扣的浮子 + 折了 5° 的短段 + 小球掉落发声，见 `references/lever-clepsydra.md` |
 
 每个配方头部有 `# expect:` 标注，声明它期望导出哪些部件。
 
@@ -166,24 +164,48 @@ DFM 审计的判据完全取决于**打印机**和**材料** —— 缺了它们
 | 带螺丝孔 / 螺柱的壳体 | `enclosure` |
 | 卡扣、夹子、配合面 | `cable_clip` |
 | 文字、浅浮雕 | `text_tag` |
-| **有运动的机构** | `clepsydra_*` —— 机构比零件难得多，先看它 |
+| **有运动的机构** | 机构比零件难得多，样例帮不上忙 —— 直接看下面那一节 |
 
-### 机构要多一道关：扫一遍行程
+### 机构要多一道关：扫一遍行程，或者把平衡条件算出来
 
 零件错了，DFM 审计能抓出来。**机构错了，DFM 审计抓不出来** ——
 每个零件都合法，装配间隙也都对，机构照样可能死。
+所以做机构要自己加一道检查，**别指望逐件检查能替你发现机构是死的**。
 
-所以做机构要加一道**扫掠**：让运动件走完整程，每一步问
-"这个零件被顶开多少才不打架"。刻漏 V1 那套就是这么验的：
-三次"被顶开 1.2mm → 弹回"，三声"啪"。
+机构分两种，检查方法也不同：
 
-刻漏 V2 换了个验法：机构是连续运动的水浮力，
-没法一格一格扫，就改成**算**——算浮子能把杠杆顶多少度、
-算这个角度够不够让球滚出去、算水位到哪儿球才掉。
-算出来的数由 `checks/lever_clepsydra_assembly.py` 每次重跑，
-改尺寸不用重算，改了参数立刻就能看出机构死没死。
+| 机构类型 | 怎么查 | 方法 |
+|---|---|---|
+| 运动件会把别的件**顶开**（棘爪、卡爪、弹簧臂） | **扫掠**：让运动件走完整程，每一步问"这个件被顶开多少才不打架" | `pipeline/sculta.py` 的 `interference_sweep()` |
+| 靠**力矩 / 浮力平衡**推动的连续运动（杠杆、浮子） | **算**：把机构的平衡条件写成公式，量"能不能走到触发点" | 自己写检查脚本，每次重跑 |
 
-细节见 `references/clepsydra.md` 和 `references/lever-clepsydra.md`。
+扫掠法的现成 API：
+
+```python
+from pipeline import sculta
+
+sweep = sculta.interference_sweep(
+    moving="_立杆", flexing="_棘爪", script=源码,
+    move_axis="z", move_range=(0.0, 30.0, 0.5),
+    flex_axis="x", flex_range=(-0.2, 1.6, 0.2),
+)
+sweep.push_profile()      # 整条行程上"被顶开多少"
+sweep.only_pushes_out()   # 只能往外推 = 没被夹死
+sweep.teeth()             # 扫出来响几次
+```
+
+`interference_sweep` 内部用 `cut` 的体积差算干涉，不用 `intersect`
+（不相交时 `intersect` 会报错，把脚本带崩）。
+
+**算式法没有现成 API，因为平衡条件每个机构都不一样** ——
+但套路是固定的：把"机构能不能到达触发点"写成一个不等式，
+让检查脚本每次重跑。改一个尺寸立刻就能看出机构死没死，
+比印出来试快几个数量级。
+
+> 完整实例见本仓库的 `Clepsydra/` 项目（刻漏，两代机构）——
+> 那里有整套刻漏的装配检查、机构计算和踩过的坑。
+> 它是**项目**，不是 skill 的样例：skill 只收"技法样例"，
+> 产品级的多件机构放外面，免得被人当模板抄。
 
 ### 然后是三道关
 
@@ -314,15 +336,11 @@ references/
   sculta-pipe.md       Sculta-Pipe 语法速查（实测）
   sculta-print.md      DFM 后端用法、3MF 交付、18 个打印机档位
   upstream.md          上游源码地图：出问题该读哪个文件
-  clepsydra.md         刻漏机构：完整的设计推理和踩过的坑
-  lever-clepsydra.md   刻漏 V2：浮力杠杆版的推理、水路怎么走、打印姿态的坑
 pipeline/
   sculta.py            方法层：怎么驱动 Sculta / sculta-print
   selftest.py          方法层自检
 examples/              参数化配方（Sculta-Pipe）
 checks/                运行器：发现配方、跑检查、渲染展示件
-  clepsydra_assembly.py  装配检查：机构对不对，逐件检查是看不出来的
-  lever_clepsydra_assembly.py  刻漏 V2 的装配 + 机构检查（算浮子能顶多少度）
 run_tests.py           全部检查，一个退出码
 out/                   构建产物（gitignored）
 ```

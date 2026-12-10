@@ -6,6 +6,9 @@
 2. 每个部件水密、非流形、体积为正、包围盒不退化
 3. 有 ``sculta-print`` 的话，DFM 审计判为 printable
 
+机构（多个零件动起来会不会打架）不在这个自检里 ——
+刻漏那套机构的装配和运动检查在仓库的 ``Clepsydra/`` 项目里。
+
 第 3 条是这套东西和普通建模库的区别：不是"模型合法"，是"这玩意儿印得出来"。
 """
 
@@ -116,21 +119,6 @@ def main() -> int:
     extra = "" if _HAS_PRINT else "  (sculta-print 未安装，跳过 DFM 审计)"
     print(f"all recipe checks passed ({len(examples)}){extra}")
 
-    # 装配检查：机构对不对，逐件检查是看不出来的
-    from checks import clepsydra_assembly  # noqa: E402
-    from checks import lever_clepsydra_assembly  # noqa: E402
-
-    print()
-    print("刻漏 V1（棘齿棘爪）装配检查")
-    print("-" * 70)
-    if clepsydra_assembly.main() != 0:
-        return 1
-
-    print()
-    print("刻漏 V2（浮力杠杆）装配检查")
-    print("-" * 70)
-    if lever_clepsydra_assembly.main() != 0:
-        return 1
     return 0
 
 
