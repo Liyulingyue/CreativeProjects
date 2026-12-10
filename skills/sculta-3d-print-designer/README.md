@@ -39,24 +39,26 @@ cp target/release/sculta-print ~/.local/bin/
 | 目录 | 内容 |
 |---|---|
 | `examples/` | 参数化配方（Sculta-Pipe 脚本），改顶部标量就能换尺寸 |
-| `pipeline/` | 方法层：怎么驱动 Sculta / sculta-print |
-| `checks/` | 运行器：发现配方、跑检查、渲染展示件、装配检查 |
-| `references/` | 工艺判据表、语法速查、DFM 后端用法、刻漏机构 |
+| `pipeline/` | 方法层：怎么驱动 Sculta / sculta-print，怎么扫机构行程 |
+| `checks/` | 运行器：发现配方、跑检查、渲染展示件 |
+| `references/` | 工艺判据表、语法速查、DFM 后端用法、上游源码地图 |
 
 ## 里面有什么
 
-十个配方，从单件到整机构：
+六个配方，都是**技法样例**（日常物件、单件为主）：
 
 | 配方 | 是什么 |
 |---|---|
 | `fan_mount` / `vent_grille` / `enclosure` / `cable_clip` / `text_tag` | 单个零件：面板、壳体、卡扣、文字 |
 | `insert_boss` | 热熔螺母柱：导入倒角、盲孔深度、柱径下限 |
-| `clepsydra_*`（四件套） | **完整机构**：上壶滴水 → 下壶接水 → 浮子上升 → 棘齿顶开棘爪 → 啪 |
 
-刻漏那套是这 skill 的能力上限演示：四个零件全部通过 DFM 审计，
-装配间隙用 `clearance()` 验过，**机构运动过程也扫掠验证过**
-（立杆走完整程，量棘爪被顶开多少、弹回几次），
-设计推理写在 `references/clepsydra.md`。
+`examples/` 是**技法表，不是产品目录** —— 让人能抄的只有手法，
+不是某个具体产品。多件机构做完整项目时放仓库外面
+（本仓库的 `Clepsydra/` 就是），别塞进样例里当模板：
+样例会被抄，抄错的是下一批人。
+
+机构怎么查（扫掠 / 平衡条件），见 `SKILL.md` 的
+「机构要多一道关」一节；完整实例见 `Clepsydra/`。
 
 ## 文档
 

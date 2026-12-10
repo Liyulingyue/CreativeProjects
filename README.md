@@ -24,6 +24,7 @@
 | � 文件管理 | [FileStation](#filestation) | 极简、高性能的文件管理基座 |
 | �📚 研究工具 | [LeadersPseudoIMBT](#leaderspseudoimbt) | 领导特性分析 |
 | 🧪 实验代码 | [AgentLearn](#agentlearn) | 智能体探索 |
+| 🖨️ 3D 打印 | [Clepsydra](#clepsydra) | 刻漏：可打印的水钟，两代机构 |
 
 ---
 
@@ -151,6 +152,21 @@ OpenAI 并发测试和 LLM 基准测试工具，用于测试 OpenAI 格式 API �
 - 精准问卷设计
 - AI 深度分析能力
 - 结构化调研流程
+
+---
+
+### 🖨️ 3D 打印
+
+#### **Clepsydra**
+🔗 `./Clepsydra/` {#clepsydra}
+
+一个能 3D 打印的刻漏：上壶滴水、下壶接水、浮子上升、机构动作、啪。
+用 [`skills/sculta-3d-print-designer`](./skills/sculta-3d-print-designer) 做的。
+
+**内容：**
+- 两代机构：V1 棘齿棘爪（要复位）/ V2 浮力杠杆（不用复位，小球掉落发声）
+- 9 个参数化配方 + 装配检查 + 机构检查（扫掠法 / 平衡条件算式法）
+- 两代机构的设计推理和踩过的坑
 
 ---
 

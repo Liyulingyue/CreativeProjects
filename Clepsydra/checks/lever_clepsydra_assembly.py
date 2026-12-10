@@ -27,7 +27,13 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# 方法层（驱动 Sculta / sculta-print）住在 skill 里：
+#   skills/sculta-3d-print-designer/pipeline/sculta.py
+# 这个项目是拿那个 skill 做的，脚本本身不重复造轮子。
+SKILL = (
+    Path(__file__).resolve().parents[2] / "skills" / "sculta-3d-print-designer"
+)
+sys.path.insert(0, str(SKILL))
 
 from pipeline import sculta  # noqa: E402
 

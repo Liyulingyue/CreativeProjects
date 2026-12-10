@@ -144,8 +144,8 @@ def t_sweep_analysis_catches_a_jam() -> None:
 def t_interference_sweep_measures_a_push() -> None:
     """真跑一次扫掠：立柱带着凸起往上走，横片往外让位。
 
-    这是刻漏那道检查的最小复现：凸起扫过横片的时候，
-    横片必须被推开，让开后干涉归零。
+    这是"运动件顶开弹性件"这类机构的最小复现：
+    凸起扫过横片的时候，横片必须被推开，让开后干涉归零。
     """
     script = (
         'units("mm")\n'
