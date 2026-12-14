@@ -11,6 +11,7 @@ pub enum ModelType {
     MediaPipeFace,
     Classifier,
     Segmenter,
+    Embedder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,8 @@ pub enum PretrainedModel {
     // 阶段二
     MobileNetV3Small,
     U2Net,
+    // 阶段三
+    MobileNetV3Embed,
 }
 
 impl PretrainedModel {
@@ -55,6 +58,7 @@ impl PretrainedModel {
             | PretrainedModel::MediaPipeFaceLandmark => ModelType::MediaPipeFace,
             PretrainedModel::MobileNetV3Small => ModelType::Classifier,
             PretrainedModel::U2Net => ModelType::Segmenter,
+            PretrainedModel::MobileNetV3Embed => ModelType::Embedder,
         }
     }
 
@@ -83,6 +87,7 @@ impl PretrainedModel {
             PretrainedModel::MediaPipeFaceLandmark => "mediapipe_face_landmark.onnx",
             PretrainedModel::MobileNetV3Small => "mobilenetv3_small.onnx",
             PretrainedModel::U2Net => "u2net.onnx",
+            PretrainedModel::MobileNetV3Embed => "mobilenetv3_embed.onnx",
         }
     }
 

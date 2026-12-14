@@ -26,6 +26,7 @@
 | MediaPipe-FaceDetection-ShortRange | 人脸检测（近距离） | 边界框 |
 | MediaPipe-FaceLandmark | 468点人脸关键点 | 468 关键点 |
 | MobileNetV3-Small | 图像分类（ImageNet 1000 类） | 类别 + 置信度 |
+| MobileNetV3-Embed | 图像嵌入（576 维特征向量） | 嵌入向量 |
 | U2Net | 人像/显著目标分割 | 前景掩码 |
 
 ## 预置 Pipeline
@@ -166,6 +167,17 @@ for hand in hands {
 }
 ```
 
+### 图像嵌入
+
+```rust
+use mixpipe::{Embedder, PretrainedModel};
+
+let embedder = Embedder::from_pretrained(PretrainedModel::MobileNetV3Embed)?;
+let e1 = embedder.infer(&pixels1, w1, h1)?;   // 576 维向量
+let e2 = embedder.infer(&pixels2, w2, h2)?;
+let sim = Embedder::cosine_similarity(&e1, &e2);  // 余弦相似度
+```
+
 ## 文档
 
 详细的 API 文档请参考 [docs/API.md](docs/API.md)。
@@ -216,6 +228,9 @@ cargo run --example segmenter_test -- /path/to/image.jpg
 
 # 手势识别示例（两段式 Hand + 几何分类，自动下载模型）
 cargo run --example gesture_test -- /path/to/image.jpg
+
+# 图像嵌入示例（MobileNetV3 嵌入 + 余弦相似度，自动下载模型）
+cargo run --example embedder_test -- /path/to/image1.jpg /path/to/image2.jpg
 ```
 
 ## 可视化

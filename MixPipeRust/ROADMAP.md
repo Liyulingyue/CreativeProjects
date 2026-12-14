@@ -23,6 +23,7 @@
 | 人脸关键点(备选) | RTMPose-Face (68) | ✅（Face 流水线，配合人脸检测器） |
 | 手部关键点 | RTMPose-Hand (21) | ✅（Hand 流水线，两段式） |
 | 图像分类 | MobileNetV3-Small | ✅（Classifier Node，ImageNet 1000 类） |
+| 图像嵌入 | MobileNetV3-Embed | ✅（Embedder Node，576 维向量 + 余弦相似度） |
 | 人像分割 | U2Net | ✅（Segmenter Node，前景掩码） |
 
 ### 已具备的框架能力
@@ -30,7 +31,7 @@
 - 可组合流水线：检测器 → 裁剪 → `RtmPose` → 坐标回映，输出 `Vec<Person>`
 - **检测器抽象**：`Detector` 枚举统一 `RtmDet`（检人）/ `MediaPipeFaceDetection`（检人脸），Pipeline 按姿态变体自动选检测器
 - **两段式 HandPipeline**：`RtmDet` 检人 → `RtmPose-WholeBody` 定位手部 → 裁剪手 → `RtmPose-Hand` 精修 → 两级坐标回映
-- **分类/分割/手势 Node**：`Classifier`（MobileNetV3，ImageNet 1000 类）、`Segmenter`（U2Net，前景掩码）、`GestureRecognizer`（基于手部关键点的几何分类，无模型）
+- **分类/分割/嵌入/手势 Node**：`Classifier`（MobileNetV3，ImageNet 1000 类）、`Segmenter`（U2Net，前景掩码）、`Embedder`（MobileNetV3 倒数第二层，576 维嵌入 + 余弦相似度）、`GestureRecognizer`（基于手部关键点的几何分类，无模型）
 - 自动下载：从 ModelScope 按需下载、缓存模型
 - 图像预处理：resize / resize_to_fit / normalize / color_convert
 - 数据源：摄像头（`xcap`）、图片
@@ -136,34 +137,36 @@
 
 ## 阶段三：视觉进阶与嵌入能力（完善覆盖）
 
+> **状态：部分完成。** 图像嵌入已完成；人脸风格化 / 3D 手部 / 检测细化为路线图标注的"进阶能力，可视资源决定优先级"，当前受模型获取约束（仅 ModelScope/Google 存储可达，无对应 ONNX 预训练模型）暂未落地，留待资源到位后推进。
+
 **目标**：补齐 MediaPipe 的进阶视觉任务与嵌入能力，完成视觉任务的完整对标。
 
 ### 任务
 
-1. **Image Embedder（图像嵌入）**
+1. **Image Embedder（图像嵌入）** ✅
    - 接入图像嵌入模型，输出向量，支持相似度比较等下游用途。
+   - 实现：复用 torchvision 预训练 MobileNetV3Small，导出倒数第二层（avgpool 后）576 维特征作为嵌入；提供 `Embedder` Node 与 `cosine_similarity`，示例对比两张图相似度（同图 1.0、异图 ~0.4）。
 
-2. **Face Stylizer（人脸风格化）**
-   - 接入人脸风格化模型，基于人脸关键点生成风格化结果。
+2. **Face Stylizer（人脸风格化）** ⏳ 待资源
+   - 需接入人脸风格化模型。当前无可达的预训练 ONNX 风格化模型，暂未落地。
 
-3. **Hand Poser（3D 手部姿态）**
-   - 在 2D 手部关键点之上，提供 3D 手部姿态估计（进阶能力，可视资源决定优先级）。
+3. **Hand Poser（3D 手部姿态）** ⏳ 待资源
+   - 进阶能力，需 3D 手部姿态模型。当前无可获取模型，暂未落地。
 
-4. **Object Refiner（检测后细化）**
-   - 提供检测框细化/精修能力，提升检测精度（进阶能力）。
+4. **Object Refiner（检测后细化）** ⏳ 待资源
+   - 进阶能力，需检测细化模型。当前无可获取模型，暂未落地。
 
 ### 所需模型
 
-- 图像嵌入模型（如 CLIP 图像端 / MobileNet 嵌入导出）
-- 人脸风格化模型
-- 3D 手部姿态模型
-- （可选）检测细化模型
+- 图像嵌入：MobileNetV3 嵌入导出（已完成）✅
+- 人脸风格化模型（待获取）
+- 3D 手部姿态模型（待获取）
+- 检测细化模型（待获取，可选）
 
 ### 完成标准
 
-- 上述任务各自有可运行 example 与可视化/输出验证。
-- 嵌入任务输出向量，并提供相似度计算示例。
-- 视觉任务清单与 MediaPipe Vision 任务基本对齐。
+- 嵌入任务输出向量，并提供相似度计算示例 ✅
+- 视觉任务清单与 MediaPipe Vision 任务对齐（嵌入已完成，风格化/3D手部/细化待资源）
 
 ---
 
@@ -251,7 +254,7 @@
 |------|------|------|
 | 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
-| 阶段三 | 待开始 | |
+| 阶段三 | ⚠️ 部分完成 | 图像嵌入已完成（Embedder Node + 余弦相似度示例）；人脸风格化 / 3D 手部 / 检测细化为进阶能力，受模型获取约束待资源 |
 | 阶段四 | 待决策 | 需明确项目定位 |
 | 阶段五 | 待开始 | 可与任意阶段并行 |
 

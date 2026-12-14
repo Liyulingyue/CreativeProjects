@@ -1,4 +1,5 @@
 pub mod classifier;
+pub mod embedder;
 pub mod face_detection;
 pub mod face_landmark;
 pub mod gesture;
@@ -8,6 +9,7 @@ pub mod rtmpose;
 pub mod segmenter;
 
 pub use classifier::{Classifier, Classification};
+pub use embedder::Embedder;
 pub use face_detection::MediaPipeFaceDetection;
 pub use face_landmark::MediaPipeFaceLandmark;
 pub use gesture::{Gesture, GestureRecognizer, GestureResult};

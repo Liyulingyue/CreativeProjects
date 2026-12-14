@@ -500,6 +500,9 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
             PretrainedModel::MediaPipeFaceDetectionShortRange
         }
         "mediapipe_face_landmark.onnx" => PretrainedModel::MediaPipeFaceLandmark,
+        "mobilenetv3_small.onnx" => PretrainedModel::MobileNetV3Small,
+        "mobilenetv3_embed.onnx" => PretrainedModel::MobileNetV3Embed,
+        "u2net.onnx" => PretrainedModel::U2Net,
         _ => {
             return Err(NodeError::Model(format!(
                 "cannot auto-download unknown model file: {}",
