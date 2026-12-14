@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["onnx"]
 onnx = ["ort"]
+camera = ["dep:xcap"]
 
 [dependencies]
 anyhow = "1"

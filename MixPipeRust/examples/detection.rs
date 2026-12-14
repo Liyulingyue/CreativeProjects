@@ -1,4 +1,4 @@
-use mixpipe::{RtmDet, PretrainedModel, RtmPose};
+use mixpipe::{RtmDet, PretrainedModel};
 
 fn main() -> anyhow::Result<()> {
     println!("=== MixPipeRust: Object Detection ===\n");

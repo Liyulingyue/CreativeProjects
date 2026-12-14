@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use crate::node::{Detection, ImageData, Keypoint, NodeError, Person, Result};
 use crate::models::{MediaPipeFaceDetection, RtmDet, RtmPose};
 use crate::model_hub::PretrainedModel;

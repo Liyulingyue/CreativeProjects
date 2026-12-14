@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use crate::node::{Frame, FrameData, FrameMeta, Keypoint, Node, NodeError, Result};
+use crate::node::{Frame, FrameMeta, Keypoint, Node, NodeError, Result};
 
 /// 识别到的手势类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

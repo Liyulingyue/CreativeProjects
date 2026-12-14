@@ -10,6 +10,25 @@
 - **可视化支持**：内置 Visualizer，支持绘制边界框、关键点、骨架
 - **ONNX Runtime**：通过 ONNX Runtime 实现高性能推理
 
+## 对标 MediaPipe 任务覆盖
+
+MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/solutions) 的视觉任务，当前覆盖情况：
+
+| MediaPipe 任务 | MixPipeRust 实现 | 状态 |
+|----------------|------------------|------|
+| Face Detector | MediaPipeFaceDetection | ✅ |
+| Face Landmarker | MediaPipeFaceLandmark(468) / RTMPose-Face(68) | ✅ |
+| Hand Landmarker | 两段式 HandPipeline（RTMPose-Hand 21） | ✅ |
+| Pose Landmarker | MoveNet / RTMPose-Body / RTMPose-WholeBody | ✅ |
+| Image Classifier | Classifier（MobileNetV3，ImageNet 1000） | ✅ |
+| Image Embedder | Embedder（MobileNetV3 576 维 + 余弦相似度） | ✅（CLIP 为升级项） |
+| Object Detector | RTMDet（COCO 80 类多类） | ✅ |
+| Image Segmenter | Segmenter（U2Net 前景掩码） | ✅ |
+| Gesture Recognizer | GestureRecognizer（手部关键点几何分类） | ✅ |
+| Face Stylizer | — | ⏳ 待模型（权重在 GitHub/HF，当前网络不可达） |
+
+> 3D 手部姿态、检测细化为路线图自设进阶项，非 MediaPipe 标准任务。
+
 ## 支持的模型
 
 | 模型 | 描述 | 输出 |

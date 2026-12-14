@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use anyhow::Context;
 use std::path::PathBuf;
 

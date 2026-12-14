@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use image::GenericImageView;
