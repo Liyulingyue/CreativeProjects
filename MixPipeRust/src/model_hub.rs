@@ -112,6 +112,8 @@ pub fn get_model_path(model: PretrainedModel) -> Option<PathBuf> {
     get_cache_dir().map(|p| p.join(model.filename()))
 }
 
+/// 异步下载模型到本地缓存（仅原生目标可用；Web/WASM 无文件系统，由浏览器 fetch 加载）。
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn download_model(model: PretrainedModel) -> anyhow::Result<PathBuf> {
     let cache_dir = get_cache_dir()
         .context("Cannot find local data directory")?;
@@ -159,6 +161,15 @@ pub async fn download_model(model: PretrainedModel) -> anyhow::Result<PathBuf> {
     Ok(model_path)
 }
 
+/// Web/WASM 占位：浏览器环境由 onnxruntime-web 通过 fetch 直接加载模型，
+/// 不走本地文件缓存。此函数在 wasm 下不可用，返回错误提示。
+#[cfg(target_arch = "wasm32")]
+pub async fn download_model(_model: PretrainedModel) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("download_model is not available on Web/WASM; load models via browser fetch")
+}
+
+/// 同步下载模型到本地缓存（仅原生目标可用；Web/WASM 无文件系统）。
+#[cfg(not(target_arch = "wasm32"))]
 pub fn download_model_blocking(model: PretrainedModel) -> anyhow::Result<PathBuf> {
     let cache_dir = get_cache_dir()
         .context("Cannot find local data directory")?;
@@ -203,4 +214,10 @@ pub fn download_model_blocking(model: PretrainedModel) -> anyhow::Result<PathBuf
         model_path
     );
     Ok(model_path)
+}
+
+/// Web/WASM 占位：浏览器环境由 onnxruntime-web 通过 fetch 直接加载模型。
+#[cfg(target_arch = "wasm32")]
+pub fn download_model_blocking(_model: PretrainedModel) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("download_model_blocking is not available on Web/WASM; load models via browser fetch")
 }

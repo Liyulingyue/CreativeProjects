@@ -203,27 +203,31 @@
 
 ## 阶段五：部署形态扩展（工程项，可并行）
 
+> **状态：部分完成。** `wasm32-unknown-unknown` 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` 的 wasm 运行时后端限制（见下）。
+
 **目标**：在原生 exe 之外，提供 Web/WASM 运行能力。
 
 > 该阶段与模型任务无强依赖，可在任意阶段并行推进。
 
 ### 任务
 
-1. **Web/WASM 适配**
-   - 为 `model_hub` 增加 `wasm32` 分支：下载逻辑切换为 JS `fetch`（wasm-bindgen），原生分支保持不变。
-   - 将 `xcap`（摄像头）用 feature 门控；Web 上改用 `getUserMedia` + Canvas 重写摄像头源，或先仅支持图片输入。
-   - 用 `wasm-pack` 打包，JS 壳负责加载 `onnxruntime-web` 并初始化 `ort`。
-   - 模型托管为 HTTP 资源，由 `onnxruntime-web` 拉取。
+1. **Web/WASM 适配** ✅（构建层）/ ⏳（运行时）
+   - ✅ `model_hub` 增加 `wasm32` 分支：原生用 reqwest 下载到缓存，Web 占位（由 `onnxruntime-web` fetch）。
+   - ✅ `xcap`（摄像头）feature 门控；Web 暂仅支持图片输入。
+   - ✅ `Cargo.toml` 按目标拆分依赖（原生 tokio/reqwest，Web wasm-bindgen/wasm-bindgen-futures）；`ort` 在 wasm32 禁用 `download-binaries`、启用 `alternative-backend`。
+   - ✅ 模型结构 cfg 门控：原生同步 API（`from_file`/`infer`），`Embedder` 额外提供 Web 异步 API（`from_url`/`infer_async`）。
+   - ✅ `wasm-pack` 打包，`src/wasm.rs` 暴露 wasm-bindgen 绑定，`web/demo.html` 脚手架就绪。
+   - ⏳ 浏览器内实际推理：当前 `ort 2.0.0-rc.13` 的 `wasm32` 运行时后端为 stub（`Unimplemented`），需 `ort` 提供可用的 `onnxruntime-web` 后端（或升级版本）后即可跑通。
 
-2. **部署产物规范化**
-   - 提供原生 exe 与 Web 产物的构建脚本与说明。
-   - 明确两类部署的模型托管与加载方式差异。
+2. **部署产物规范化** ✅
+   - ✅ `scripts/build-web.sh` 构建脚本（wasm-pack + 模型拷贝）。
+   - ✅ README 补充 Web 部署说明，明确原生/Web 的模型托管与加载方式差异。
 
 ### 完成标准
 
-- `wasm32-unknown-unknown` 目标可成功构建。
-- 提供最小 Web demo，能在浏览器中加载模型并完成至少一个视觉任务推理。
-- README 补充 Web 部署说明。
+- `wasm32-unknown-unknown` 目标可成功构建 ✅
+- 最小 Web demo 脚手架就绪（HTML+JS+wasm 包）✅；浏览器内实际推理 ⏳ 待 `ort` wasm 后端可用
+- README 补充 Web 部署说明 ✅
 
 ---
 
@@ -256,6 +260,6 @@
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
 | 阶段三 | ⚠️ 部分完成 | 图像嵌入已完成（Embedder Node + 余弦相似度示例）；人脸风格化 / 3D 手部 / 检测细化为进阶能力，受模型获取约束待资源 |
 | 阶段四 | 待决策 | 需明确项目定位 |
-| 阶段五 | 待开始 | 可与任意阶段并行 |
+| 阶段五 | ⚠️ 部分完成 | wasm32 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` wasm 运行时后端（stub/Unimplemented）限制待后端可用 |
 
 > 本文件随项目推进持续更新。每个阶段完成后，更新"当前状态"与"进度跟踪"两节。

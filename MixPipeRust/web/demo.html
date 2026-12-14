@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>MixPipeRust Web Demo — 图像嵌入</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 720px; }
+        h1 { font-size: 1.4rem; }
+        .row { margin: 0.8rem 0; }
+        button, input[type=file] { padding: 0.4rem 0.8rem; }
+        canvas { border: 1px solid #ccc; max-width: 240px; }
+        pre { background: #f4f4f4; padding: 0.6rem; overflow-x: auto; }
+        .status { color: #666; }
+    </style>
+</head>
+<body>
+    <h1>MixPipeRust Web Demo — 图像嵌入（MobileNetV3 576 维）</h1>
+    <div class="status" id="status">初始化中…</div>
+
+    <div class="row">
+        <button id="loadBtn">加载模型</button>
+    </div>
+
+    <div class="row">
+        <label>图片 1：<input type="file" id="img1" accept="image/*"></label>
+    </div>
+    <div class="row">
+        <label>图片 2：<input type="file" id="img2" accept="image/*"></label>
+    </div>
+
+    <div class="row">
+        <canvas id="canvas" width="240" height="240"></canvas>
+    </div>
+
+    <div class="row">
+        <button id="embedBtn">运行嵌入 / 计算相似度</button>
+    </div>
+
+    <div class="row">
+        <pre id="output">（结果将显示在这里）</pre>
+    </div>
+
+    <script type="module" src="demo.js"></script>
+</body>
+</html>

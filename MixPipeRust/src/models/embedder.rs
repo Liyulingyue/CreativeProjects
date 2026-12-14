@@ -8,6 +8,9 @@ use crate::node::{Frame, FrameData, FrameMeta, Node, NodeError, Result};
 ///
 /// 输入 NCHW `(1, 3, 224, 224)`，预处理同分类器（resize 224 → ImageNet mean/std），
 /// 输出 576 维特征向量，可用于相似度比较等下游任务。
+///
+/// 原生目标用同步 API（`from_file` / `infer`）；Web/WASM 用异步 API
+/// （`from_url` / `infer_async`，因 `ort` 在 wasm32 下为异步后端）。
 pub struct Embedder {
     session: Arc<Mutex<ort::session::Session>>,
     input_h: usize,
@@ -15,6 +18,8 @@ pub struct Embedder {
 }
 
 impl Embedder {
+    /// 原生：从本地模型文件加载。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -27,6 +32,24 @@ impl Embedder {
         })
     }
 
+    /// Web/WASM：从模型 URL 加载（由 onnxruntime-web 通过 fetch 拉取）。
+    #[cfg(target_arch = "wasm32")]
+    pub async fn from_url(url: &str) -> Result<Self> {
+        let mut builder = ort::session::Session::builder()
+            .map_err(|e| NodeError::Model(format!("build session: {}", e)))?;
+        let session = builder
+            .commit_from_url(url)
+            .await
+            .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
+        Ok(Self {
+            session: Arc::new(Mutex::new(session)),
+            input_h: 224,
+            input_w: 224,
+        })
+    }
+
+    /// 原生：从预训练模型加载（按需下载到本地缓存）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -34,22 +57,38 @@ impl Embedder {
         Self::from_file(&path)
     }
 
-    /// 运行嵌入，返回特征向量（Vec<f32>）。
+    /// 原生：同步运行嵌入。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<f32>> {
         let blob = preprocess_embedder(pixels, width, height, self.input_h, self.input_w);
-
         let input_value = ort::value::Value::from_array(blob.into_dyn())
             .map_err(|e| NodeError::Model(format!("create input: {}", e)))?;
-
         let mut session = self.session.lock().unwrap();
         let outputs = session
             .run(ort::inputs![input_value])
             .map_err(|e| NodeError::Model(format!("inference: {}", e)))?;
-
         let emb = outputs[0]
             .try_extract_array::<f32>()
             .map_err(|e| NodeError::Model(format!("extract embedding: {}", e)))?;
+        Ok(emb.as_slice().unwrap().to_vec())
+    }
 
+    /// Web/WASM：异步运行嵌入。
+    #[cfg(target_arch = "wasm32")]
+    pub async fn infer_async(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<f32>> {
+        let blob = preprocess_embedder(pixels, width, height, self.input_h, self.input_w);
+        let input_value = ort::value::Value::from_array(blob.into_dyn())
+            .map_err(|e| NodeError::Model(format!("create input: {}", e)))?;
+        let mut session = self.session.lock().unwrap();
+        let options = ort::session::RunOptions::new()
+            .map_err(|e| NodeError::Model(format!("run options: {}", e)))?;
+        let outputs = session
+            .run_async(ort::inputs![input_value], &options)
+            .await
+            .map_err(|e| NodeError::Model(format!("inference: {}", e)))?;
+        let emb = outputs[0]
+            .try_extract_array::<f32>()
+            .map_err(|e| NodeError::Model(format!("extract embedding: {}", e)))?;
         Ok(emb.as_slice().unwrap().to_vec())
     }
 
@@ -79,6 +118,8 @@ impl Clone for Embedder {
     }
 }
 
+/// 原生：Embedder 作为 Node。Web/WASM 下推理为异步，不实现同步 Node。
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for Embedder {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

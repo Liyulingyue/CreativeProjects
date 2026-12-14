@@ -11,6 +11,7 @@ pub struct RtmPose {
 }
 
 impl RtmPose {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -27,6 +28,7 @@ impl RtmPose {
         Ok(Self { session: Arc::new(Mutex::new(session)), input_h, input_w })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -39,6 +41,7 @@ impl RtmPose {
         Self::from_file(&path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Keypoint>> {
         let (blob, scale, left, top, new_w, new_h) = preprocess_rtmpose(pixels, width, height, self.input_h, self.input_w);
 
@@ -85,6 +88,7 @@ impl Clone for RtmPose {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for RtmPose {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

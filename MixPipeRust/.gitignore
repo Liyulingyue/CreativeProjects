@@ -39,4 +39,9 @@ tools/.venv-torch/
 testdata/
 *_output.jpg
 *_output.png
-*_output.**.task
+*_output.**
+*.task
+
+# Web/WASM 构建产物
+web/pkg/
+web/models/

@@ -21,6 +21,7 @@ pub struct MoveNet {
 }
 
 impl MoveNet {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P, variant: MoveNetVariant) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -41,6 +42,8 @@ impl MoveNet {
         })
     }
 
+    /// 原生：从本地模型文件加载。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_onnx_path<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_str = path.as_ref().to_string_lossy().to_lowercase();
         let variant = if path_str.contains("multipose") {
@@ -53,6 +56,7 @@ impl MoveNet {
         Self::from_file(path, variant)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Vec<Keypoint>>> {
         let (blob, scale, pad_h, pad_w) =
             preprocess_movenet(pixels, width, height, self.input_h, self.input_w);
@@ -109,6 +113,7 @@ impl Clone for MoveNet {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for MoveNet {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

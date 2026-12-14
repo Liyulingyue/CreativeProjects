@@ -12,6 +12,7 @@ pub struct MediaPipeFaceLandmark {
 }
 
 impl MediaPipeFaceLandmark {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -25,6 +26,7 @@ impl MediaPipeFaceLandmark {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path =
             crate::model_hub::get_model_path(model).ok_or_else(|| {
@@ -39,6 +41,7 @@ impl MediaPipeFaceLandmark {
         Self::from_file(&path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Keypoint>> {
         let blob = preprocess_face(pixels, width, height, self.input_h, self.input_w);
 
@@ -77,6 +80,7 @@ impl Clone for MediaPipeFaceLandmark {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for MediaPipeFaceLandmark {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

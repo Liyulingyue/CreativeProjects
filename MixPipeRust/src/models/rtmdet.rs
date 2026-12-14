@@ -28,6 +28,8 @@ impl RtmDet {
     /// 默认分数阈值。
     pub const DEFAULT_SCORE_THRESH: f32 = 0.3;
 
+    /// 原生：从本地模型文件加载（Web/WASM 无文件系统，由浏览器 fetch 加载）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -54,6 +56,8 @@ impl RtmDet {
         }
     }
 
+    /// 原生：从预训练模型加载（按需下载到本地缓存）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -66,6 +70,8 @@ impl RtmDet {
         Self::from_file(&path)
     }
 
+    /// 原生：同步运行检测（Web/WASM 推理为异步，使用 `Embedder::infer_async` 等模式）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Detection>> {
         let input_size = 640u32;
         let (blob, _scale, left, top, new_w, new_h) = preprocess_rtmdet(pixels, width, height, input_size);
@@ -123,6 +129,7 @@ impl Clone for RtmDet {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for RtmDet {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

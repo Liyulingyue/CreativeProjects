@@ -24,6 +24,7 @@ pub struct Classifier {
 }
 
 impl Classifier {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P, labels_path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -45,6 +46,7 @@ impl Classifier {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -62,12 +64,14 @@ impl Classifier {
     }
 
     /// 运行分类，返回 top-1 结果。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Classification> {
         self.infer_top_k(pixels, width, height, 1)
             .map(|v| v.into_iter().next().unwrap())
     }
 
     /// 运行分类，返回 top-k 结果（按置信度降序）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer_top_k(
         &self,
         pixels: &[u8],
@@ -121,6 +125,7 @@ impl Clone for Classifier {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for Classifier {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

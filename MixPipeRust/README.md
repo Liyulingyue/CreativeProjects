@@ -309,6 +309,37 @@ model.draw(&mut img, &keypoints);  // 内置绘制方法
 img.save("output.png")?;
 ```
 
+## Web/WASM 部署
+
+MixPipeRust 支持编译为 WebAssembly，在浏览器中运行视觉推理。当前以**图像嵌入（Embedder）**作为 Web 入口。
+
+### 构建
+
+```bash
+bash scripts/build-web.sh
+```
+
+脚本会：
+1. 用 `wasm-pack` 构建 wasm 包到 `web/pkg/`；
+2. 把嵌入模型拷贝到 `web/models/`（供浏览器 fetch）。
+
+### 运行 demo
+
+```bash
+cd web && python3 -m http.server 8080
+# 浏览器打开 http://localhost:8080/demo.html
+```
+
+demo 页面可选择两张图片，加载模型后计算嵌入与余弦相似度。
+
+### 架构说明
+
+- **原生 vs Web 的模型加载差异**：原生从 ModelScope 下载到本地缓存、按文件加载（`commit_from_file`）；Web 无文件系统，由 `onnxruntime-web` 通过 `fetch` 直接从 URL 加载（`Embedder::from_url` + `commit_from_url`）。
+- **同步 vs 异步**：`ort` 在 `wasm32` 下为异步后端（`commit_from_url`/`run_async`），故 `Embedder` 在 Web 下提供 `from_url`/`infer_async`；原生保持同步 `from_file`/`infer`。其余模型结构（RtmDet/RtmPose/Classifier/Segmenter 等）当前为原生专用，Web 入口以 Embedder 为最小可用示例。
+- **摄像头**：原生用 `xcap`（`camera` feature 门控）；Web 暂仅支持图片输入。
+
+> **运行时限制**：当前 `ort 2.0.0-rc.13` 的 `wasm32` 运行时后端为 stub（`Unimplemented`），wasm 包可成功构建、demo 脚手架就绪，但浏览器内实际推理需等待 `ort` 提供可用的 `onnxruntime-web` 后端（或升级 `ort` 版本）。构建与产物结构已验证，运行时待后端就绪后即可跑通。
+
 ## 许可证
 
 MIT

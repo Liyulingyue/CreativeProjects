@@ -29,6 +29,7 @@ pub enum Detector {
     Face(MediaPipeFaceDetection),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Detector {
     /// 对输入图像运行检测，返回原图坐标系下的检测框。
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Detection>> {
@@ -67,6 +68,7 @@ pub struct Pipeline {
     pose_estimator: RtmPose,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Pipeline {
     pub fn builder() -> PipelineBuilder {
         PipelineBuilder::new()
@@ -127,6 +129,7 @@ pub struct HandPipeline {
 const WHOLEBODY_LEFT_HAND: Range<usize> = 91..112;
 const WHOLEBODY_RIGHT_HAND: Range<usize> = 112..133;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HandPipeline {
     pub fn builder() -> HandPipelineBuilder {
         HandPipelineBuilder::new()
@@ -216,6 +219,7 @@ pub struct PipelineBuilder {
     pose_model: Option<PretrainedModel>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PipelineBuilder {
     pub fn new() -> Self {
         Self {
@@ -316,6 +320,7 @@ impl PipelineBuilder {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for PipelineBuilder {
     fn default() -> Self {
         Self::new()
@@ -328,6 +333,7 @@ pub struct HandPipelineBuilder {
     hand_path: Option<PathBuf>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HandPipelineBuilder {
     pub fn new() -> Self {
         Self {
@@ -390,6 +396,7 @@ impl HandPipelineBuilder {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for HandPipelineBuilder {
     fn default() -> Self {
         Self::new()
@@ -476,6 +483,7 @@ fn hand_bbox(kpts: &[Keypoint], crop_w: u32, crop_h: u32) -> Option<[f32; 4]> {
 }
 
 /// 若模型文件不存在，按文件名推断预训练模型并下载到缓存路径。
+#[cfg(not(target_arch = "wasm32"))]
 pub fn download_if_missing(path: &Path) -> Result<()> {
     if path.exists() {
         return Ok(());

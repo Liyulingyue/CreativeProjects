@@ -14,6 +14,7 @@ pub struct Segmenter {
 }
 
 impl Segmenter {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -25,6 +26,7 @@ impl Segmenter {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -33,6 +35,7 @@ impl Segmenter {
     }
 
     /// 运行分割，返回原图尺寸的前景掩码（Vec<f32>，长度 width*height，值域 [0,1]）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<f32>> {
         let sz = self.input_size;
         let blob = preprocess_segmenter(pixels, width, height, sz);
@@ -55,6 +58,7 @@ impl Segmenter {
     }
 
     /// 前景占比（掩码均值），便于在流水线中做条件判断。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn foreground_ratio(&self, pixels: &[u8], width: u32, height: u32) -> Result<f32> {
         let mask = self.infer(pixels, width, height)?;
         let sum: f32 = mask.iter().sum();
@@ -71,6 +75,7 @@ impl Clone for Segmenter {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for Segmenter {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {

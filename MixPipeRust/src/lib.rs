@@ -6,6 +6,10 @@ pub mod models;
 pub mod model_hub;
 pub mod visualizer;
 
+/// Web/WASM 入口（仅 wasm32 目标编译），暴露 wasm-bindgen 绑定供浏览器调用。
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
+
 pub use pipeline::{Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder, Detector, PoseModel};
 pub use processors::{Resize, Normalize, ColorConvert};
 pub use models::{Classifier, Classification, Embedder, Gesture, GestureRecognizer, GestureResult, MediaPipeFaceDetection, MediaPipeFaceLandmark, MoveNet, MoveNetVariant, RtmDet, RtmPose, Segmenter, Detection, Keypoint};
