@@ -1,5 +1,0 @@
-.vite/
-dist/
-node_modules/
-*.tsbuildinfo
-*.localZooGuide/Web/PWA/vite.config.d.ts
