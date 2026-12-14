@@ -32,3 +32,11 @@ build/
 
 references/
 /models/
+
+# Python 工具环境与验证产物
+.venv/
+tools/.venv-torch/
+testdata/
+*_output.jpg
+*_output.png
+*_output.**.task

@@ -4,17 +4,54 @@ use std::sync::{Arc, Mutex};
 
 use crate::node::{Detection, Frame, FrameData, FrameMeta, Node, NodeError, Result};
 
+/// COCO 80 类类别名，与 RTMDet 多类检测模型的输出 label 对齐。
+pub const COCO_CLASSES: [&str; 80] = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush",
+];
+
 pub struct RtmDet {
     session: Arc<Mutex<ort::session::Session>>,
+    score_thresh: f32,
 }
 
 impl RtmDet {
+    /// 默认分数阈值。
+    pub const DEFAULT_SCORE_THRESH: f32 = 0.3;
+
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
             .commit_from_file(path.as_ref())
             .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
-        Ok(Self { session: Arc::new(Mutex::new(session)) })
+        Ok(Self {
+            session: Arc::new(Mutex::new(session)),
+            score_thresh: Self::DEFAULT_SCORE_THRESH,
+        })
+    }
+
+    /// 设置分数阈值（链式调用），用于在不同场景下调节检测灵敏度。
+    pub fn with_score_threshold(mut self, thresh: f32) -> Self {
+        self.score_thresh = thresh;
+        self
+    }
+
+    /// 返回该 label 对应的 COCO 类别名，越界时返回 "unknown"。
+    pub fn class_name(label: i32) -> &'static str {
+        if (0..COCO_CLASSES.len() as i32).contains(&label) {
+            COCO_CLASSES[label as usize]
+        } else {
+            "unknown"
+        }
     }
 
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
@@ -49,7 +86,6 @@ impl RtmDet {
             .map_err(|e| NodeError::Model(format!("extract labels: {}", e)))?;
 
         let mut detections = Vec::new();
-        let score_thresh = 0.3f32;
 
         for i in 0..dets.shape()[1] {
             let x1 = dets[[0, i, 0]];
@@ -59,7 +95,8 @@ impl RtmDet {
             let score = dets[[0, i, 4]];
             let label = labels[[0, i]] as i32;
 
-            if score > score_thresh && label == 0 {
+            // 多类检测：保留所有过阈值的框，不再限定 person。
+            if score > self.score_thresh {
                 let x1_orig = (x1 - left as f32) / new_w as f32 * width as f32;
                 let y1_orig = (y1 - top as f32) / new_h as f32 * height as f32;
                 let x2_orig = (x2 - left as f32) / new_w as f32 * width as f32;
@@ -79,7 +116,10 @@ impl RtmDet {
 
 impl Clone for RtmDet {
     fn clone(&self) -> Self {
-        Self { session: self.session.clone() }
+        Self {
+            session: self.session.clone(),
+            score_thresh: self.score_thresh,
+        }
     }
 }
 

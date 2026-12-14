@@ -13,19 +13,24 @@
 
 | 任务 | 模型 | 状态 |
 |------|------|------|
-| 目标检测 | RTMDet-Tiny | ⚠️ 仅支持 person |
+| 目标检测 | RTMDet-Tiny | ✅ 多类（COCO 80 类） |
 | 人体姿态 | MoveNet-SinglePose-Lightning / Thunder | ✅ |
 | 多人姿态 | MoveNet-MultiPose-Lightning | ✅ |
 | 全身姿态 | RTMPose-WholeBody (133) | ✅ |
 | 人体姿态(备选) | RTMPose-Body (17) | ✅ |
 | 人脸检测 | MediaPipe FaceDetection FullRange / ShortRange | ✅ |
 | 人脸关键点 | MediaPipe FaceLandmark (468) | ✅ |
-| 人脸关键点(备选) | RTMPose-Face (68) | ⚠️ 流水线不好使 |
-| 手部关键点 | RTMPose-Hand (21) | ⚠️ 模型有，流水线不好使 |
+| 人脸关键点(备选) | RTMPose-Face (68) | ✅（Face 流水线，配合人脸检测器） |
+| 手部关键点 | RTMPose-Hand (21) | ✅（Hand 流水线，两段式） |
+| 图像分类 | MobileNetV3-Small | ✅（Classifier Node，ImageNet 1000 类） |
+| 人像分割 | U2Net | ✅（Segmenter Node，前景掩码） |
 
 ### 已具备的框架能力
 
-- 可组合流水线：`RtmDet` → 裁剪 → `RtmPose` → 坐标回映，输出 `Vec<Person>`
+- 可组合流水线：检测器 → 裁剪 → `RtmPose` → 坐标回映，输出 `Vec<Person>`
+- **检测器抽象**：`Detector` 枚举统一 `RtmDet`（检人）/ `MediaPipeFaceDetection`（检人脸），Pipeline 按姿态变体自动选检测器
+- **两段式 HandPipeline**：`RtmDet` 检人 → `RtmPose-WholeBody` 定位手部 → 裁剪手 → `RtmPose-Hand` 精修 → 两级坐标回映
+- **分类/分割/手势 Node**：`Classifier`（MobileNetV3，ImageNet 1000 类）、`Segmenter`（U2Net，前景掩码）、`GestureRecognizer`（基于手部关键点的几何分类，无模型）
 - 自动下载：从 ModelScope 按需下载、缓存模型
 - 图像预处理：resize / resize_to_fit / normalize / color_convert
 - 数据源：摄像头（`xcap`）、图片
@@ -34,10 +39,11 @@
 
 ### 已知问题
 
-- `RtmPoseFace` / `RtmPoseHand` 流水线标注"不好使"，可靠性低于 Body / WholeBody
-- `RtmDetTiny` 仅检测 person，无法支撑"检测任意物体 → 对其做关键点"的通用流水线
+- ~~`RtmPoseFace` / `RtmPoseHand` 流水线"不好使"~~（阶段一已修复：Face 改用人脸检测器，Hand 采用两段式 WholeBody→Hand 精修）
+- ~~`RtmDetTiny` 仅检测 person~~（阶段一已修复：支持 COCO 80 类多类检测，阈值可配置）
 - Node/Frame 多模态抽象（音频/文本/视频）已搭骨架，但尚未落地实际任务
 - Web/WASM 部署尚未适配（见 §5）
+- WholeBody 手部关键点索引（91-111 / 112-132）采用 mmpose 标准布局，待清晰人像实测复验左右手归属（不影响功能正确性）
 
 ---
 
@@ -61,20 +67,24 @@
 
 ## 阶段一：修复存量，夯实主链路（高优先级）
 
+> **状态：已完成。** 根因定位：Face/Hand "不好使"并非模型或解码问题（已用 onnxruntime 实测四个模型的 I/O 契约，与 Rust 解码逻辑完全匹配），而是 `Pipeline` 用 `RtmDet`（仅检测 person）产出裁剪框，喂给期望紧贴人脸/手部的 `RTMPose-Face`/`RTMPose-Hand`，裁剪区域不对。修复方式见下。
+
 **目标**：让当前所有预置 Pipeline 开箱即用，并解除检测能力的关键瓶颈。
 
 ### 任务
 
-1. **修复 Hand Landmarker 流水线**
-   - 排查 `RtmPoseHand` 在 `RtmDet + RtmPose` 流水线中"不好使"的根因（裁剪尺寸、输入预处理、关键点坐标回映、模型输入布局）。
-   - 修复后使 `Hand` pipeline 达到与 `Body`/`WholeBody` 同等的可靠性。
+1. **修复 Hand Landmarker 流水线** ✅
+   - 根因：`RtmDet` 仅检测 person，给出的是人体裁剪框，而 `RTMPose-Hand` 期望紧贴手部的裁剪。
+   - 修复：采用**两段式**——`RtmDet` 检人 → 裁剪人体 → `RTMPose-WholeBody(133)` 定位手部（取手部关键点区间算手的 bbox）→ 裁剪每只手 → `RTMPose-Hand(21)` 精修 → 两级坐标回映。不引入新模型，复用 WholeBody 定位手部。
+   - 新增 `HandPipeline`，复用 `Visualizer::hand21()`。
 
-2. **修复 Face Landmarker（RTMPose-Face）流水线**
-   - 同样排查并修复 `RtmPoseFace` 流水线。
-   - 明确 `RTMPose-Face(68)` 与 `MediaPipe FaceLandmark(468)` 的适用边界：前者用于与 RTMDet 串联的轻量人脸流水线，后者用于独立高精度人脸关键点。
+2. **修复 Face Landmarker（RTMPose-Face）流水线** ✅
+   - 根因：同上，人体裁剪框不适合 `RTMPose-Face`（期望紧贴人脸）。
+   - 修复：引入 `Detector` 抽象，Face 变体自动选用 `MediaPipeFaceDetection` 作为检测器，产出人脸裁剪后送入 `RTMPose-Face`。
+   - 适用边界：`RTMPose-Face(68)` 用于与检测串联的轻量人脸流水线；`MediaPipe FaceLandmark(468)` 用于独立高精度人脸关键点。
 
-3. **Object Detector 泛化到多类**
-   - 将 RTMDet 从"仅 person"扩展为多类别检测（或引入多类 RTMDet 变体）。
+3. **Object Detector 泛化到多类** ✅
+   - 将 RTMDet 从"仅 person"扩展为 COCO 80 类多类检测：移除 `label == 0` 过滤，新增类别名查询，阈值可配置（默认 0.3）。
    - 解除"检测→姿态"流水线只能作用于人的约束，支持对任意检测目标做关键点。
 
 ### 所需模型
@@ -92,33 +102,35 @@
 
 ## 阶段二：补全视觉招牌任务（对标核心体验）
 
+> **状态：已完成。**
+
 **目标**：补齐 MediaPipe 最具辨识度、使用频率最高的视觉任务。
 
 ### 任务
 
-1. **Gesture Recognizer（手势识别）**
-   - 在 Hand Landmarker 之上构建手势分类层，复用阶段一修好的手部关键点流水线。
-   - 支持常见手势类别（如 OK、点赞、握拳、张开等），可配置自定义类别。
+1. **Gesture Recognizer（手势识别）** ✅
+   - 在阶段一修好的 Hand 流水线之上构建手势分类层，复用手部 21 关键点。
+   - 采用**基于手部关键点的几何分类器**（无模型）：以各指尖到手腕的距离（归一化）判断手指伸直，结合拇指-食指间距识别 OK，分类张开/握拳/点赞/OK/指向/剪刀手等常见手势。类别集可通过扩展匹配分支自定义。
 
-2. **Image Classifier（图像分类）**
-   - 接入轻量分类模型（MobileNet / EfficientNet 系）。
-   - 提供 `Classifier` Node，输出类别与置信度。
+2. **Image Classifier（图像分类）** ✅
+   - 接入 MobileNetV3Small（ImageNet 1000 类），由 torchvision 预训练权重导出 ONNX（避开 keras 3.x 权重兼容问题）。
+   - 提供 `Classifier` Node，输出类别与置信度（top-k）。
 
-3. **Background Remover / Image Segmenter（人像分割）**
-   - 接入人像分割模型，输出前景掩码。
-   - 提供 `Segmenter` Node 与可视化（透明背景输出）。
+3. **Background Remover / Image Segmenter（人像分割）** ✅
+   - 接入 U2Net（显著目标分割，适用于人像），由 DAMO 版 `pytorch_model.pt` 导出 ONNX。
+   - 提供 `Segmenter` Node 输出前景掩码，示例生成透明背景 PNG。
 
 ### 所需模型
 
-- 手势分类模型（基于手部关键点的轻量分类器，或端到端手势模型）
-- 图像分类模型（MobileNetV3 / EfficientNet-Lite 的 ONNX 导出）
-- 人像分割模型（如 RMBG / BiRefNet 系的人像分割导出，或轻量专用分割模型）
+- 手势：无模型（几何规则分类）
+- 图像分类：MobileNetV3Small ONNX（torchvision 预训练导出）+ ImageNet 1000 类名
+- 人像分割：U2Net ONNX（DAMO `pytorch_model.pt` 导出）
 
 ### 完成标准
 
-- 手势识别、图像分类、人像分割各有一个可运行的 example，输出符合预期。
-- 三类任务均以 Node 形式接入，可与其他 Node 组合进流水线。
-- 模型可从 ModelScope 自动下载（沿用 `model_hub` 机制）。
+- 手势识别、图像分类、人像分割各有一个可运行的 example，输出符合预期 ✅
+- 三类任务均以 Node 形式接入，可与其他 Node 组合进流水线 ✅
+- 模型可从 ModelScope 自动下载（沿用 `model_hub` 机制）✅（分类/分割模型经 `download_if_missing` 缓存优先加载）
 
 ---
 
@@ -237,8 +249,8 @@
 
 | 阶段 | 状态 | 备注 |
 |------|------|------|
-| 阶段一 | 待开始 | |
-| 阶段二 | 待开始 | |
+| 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
+| 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
 | 阶段三 | 待开始 | |
 | 阶段四 | 待决策 | 需明确项目定位 |
 | 阶段五 | 待开始 | 可与任意阶段并行 |

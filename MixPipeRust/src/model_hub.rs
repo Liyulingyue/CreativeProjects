@@ -9,6 +9,8 @@ pub enum ModelType {
     RtmPose,
     MoveNet,
     MediaPipeFace,
+    Classifier,
+    Segmenter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,9 @@ pub enum PretrainedModel {
     MediaPipeFaceDetectionFullRange,
     MediaPipeFaceDetectionShortRange,
     MediaPipeFaceLandmark,
+    // 阶段二
+    MobileNetV3Small,
+    U2Net,
 }
 
 impl PretrainedModel {
@@ -48,6 +53,8 @@ impl PretrainedModel {
             PretrainedModel::MediaPipeFaceDetectionFullRange
             | PretrainedModel::MediaPipeFaceDetectionShortRange
             | PretrainedModel::MediaPipeFaceLandmark => ModelType::MediaPipeFace,
+            PretrainedModel::MobileNetV3Small => ModelType::Classifier,
+            PretrainedModel::U2Net => ModelType::Segmenter,
         }
     }
 
@@ -74,6 +81,16 @@ impl PretrainedModel {
             PretrainedModel::MediaPipeFaceDetectionFullRange => "mediapipe_face_detection_full_range.onnx",
             PretrainedModel::MediaPipeFaceDetectionShortRange => "mediapipe_face_detection_short_range.onnx",
             PretrainedModel::MediaPipeFaceLandmark => "mediapipe_face_landmark.onnx",
+            PretrainedModel::MobileNetV3Small => "mobilenetv3_small.onnx",
+            PretrainedModel::U2Net => "u2net.onnx",
+        }
+    }
+
+    /// 分类模型的类别名文件名（仅分类模型有）。
+    pub fn labels_filename(&self) -> Option<&'static str> {
+        match self {
+            PretrainedModel::MobileNetV3Small => Some("mobilenetv3_labels.txt"),
+            _ => None,
         }
     }
 

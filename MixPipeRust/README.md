@@ -14,7 +14,7 @@
 
 | 模型 | 描述 | 输出 |
 |------|------|------|
-| RTMDet-Tiny | 目标检测（仅支持 person） | 边界框 |
+| RTMDet-Tiny | 目标检测（COCO 80 类，多类） | 边界框 + 类别 |
 | RTMPose-Body | 人体关键点检测 | 17 关键点 |
 | RTMPose-Face | 人脸关键点检测 | 68 关键点 |
 | RTMPose-Hand | 手部关键点检测 | 21 关键点 |
@@ -25,6 +25,8 @@
 | MediaPipe-FaceDetection-FullRange | 人脸检测（远距离） | 边界框 |
 | MediaPipe-FaceDetection-ShortRange | 人脸检测（近距离） | 边界框 |
 | MediaPipe-FaceLandmark | 468点人脸关键点 | 468 关键点 |
+| MobileNetV3-Small | 图像分类（ImageNet 1000 类） | 类别 + 置信度 |
+| U2Net | 人像/显著目标分割 | 前景掩码 |
 
 ## 预置 Pipeline
 
@@ -34,8 +36,17 @@
 |----------|----------|----------|----------|----------|
 | Body | RTMDet-Tiny | RTMPose-Body | 人体全身关键点 | - |
 | WholeBody | RTMDet-Tiny | RTMPose-WholeBody | 全身133关键点 | - |
-| Face | RTMDet-Tiny | RTMPose-Face | 人脸68关键点 | 不好使 |
-| Hand | RTMDet-Tiny | RTMPose-Hand | 手部21关键点 | 不好使 |
+| Face | MediaPipeFaceDetection | RTMPose-Face | 人脸68关键点 | 自动选用人脸检测器 |
+| Hand | RTMDet-Tiny + RTMPose-WholeBody | RTMPose-Hand | 手部21关键点 | 两段式：WholeBody 定位手部 → Hand 精修 |
+
+> **Face 流水线**：`RTMPose-Face` 期望紧贴人脸的裁剪，因此自动使用 `MediaPipeFaceDetection`
+> 作为检测器（而非人体检测器）。适用于与检测串联的轻量人脸关键点；如需独立高精度
+> 468 点人脸关键点，请直接使用 `MediaPipeFaceLandmark`。
+>
+> **Hand 流水线（两段式）**：`RTMPose-Hand` 期望紧贴手部的裁剪。先用 `RTMDet` 检测人、
+> `RTMPose-WholeBody` 在人体裁剪内定位手部（133 关键点中的手部区间），按手部关键点
+> 算出手的 bbox，再裁剪每只手送入 `RTMPose-Hand` 精修 21 点，最后做两级坐标回映
+> （手裁剪 → 人体裁剪 → 原图）。
 
 ```rust
 use mixpipe::{Pipeline, PretrainedModel};
@@ -44,6 +55,20 @@ let pipeline = Pipeline::builder()
     .detector_model(PretrainedModel::RtmDetTiny)
     .pose_model(PretrainedModel::RtmPoseWholeBody)  // 或 Body, Face, Hand
     .build()?;
+```
+
+**手部流水线**使用独立的 `HandPipeline`（两段式）：
+
+```rust
+use mixpipe::{HandPipeline, PretrainedModel};
+
+let pipeline = HandPipeline::builder()
+    .detector_model(PretrainedModel::RtmDetTiny)
+    .wholebody_model(PretrainedModel::RtmPoseWholeBody)
+    .hand_model(PretrainedModel::RtmPoseHand)
+    .build()?;
+
+let hands = pipeline.run(&pixels, width, height)?;  // Vec<Person>，每项为一只手（bbox + 21 关键点）
 ```
 
 ## 快速开始
@@ -98,6 +123,49 @@ for (i, person) in keypoints.iter().enumerate() {
 }
 ```
 
+## 分类 / 分割 / 手势（阶段二 Node）
+
+### 图像分类
+
+```rust
+use mixpipe::{Classifier, PretrainedModel};
+
+let classifier = Classifier::from_pretrained(PretrainedModel::MobileNetV3Small)?;
+let results = classifier.infer_top_k(&pixels, width, height, 5)?;
+for c in results {
+    println!("{} ({}) 置信度={:.3}", c.label, c.index, c.score);
+}
+```
+
+### 人像分割（背景移除）
+
+```rust
+use mixpipe::{Segmenter, PretrainedModel};
+
+let segmenter = Segmenter::from_pretrained(PretrainedModel::U2Net)?;
+let mask = segmenter.infer(&pixels, width, height)?;  // Vec<f32>，[0,1] 前景掩码
+// 用 mask 作 alpha 即可生成透明背景
+```
+
+### 手势识别（复用手部关键点）
+
+```rust
+use mixpipe::{GestureRecognizer, HandPipeline, PretrainedModel};
+
+let pipeline = HandPipeline::builder()
+    .detector_model(PretrainedModel::RtmDetTiny)
+    .wholebody_model(PretrainedModel::RtmPoseWholeBody)
+    .hand_model(PretrainedModel::RtmPoseHand)
+    .build()?;
+let hands = pipeline.run(&pixels, width, height)?;
+
+let gesture = GestureRecognizer::new();
+for hand in hands {
+    let g = gesture.classify(&hand.keypoints);
+    println!("{} ({:.3})", g.name, g.confidence);
+}
+```
+
 ## 文档
 
 详细的 API 文档请参考 [docs/API.md](docs/API.md)。
@@ -133,6 +201,21 @@ cargo run --example face_detection_test -- /path/to/image.jpg
 
 # MediaPipe FaceLandmark 示例（自动下载模型）
 cargo run --example face_landmark_test -- /path/to/image.jpg
+
+# Face 流水线示例（人脸检测 + RTMPose-Face，自动下载模型）
+cargo run --example face_pipeline -- /path/to/image.jpg
+
+# Hand 流水线示例（两段式 WholeBody→Hand，自动下载模型）
+cargo run --example hand_pipeline -- /path/to/image.jpg
+
+# 图像分类示例（MobileNetV3，自动下载模型）
+cargo run --example classifier_test -- /path/to/image.jpg
+
+# 人像分割示例（U2Net，输出透明背景，自动下载模型）
+cargo run --example segmenter_test -- /path/to/image.jpg
+
+# 手势识别示例（两段式 Hand + 几何分类，自动下载模型）
+cargo run --example gesture_test -- /path/to/image.jpg
 ```
 
 ## 可视化
