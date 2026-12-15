@@ -45,3 +45,7 @@ testdata/
 # Web/WASM 构建产物
 web/pkg/
 web/models/
+
+# e2e 示例输出产物
+output.jpg
+output.png
