@@ -150,3 +150,50 @@ fn resize_nearest(pixels: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32)
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{preprocess_stylizer, resize_nearest};
+
+    #[test]
+    fn resize_nearest_identity() {
+        let px = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let out = resize_nearest(&px, 2, 2, 2, 2);
+        assert_eq!(out, px);
+    }
+
+    #[test]
+    fn resize_nearest_upscale() {
+        // 1×1 → 2×2，全部映射到唯一源像素
+        let px = vec![10, 20, 30];
+        let out = resize_nearest(&px, 1, 1, 2, 2);
+        assert_eq!(out.len(), 12);
+        assert_eq!(&out[0..3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn resize_nearest_downscale() {
+        // 2×2 → 1×1，取左上角
+        let px = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let out = resize_nearest(&px, 2, 2, 1, 1);
+        assert_eq!(out, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn preprocess_stylizer_shape_and_range() {
+        let px = vec![0, 0, 0, 255, 255, 255, 128, 128, 128, 64, 64, 64];
+        let blob = preprocess_stylizer(&px, 2, 2, 4);
+        assert_eq!(blob.shape().to_vec(), vec![1usize, 3, 4, 4]);
+        // 值域 x/255 → [0,1]
+        for &v in blob.as_slice().unwrap() {
+            assert!((0.0..=1.0).contains(&v));
+        }
+        // 左上 (0,0) → 源 (0,0) = [0,0,0]
+        assert_eq!(blob[[0, 0, 0, 0]], 0.0);
+        assert_eq!(blob[[0, 1, 0, 0]], 0.0);
+        assert_eq!(blob[[0, 2, 0, 0]], 0.0);
+        // 右下 (3,3) → 源 (1,1) = [64,64,64]
+        let expected = 64.0 / 255.0;
+        assert!((blob[[0, 0, 3, 3]] - expected).abs() < 1e-6);
+    }
+}

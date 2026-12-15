@@ -140,3 +140,36 @@ fn resize_mask(mask: &[f32], sz: u32, _sz_o: u32, width: u32, height: u32) -> Ve
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{preprocess_segmenter, resize_mask};
+
+    #[test]
+    fn resize_mask_identity() {
+        let m = vec![0.1, 0.2, 0.3, 0.4];
+        let out = resize_mask(&m, 2, 2, 2, 2);
+        assert_eq!(out, m);
+    }
+
+    #[test]
+    fn resize_mask_upscale() {
+        // 1×1 → 2×2，全部映射到唯一掩码值
+        let m = vec![0.5f32];
+        let out = resize_mask(&m, 1, 1, 2, 2);
+        assert_eq!(out.len(), 4);
+        for &v in &out {
+            assert!((v - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn preprocess_segmenter_shape_and_range() {
+        let px = vec![0, 0, 0, 255, 255, 255];
+        let blob = preprocess_segmenter(&px, 1, 1, 2);
+        assert_eq!(blob.shape().to_vec(), vec![1usize, 3, 2, 2]);
+        for &v in blob.as_slice().unwrap() {
+            assert!((0.0..=1.0).contains(&v));
+        }
+    }
+}

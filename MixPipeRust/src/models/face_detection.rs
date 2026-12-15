@@ -233,3 +233,42 @@ fn decode_face_detect(
 
     detections
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_face_detect, sigmoid};
+    use ndarray::Array;
+
+    #[test]
+    fn sigmoid_known_values() {
+        assert!((sigmoid(0.0) - 0.5).abs() < 1e-6);
+        assert!(sigmoid(1000.0) > 0.999);
+        assert!(sigmoid(-1000.0) < 0.001);
+    }
+
+    #[test]
+    fn decode_face_detect_coordinates() {
+        // 1 候选，分类分数高；回归框 w=h=10，居中于网格 (0,0)
+        let cls = Array::from_shape_vec((1, 1), vec![10.0f32]).unwrap().into_dyn();
+        let mut reg_data = vec![0.0f32; 16];
+        reg_data[2] = 10.0; // w
+        reg_data[3] = 10.0; // h
+        let reg = Array::from_shape_vec((1, 1, 16), reg_data).unwrap().into_dyn();
+        let dets = decode_face_detect(&reg.view(), &cls.view(), 100.0, 100.0, 256.0, 256.0, true);
+        assert_eq!(dets.len(), 1);
+        // x1 = -5 → 钳制到 0
+        assert_eq!(dets[0].bbox[0], 0.0);
+        // x2 = 5 → 5 * 100/256
+        assert!((dets[0].bbox[2] - 5.0 * 100.0 / 256.0).abs() < 1e-4);
+        assert!(dets[0].score > 0.5);
+    }
+
+    #[test]
+    fn decode_face_detect_filters_low_score() {
+        // 分类分数 -10 → sigmoid ≈ 0 < 0.5，过滤
+        let cls = Array::from_shape_vec((1, 1), vec![-10.0f32]).unwrap().into_dyn();
+        let reg = Array::from_shape_vec((1, 1, 16), vec![0.0f32; 16]).unwrap().into_dyn();
+        let dets = decode_face_detect(&reg.view(), &cls.view(), 100.0, 100.0, 256.0, 256.0, true);
+        assert!(dets.is_empty());
+    }
+}

@@ -193,3 +193,26 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
     let sum: f32 = exps.iter().sum();
     exps.iter().map(|&e| e / sum).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::softmax;
+
+    #[test]
+    fn softmax_sums_to_one() {
+        let p = softmax(&[1.0, 2.0, 3.0]);
+        assert!((p.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn softmax_monotonic() {
+        let p = softmax(&[0.0, 10.0]);
+        assert!(p[1] > p[0]);
+    }
+
+    #[test]
+    fn softmax_uniform() {
+        let p = softmax(&[1.0, 1.0, 1.0]);
+        assert!((p[0] - 1.0 / 3.0).abs() < 1e-5);
+    }
+}

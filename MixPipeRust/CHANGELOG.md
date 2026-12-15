@@ -44,6 +44,7 @@
 - **API 文档**：重写 `docs/API.md`，覆盖全部 Node、Pipeline/HandPipeline、WASM 与节点覆盖表。
 - **发布脚本**：`scripts/build-native.sh`（原生 release）、`scripts/build-web.sh`（WASM）。
 - **测试条目**：`Cargo.toml` 显式声明 `[[test]]` 集成测试条目 `tests/api.rs`，从 crate 外部覆盖公开 API（手势分类/类别名/余弦相似度/序列化），与各模块内单元测试互补。
+- **全模型纯逻辑测试**：为 rtmpose（simcc 解码/peak）、stylizer（预处理/最近邻缩放）、segmenter（预处理/掩码缩放）、movenet（单/多姿态解码）、face_detection（sigmoid/解码）、face_landmark（解码）、pipeline（裁剪/坐标回映/手部 bbox）、text_classifier（softmax）、text_embedder（均值池化）补齐单元测试，单元测试由 23 项增至 56 项。
 - **LICENSE**：补充 MIT LICENSE。
 
 ## [0.1.1]

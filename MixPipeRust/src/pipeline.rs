@@ -483,6 +483,76 @@ fn hand_bbox(kpts: &[Keypoint], crop_w: u32, crop_h: u32) -> Option<[f32; 4]> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{adjust_keypoints, crop_and_resize, hand_bbox};
+    use crate::node::{Keypoint, NodeError};
+
+    fn kpt(x: f32, y: f32) -> Keypoint {
+        Keypoint { x, y, confidence: 1.0 }
+    }
+
+    #[test]
+    fn adjust_keypoints_adds_offset() {
+        let kpts = vec![kpt(1.0, 2.0), kpt(3.0, 4.0)];
+        let out = adjust_keypoints(&kpts, &[10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(out[0].x, 11.0);
+        assert_eq!(out[0].y, 22.0);
+        assert_eq!(out[1].x, 13.0);
+        assert_eq!(out[1].y, 24.0);
+    }
+
+    #[test]
+    fn crop_and_resize_full() {
+        let px = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let img = crop_and_resize(&px, 2, 2, &[0.0, 0.0, 2.0, 2.0]).unwrap();
+        assert_eq!(img.width, 2);
+        assert_eq!(img.height, 2);
+        assert_eq!(&img.pixels[0..3], &[10, 20, 30]);
+    }
+
+    #[test]
+    fn crop_and_resize_subregion() {
+        let px = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let img = crop_and_resize(&px, 2, 2, &[0.0, 0.0, 1.0, 1.0]).unwrap();
+        assert_eq!(img.width, 1);
+        assert_eq!(img.height, 1);
+        assert_eq!(img.pixels, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn crop_and_resize_invalid_bbox() {
+        let px = vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let err = crop_and_resize(&px, 2, 2, &[0.0, 0.0, 0.0, 0.0]);
+        assert!(matches!(err, Err(NodeError::Process(_))));
+    }
+
+    #[test]
+    fn hand_bbox_computes_margin() {
+        // 关键点 (10,10)-(20,20)，边距 0.2*10=2
+        let kpts = vec![kpt(10.0, 10.0), kpt(20.0, 20.0)];
+        let bbox = hand_bbox(&kpts, 100, 100).unwrap();
+        assert_eq!(bbox[0], 8.0);
+        assert_eq!(bbox[1], 8.0);
+        assert_eq!(bbox[2], 22.0);
+        assert_eq!(bbox[3], 22.0);
+    }
+
+    #[test]
+    fn hand_bbox_empty_returns_none() {
+        assert!(hand_bbox(&[], 100, 100).is_none());
+    }
+
+    #[test]
+    fn hand_bbox_clamps_to_crop() {
+        // 单点 (95,95)，extent=0 → margin=0.2*1.0=0.2
+        let kpts = vec![kpt(95.0, 95.0)];
+        let bbox = hand_bbox(&kpts, 100, 100).unwrap();
+        assert_eq!(bbox[0], 94.8);
+        assert_eq!(bbox[2], 95.2);
+    }
+}
+
 /// 若模型文件不存在，按文件名推断预训练模型并下载到缓存路径。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn download_if_missing(path: &Path) -> Result<()> {

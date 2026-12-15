@@ -106,21 +106,7 @@ impl TextEmbedder {
         let dim = hidden.shape()[2] as usize;
 
         // 均值池化（按 attention_mask 加权）
-        let mut pooled = vec![0.0f32; dim];
-        let mut count = 0.0f32;
-        for t in 0..seq {
-            if attention_mask[t] > 0 {
-                for d in 0..dim {
-                    pooled[d] += hidden_flat[t * dim + d];
-                }
-                count += 1.0;
-            }
-        }
-        if count > 0.0 {
-            for d in 0..dim {
-                pooled[d] /= count;
-            }
-        }
+        let pooled = mean_pool(hidden_flat, attention_mask, seq, dim);
         Ok(pooled)
     }
 
@@ -169,5 +155,59 @@ impl Node for TextEmbedder {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// 均值池化：按 attention_mask 对 hidden states 加权求平均。
+fn mean_pool(hidden: &[f32], attention_mask: &[u32], seq: usize, dim: usize) -> Vec<f32> {
+    let mut pooled = vec![0.0f32; dim];
+    let mut count = 0.0f32;
+    for t in 0..seq {
+        if attention_mask[t] > 0 {
+            for d in 0..dim {
+                pooled[d] += hidden[t * dim + d];
+            }
+            count += 1.0;
+        }
+    }
+    if count > 0.0 {
+        for d in 0..dim {
+            pooled[d] /= count;
+        }
+    }
+    pooled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mean_pool;
+
+    #[test]
+    fn mean_pool_all_masked() {
+        // 全部 mask=0 → count=0 → 全 0
+        let hidden = vec![1.0, 2.0, 3.0, 4.0];
+        let mask = vec![0u32, 0];
+        let out = mean_pool(&hidden, &mask, 2, 2);
+        assert_eq!(out, vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn mean_pool_weighted_average() {
+        // 2 token 均 masked：[1,2] 与 [3,4] → 均值 [2,3]
+        let hidden = vec![1.0, 2.0, 3.0, 4.0];
+        let mask = vec![1u32, 1];
+        let out = mean_pool(&hidden, &mask, 2, 2);
+        assert!((out[0] - 2.0).abs() < 1e-6);
+        assert!((out[1] - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mean_pool_skips_unmasked() {
+        // token0 未 mask，token1 masked → 仅用 token1 = [3,4]
+        let hidden = vec![1.0, 2.0, 3.0, 4.0];
+        let mask = vec![0u32, 1];
+        let out = mean_pool(&hidden, &mask, 2, 2);
+        assert!((out[0] - 3.0).abs() < 1e-6);
+        assert!((out[1] - 4.0).abs() < 1e-6);
     }
 }

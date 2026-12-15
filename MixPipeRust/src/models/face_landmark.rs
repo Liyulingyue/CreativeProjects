@@ -201,6 +201,39 @@ fn decode_face_landmark(
     keypoints
 }
 
+#[cfg(test)]
+mod tests {
+    use super::decode_face_landmark;
+    use ndarray::Array;
+
+    #[test]
+    fn decode_face_landmark_coordinates() {
+        // 468 点，每点 3 值 (x, y, z)
+        let mut data = vec![0.0f32; 468 * 3];
+        data[0] = 0.5; // x
+        data[1] = 0.5; // y
+        data[2] = 0.0; // z
+        let out = Array::from_shape_vec((1, 468, 3), data).unwrap().into_dyn();
+        let kpts = decode_face_landmark(&out.view(), 200.0, 200.0, 256.0, 256.0);
+        assert_eq!(kpts.len(), 468);
+        // x = 0.5 * (200/256)
+        assert!((kpts[0].x - 0.5 * 200.0 / 256.0).abs() < 1e-4);
+        assert!((kpts[0].y - 0.5 * 200.0 / 256.0).abs() < 1e-4);
+        // conf = 1 - |0|/100 = 1.0
+        assert!((kpts[0].confidence - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn decode_face_landmark_confidence() {
+        // z=50 → conf = 1 - 50/100 = 0.5
+        let mut data = vec![0.0f32; 468 * 3];
+        data[2] = 50.0;
+        let out = Array::from_shape_vec((1, 468, 3), data).unwrap().into_dyn();
+        let kpts = decode_face_landmark(&out.view(), 100.0, 100.0, 256.0, 256.0);
+        assert!((kpts[0].confidence - 0.5).abs() < 1e-4);
+    }
+}
+
 impl MediaPipeFaceLandmark {
     pub fn draw(&self, image: &mut RgbImage, keypoints: &[Keypoint]) {
         for kp in keypoints.iter() {
