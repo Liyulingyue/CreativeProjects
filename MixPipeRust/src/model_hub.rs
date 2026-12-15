@@ -13,6 +13,7 @@ pub enum ModelType {
     Classifier,
     Segmenter,
     Embedder,
+    Stylizer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub enum PretrainedModel {
     U2Net,
     // 阶段三
     MobileNetV3Embed,
+    ClipViTB32Embed,
+    FaceStylizer,
 }
 
 impl PretrainedModel {
@@ -60,6 +63,8 @@ impl PretrainedModel {
             PretrainedModel::MobileNetV3Small => ModelType::Classifier,
             PretrainedModel::U2Net => ModelType::Segmenter,
             PretrainedModel::MobileNetV3Embed => ModelType::Embedder,
+            PretrainedModel::ClipViTB32Embed => ModelType::Embedder,
+            PretrainedModel::FaceStylizer => ModelType::Stylizer,
         }
     }
 
@@ -89,6 +94,8 @@ impl PretrainedModel {
             PretrainedModel::MobileNetV3Small => "mobilenetv3_small.onnx",
             PretrainedModel::U2Net => "u2net.onnx",
             PretrainedModel::MobileNetV3Embed => "mobilenetv3_embed.onnx",
+            PretrainedModel::ClipViTB32Embed => "clip_vit_b32_embed.onnx",
+            PretrainedModel::FaceStylizer => "face_stylizer.onnx",
         }
     }
 

@@ -7,9 +7,10 @@ pub mod movenet;
 pub mod rtmdet;
 pub mod rtmpose;
 pub mod segmenter;
+pub mod stylizer;
 
 pub use classifier::{Classifier, Classification};
-pub use embedder::Embedder;
+pub use embedder::{ClipEmbedder, Embedder};
 pub use face_detection::MediaPipeFaceDetection;
 pub use face_landmark::MediaPipeFaceLandmark;
 pub use gesture::{Gesture, GestureRecognizer, GestureResult};
@@ -17,4 +18,5 @@ pub use movenet::{MoveNet, MoveNetVariant};
 pub use rtmdet::RtmDet;
 pub use rtmpose::RtmPose;
 pub use segmenter::Segmenter;
+pub use stylizer::Stylizer;
 pub use crate::node::{Detection, Keypoint, Node};

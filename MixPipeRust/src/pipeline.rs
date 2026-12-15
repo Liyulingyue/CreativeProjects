@@ -511,6 +511,8 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         "mediapipe_face_landmark.onnx" => PretrainedModel::MediaPipeFaceLandmark,
         "mobilenetv3_small.onnx" => PretrainedModel::MobileNetV3Small,
         "mobilenetv3_embed.onnx" => PretrainedModel::MobileNetV3Embed,
+        "clip_vit_b32_embed.onnx" => PretrainedModel::ClipViTB32Embed,
+        "face_stylizer.onnx" => PretrainedModel::FaceStylizer,
         "u2net.onnx" => PretrainedModel::U2Net,
         _ => {
             return Err(NodeError::Model(format!(

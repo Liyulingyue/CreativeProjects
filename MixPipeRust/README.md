@@ -21,11 +21,11 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | Hand Landmarker | 两段式 HandPipeline（RTMPose-Hand 21） | ✅ |
 | Pose Landmarker | MoveNet / RTMPose-Body / RTMPose-WholeBody | ✅ |
 | Image Classifier | Classifier（MobileNetV3，ImageNet 1000） | ✅ |
-| Image Embedder | Embedder（MobileNetV3 576 维 + 余弦相似度） | ✅（CLIP 为升级项） |
+| Image Embedder | ClipEmbedder（CLIP ViT-B/32，512 维 + 余弦相似度） | ✅ |
 | Object Detector | RTMDet（COCO 80 类多类） | ✅ |
 | Image Segmenter | Segmenter（U2Net 前景掩码） | ✅ |
 | Gesture Recognizer | GestureRecognizer（手部关键点几何分类） | ✅ |
-| Face Stylizer | — | ⏳ 待模型（权重在 GitHub/HF，当前网络不可达） |
+| Face Stylizer | Stylizer（AnimeGANv2，照片→动漫风格） | ✅ |
 
 > 3D 手部姿态、检测细化为路线图自设进阶项，非 MediaPipe 标准任务。
 
@@ -46,7 +46,9 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | MediaPipe-FaceLandmark | 468点人脸关键点 | 468 关键点 |
 | MobileNetV3-Small | 图像分类（ImageNet 1000 类） | 类别 + 置信度 |
 | MobileNetV3-Embed | 图像嵌入（576 维特征向量） | 嵌入向量 |
+| CLIP-ViT-B/32-Embed | 图像嵌入（CLIP 512 维，对齐 MediaPipe） | 嵌入向量 |
 | U2Net | 人像/显著目标分割 | 前景掩码 |
+| AnimeGANv2 | 人脸风格化（照片→动漫） | 风格化图像 |
 
 ## 预置 Pipeline
 
@@ -189,12 +191,12 @@ for hand in hands {
 ### 图像嵌入
 
 ```rust
-use mixpipe::{Embedder, PretrainedModel};
+use mixpipe::{ClipEmbedder, PretrainedModel};
 
-let embedder = Embedder::from_pretrained(PretrainedModel::MobileNetV3Embed)?;
-let e1 = embedder.infer(&pixels1, w1, h1)?;   // 576 维向量
+let embedder = ClipEmbedder::from_pretrained(PretrainedModel::ClipViTB32Embed)?;  // CLIP，对齐 MediaPipe
+let e1 = embedder.infer(&pixels1, w1, h1)?;   // 512 维向量
 let e2 = embedder.infer(&pixels2, w2, h2)?;
-let sim = Embedder::cosine_similarity(&e1, &e2);  // 余弦相似度
+let sim = ClipEmbedder::cosine_similarity(&e1, &e2);  // 余弦相似度
 ```
 
 ## 文档
@@ -248,8 +250,11 @@ cargo run --example segmenter_test -- /path/to/image.jpg
 # 手势识别示例（两段式 Hand + 几何分类，自动下载模型）
 cargo run --example gesture_test -- /path/to/image.jpg
 
-# 图像嵌入示例（MobileNetV3 嵌入 + 余弦相似度，自动下载模型）
-cargo run --example embedder_test -- /path/to/image1.jpg /path/to/image2.jpg
+# 图像嵌入示例（CLIP，自动下载模型；可选 mobilenet 用 MobileNetV3）
+cargo run --example embedder_test -- /path/to/image1.jpg /path/to/image2.jpg [clip|mobilenet]
+
+# 人脸风格化示例（AnimeGANv2，自动下载模型）
+cargo run --example stylizer_test -- /path/to/face.jpg
 ```
 
 ## 可视化

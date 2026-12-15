@@ -12,7 +12,7 @@ pub mod wasm;
 
 pub use pipeline::{Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder, Detector, PoseModel};
 pub use processors::{Resize, Normalize, ColorConvert};
-pub use models::{Classifier, Classification, Embedder, Gesture, GestureRecognizer, GestureResult, MediaPipeFaceDetection, MediaPipeFaceLandmark, MoveNet, MoveNetVariant, RtmDet, RtmPose, Segmenter, Detection, Keypoint};
+pub use models::{Classifier, Classification, ClipEmbedder, Embedder, Gesture, GestureRecognizer, GestureResult, MediaPipeFaceDetection, MediaPipeFaceLandmark, MoveNet, MoveNetVariant, RtmDet, RtmPose, Segmenter, Stylizer, Detection, Keypoint};
 pub use node::{Node, Frame, FrameMeta, FrameData, ImageData, AudioData, TextData, VideoData, MediaType, PixelFormat, NodeError, Result, Person};
 pub use model_hub::{PretrainedModel, download_model, download_model_blocking, get_model_path, get_cache_dir};
 pub use visualizer::Visualizer;

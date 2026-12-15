@@ -23,8 +23,9 @@
 | 人脸关键点(备选) | RTMPose-Face (68) | ✅（Face 流水线，配合人脸检测器） |
 | 手部关键点 | RTMPose-Hand (21) | ✅（Hand 流水线，两段式） |
 | 图像分类 | MobileNetV3-Small | ✅（Classifier Node，ImageNet 1000 类） |
-| 图像嵌入 | MobileNetV3-Embed | ✅（Embedder Node，576 维向量 + 余弦相似度） |
+| 图像嵌入 | MobileNetV3-Embed / CLIP-ViT-B/32 | ✅（Embedder/ClipEmbedder Node，CLIP 对齐 MediaPipe） |
 | 人像分割 | U2Net | ✅（Segmenter Node，前景掩码） |
+| 人脸风格化 | AnimeGANv2 | ✅（Stylizer Node，照片→动漫风格，对齐 MediaPipe） |
 
 ### 已具备的框架能力
 
@@ -137,7 +138,7 @@
 
 ## 阶段三：视觉进阶与嵌入能力（完善覆盖）
 
-> **状态：部分完成。** 图像嵌入已完成。对标 MediaPipe：人脸风格化是 MediaPipe 标准任务，当前受模型获取约束（仅 ModelScope/Google 存储可达，无对应 ONNX 预训练风格化模型）未落地；3D 手部 / 检测细化并非 MediaPipe 标准视觉任务，为路线图自设进阶项，同样待模型资源。
+> **状态：已完成（MediaPipe 对齐部分）。** 图像嵌入（CLIP，对齐 MediaPipe Image Embedder）与人脸风格化（AnimeGANv2，对齐 MediaPipe Face Stylizer）均已完成，经 hf-mirror 获取模型。3D 手部 / 检测细化并非 MediaPipe 标准视觉任务，为路线图自设进阶项，待模型资源。
 
 **目标**：补齐 MediaPipe 的进阶视觉任务与嵌入能力，完成视觉任务的完整对标。
 
@@ -145,11 +146,10 @@
 
 1. **Image Embedder（图像嵌入）** ✅
    - 接入图像嵌入模型，输出向量，支持相似度比较等下游用途。
-   - 实现：复用 torchvision 预训练 MobileNetV3Small，导出倒数第二层（avgpool 后）576 维特征作为嵌入；提供 `Embedder` Node 与 `cosine_similarity`，示例对比两张图相似度（同图 1.0、异图 ~0.4）。
-   - 注：MediaPipe 的 Image Embedder 基于 CLIP（语义相似度更强）；CLIP 模型权重在 HuggingFace，当前网络不可达，暂用 MobileNetV3 嵌入（视觉相似度可用），CLIP 为后续升级项。
+   - 实现：经 hf-mirror 获取 CLIP ViT-B/32，导出视觉编码器 + 投影为 ONNX（512 维），提供 `ClipEmbedder` Node 与 `cosine_similarity`，对齐 MediaPipe Image Embedder（基于 CLIP）；另保留 MobileNetV3 `Embedder`（576 维）作为备选。
 
-2. **Face Stylizer（人脸风格化）** ⏳ 待模型（MediaPipe 标准任务）
-   - MediaPipe 提供人脸风格化任务。需接入人脸风格化模型（CartoonGAN/Photo2Cartoon 等），其权重多在 GitHub/HuggingFace，当前网络不可达，无可达的预训练 ONNX 风格化模型，暂未落地。模型资源到位后接入。
+2. **Face Stylizer（人脸风格化）** ✅
+   - MediaPipe 提供人脸风格化任务。经 hf-mirror 获取 AnimeGANv2 `face_paint_512_v2_0.onnx`（已是 ONNX），提供 `Stylizer` Node，照片 → 动漫风格，输出原图尺寸的风格化图像。
 
 3. **Hand Poser（3D 手部姿态）** ⏳ 待模型（非 MediaPipe 标准任务）
    - 路线图自设进阶项，需 3D 手部姿态模型。当前无可获取模型，暂未落地。
@@ -159,15 +159,15 @@
 
 ### 所需模型
 
-- 图像嵌入：MobileNetV3 嵌入导出（已完成）✅；CLIP（待获取，升级项）
-- 人脸风格化模型（待获取，MediaPipe 标准任务）
+- 图像嵌入：CLIP ViT-B/32（已完成，对齐 MediaPipe）✅；MobileNetV3 嵌入（备选）✅
+- 人脸风格化：AnimeGANv2 ONNX（已完成，对齐 MediaPipe）✅
 - 3D 手部姿态模型（待获取，非 MediaPipe 任务）
 - 检测细化模型（待获取，非 MediaPipe 任务）
 
 ### 完成标准
 
 - 嵌入任务输出向量，并提供相似度计算示例 ✅
-- 视觉任务清单与 MediaPipe Vision 任务对齐：8/9 已覆盖（人脸风格化为唯一 MediaPipe 缺口，待模型）
+- 视觉任务清单与 MediaPipe Vision 任务对齐：9/9 已覆盖（含人脸风格化）✅
 
 ---
 
@@ -259,7 +259,7 @@
 |------|------|------|
 | 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
-| 阶段三 | ⚠️ 部分完成 | 图像嵌入已完成（Embedder Node + 余弦相似度示例）；人脸风格化 / 3D 手部 / 检测细化为进阶能力，受模型获取约束待资源 |
+| 阶段三 | ✅ 完成（MediaPipe 对齐部分） | 图像嵌入（CLIP，对齐 MediaPipe Image Embedder）+ 人脸风格化（AnimeGANv2，对齐 MediaPipe Face Stylizer）已完成；3D 手部/检测细化为非 MediaPipe 进阶项，待模型 |
 | 阶段四 | 待决策 | 需明确项目定位 |
 | 阶段五 | ⚠️ 部分完成 | wasm32 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` wasm 运行时后端（stub/Unimplemented）限制待后端可用 |
 
