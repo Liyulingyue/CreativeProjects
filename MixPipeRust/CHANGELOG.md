@@ -1,0 +1,55 @@
+# Changelog
+
+本文件记录 MixPipeRust 的所有重要变更。
+
+格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+并遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [0.1.2] - 2025-12-15
+
+本版本完成 ROADMAP 全部四个阶段，对齐 MediaPipe 的视觉与文本任务覆盖，并补齐工程化收尾。
+
+### 新增
+
+#### 阶段一：检测 / 姿态 / 流水线
+- **RTMDet 多类检测**：移除 person 限定，支持 COCO 80 类；新增 `COCO_CLASSES`、`class_name(label)`、可配置 `score_thresh`（默认 0.3）。
+- **Face 流水线**：改用 `MediaPipeFaceDetection` 检测人脸 → 裁剪 → `RTMPose-Face`(68)，坐标回映。
+- **Hand 流水线（两段式）**：新增 `HandPipeline`——RtmDet 检人 → WholeBody(133) 定位手部 → 按手部关键点算 bbox → 裁剪每只手 → `RTMPose-Hand`(21) 精修 → 两级坐标回映。
+- `Detector` 枚举统一检测器抽象，`Pipeline` 按姿态变体自动选检测器。
+
+#### 阶段二：分类 / 分割 / 手势
+- `Classifier`（MobileNetV3Small，ImageNet 1000 类，top-k + softmax）。
+- `Segmenter`（U2Net，前景掩码，`infer` + `foreground_ratio`）。
+- `GestureRecognizer`（21 关键点几何规则分类：张开/握拳/点赞/OK/指向/剪刀手）。
+
+#### 阶段三：嵌入 / 风格化 / 动物
+- `Embedder`（MobileNetV3，576 维）、`ClipEmbedder`（CLIP ViT-B/32，512 维），均支持原生同步与 WASM 异步推理。
+- `Stylizer`（AnimeGANv2 人脸风格化）。
+- `AnimalLandmarker`（RTMPose-Animal，17 关键点）。
+
+#### 阶段四：文本模态
+- `TextEmbedder`（all-MiniLM-L6-v2，384 维，注意力加权均值池化）。
+- `TextClassifier`（BERT 文本分类，top-k）。
+- `TextNer`（BERT，CONLL03 BIO，9 类，BIO 解码含字符区间）。
+
+#### 模型获取
+- 经 hf-mirror.com 补齐 CLIP / AnimeGAN / BERT 等模型，统一 `model_hub` 自动下载缓存。
+
+### 修复
+- 修复 Face / Hand 预置流水线"不好使"问题（根因：裁剪来源错误，改用对应检测器 / 两段式精修）。
+- 修复手势握拳判定（原 `!extended.iter().any()` 恒假，改为拇指+食指均收拢）。
+
+### 工程化
+- **单元测试**：为手势 / 余弦相似度 / softmax / BIO 解码 / NMS 补充 23 项纯逻辑测试。
+- **API 文档**：重写 `docs/API.md`，覆盖全部 Node、Pipeline/HandPipeline、WASM 与节点覆盖表。
+- **发布脚本**：`scripts/build-native.sh`（原生 release）、`scripts/build-web.sh`（WASM）。
+- **CI**：新增 `.github/workflows/ci.yml`（原生构建+测试、WASM 构建）。
+- **LICENSE**：补充 MIT LICENSE。
+
+## [0.1.1]
+
+- 基础检测 / 姿态框架，`RtmDet`(person)、`RtmPose`(Body/Face/Hand/WholeBody)、`Pipeline`、`Visualizer`、`model_hub`。
+
+## [0.1.0]
+
+- 初始框架：`Node`/`Frame`/`Pipeline` 抽象，ONNX Runtime 推理骨架。

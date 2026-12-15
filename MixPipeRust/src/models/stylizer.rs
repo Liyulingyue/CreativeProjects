@@ -8,7 +8,7 @@ use crate::node::{Frame, FrameData, FrameMeta, ImageData, Node, NodeError, Pixel
 /// 人脸风格化器（AnimeGANv2 face_paint_512_v2，照片 → 动漫风格）。
 ///
 /// 输入 NCHW `(1, 3, 512, 512)`，预处理 `x / 255`，输出 `(1, 3, 512, 512)`（值域 [-1,1]），
-/// 经 `(out + 1) / 2` 映射到 [0,1] 后缩放回原图尺寸，得到风格化结果。
+/// 经 `(out + 1) / 2` 映射到 `[0,1]` 后缩放回原图尺寸，得到风格化结果。
 /// 对标 MediaPipe 的 Face Stylizer。
 pub struct Stylizer {
     session: Arc<Mutex<ort::session::Session>>,

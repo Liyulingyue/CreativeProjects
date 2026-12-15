@@ -8,7 +8,7 @@ use crate::node::{Frame, FrameData, FrameMeta, Node, NodeError, Result};
 /// 人像/显著目标分割器（U2Net）。
 ///
 /// 输入 NCHW `(1, 3, 320, 320)`，预处理 `x / 255`，输出 `(1, 1, 320, 320)` 的
-/// sigmoid 显著性图（[0,1]，前景越亮），再缩放回原图尺寸，得到前景掩码。
+/// sigmoid 显著性图（`[0,1]`，前景越亮），再缩放回原图尺寸，得到前景掩码。
 pub struct Segmenter {
     session: Arc<Mutex<ort::session::Session>>,
     input_size: u32,
@@ -35,7 +35,7 @@ impl Segmenter {
         Self::from_file(&path)
     }
 
-    /// 运行分割，返回原图尺寸的前景掩码（Vec<f32>，长度 width*height，值域 [0,1]）。
+    /// 运行分割，返回原图尺寸的前景掩码（`Vec<f32>`，长度 width*height，值域 `[0,1]`）。
     #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<f32>> {
         let sz = self.input_size;
