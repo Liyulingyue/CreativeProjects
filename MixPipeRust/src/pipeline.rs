@@ -570,6 +570,8 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         | "text_tokenizer.json"
         | "text_classifier_tokenizer.json"
         | "text_ner_tokenizer.json"
+        | "lang_tokenizer.json"
+        | "ppocr_dict.txt"
         | "u2net.onnx.data" => true,
         _ => false,
     };
@@ -604,6 +606,11 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         "text_classifier.onnx" => PretrainedModel::TextClassifierModel,
         "text_ner.onnx" => PretrainedModel::TextNerModel,
         "u2net.onnx" => PretrainedModel::U2Net,
+        "ppocr_det.onnx" => PretrainedModel::OcrDet,
+        "ppocr_rec.onnx" => PretrainedModel::OcrRec,
+        "hair_seg.onnx" => PretrainedModel::HairSegmenter,
+        "midas_depth.onnx" => PretrainedModel::DepthEstimator,
+        "lang_detect.onnx" => PretrainedModel::LanguageIdentifier,
         _ => {
             return Err(NodeError::Model(format!(
                 "cannot auto-download unknown model file: {}",

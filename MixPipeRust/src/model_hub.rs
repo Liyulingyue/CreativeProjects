@@ -17,6 +17,10 @@ pub enum ModelType {
     Animal,
     TextEmbedder,
     Ner,
+    Ocr,
+    Hair,
+    Depth,
+    Language,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,12 @@ pub enum PretrainedModel {
     TextEmbedderModel,
     TextClassifierModel,
     TextNerModel,
+    // 阶段五：全量对齐 MediaPipe
+    OcrDet,            // PP-OCRv5 mobile 文本检测
+    OcrRec,            // PP-OCRv5 mobile 文本识别
+    HairSegmenter,     // SegFormer 人脸解析（含头发）
+    DepthEstimator,    // MiDaS 小模型 深度估计
+    LanguageIdentifier, // XLM-RoBERTa 语言识别
 }
 
 impl PretrainedModel {
@@ -76,6 +86,10 @@ impl PretrainedModel {
             PretrainedModel::TextEmbedderModel => ModelType::TextEmbedder,
             PretrainedModel::TextClassifierModel => ModelType::Classifier,
             PretrainedModel::TextNerModel => ModelType::Ner,
+            PretrainedModel::OcrDet | PretrainedModel::OcrRec => ModelType::Ocr,
+            PretrainedModel::HairSegmenter => ModelType::Hair,
+            PretrainedModel::DepthEstimator => ModelType::Depth,
+            PretrainedModel::LanguageIdentifier => ModelType::Language,
         }
     }
 
@@ -111,6 +125,11 @@ impl PretrainedModel {
             PretrainedModel::TextEmbedderModel => "text_embed.onnx",
             PretrainedModel::TextClassifierModel => "text_classifier.onnx",
             PretrainedModel::TextNerModel => "text_ner.onnx",
+            PretrainedModel::OcrDet => "ppocr_det.onnx",
+            PretrainedModel::OcrRec => "ppocr_rec.onnx",
+            PretrainedModel::HairSegmenter => "hair_seg.onnx",
+            PretrainedModel::DepthEstimator => "midas_depth.onnx",
+            PretrainedModel::LanguageIdentifier => "lang_detect.onnx",
         }
     }
 
@@ -128,6 +147,7 @@ impl PretrainedModel {
             PretrainedModel::TextEmbedderModel => Some("text_tokenizer.json"),
             PretrainedModel::TextClassifierModel => Some("text_classifier_tokenizer.json"),
             PretrainedModel::TextNerModel => Some("text_ner_tokenizer.json"),
+            PretrainedModel::LanguageIdentifier => Some("lang_tokenizer.json"),
             _ => None,
         }
     }
