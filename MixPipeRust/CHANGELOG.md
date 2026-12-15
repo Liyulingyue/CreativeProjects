@@ -43,7 +43,7 @@
 - **单元测试**：为手势 / 余弦相似度 / softmax / BIO 解码 / NMS 补充 23 项纯逻辑测试。
 - **API 文档**：重写 `docs/API.md`，覆盖全部 Node、Pipeline/HandPipeline、WASM 与节点覆盖表。
 - **发布脚本**：`scripts/build-native.sh`（原生 release）、`scripts/build-web.sh`（WASM）。
-- **CI**：新增 `.github/workflows/ci.yml`（原生构建+测试、WASM 构建）。
+- **测试条目**：`Cargo.toml` 显式声明 `[[test]]` 集成测试条目 `tests/api.rs`，从 crate 外部覆盖公开 API（手势分类/类别名/余弦相似度/序列化），与各模块内单元测试互补。
 - **LICENSE**：补充 MIT LICENSE。
 
 ## [0.1.1]

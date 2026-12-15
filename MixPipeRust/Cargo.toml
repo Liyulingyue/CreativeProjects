@@ -13,6 +13,13 @@ name = "mixpipe"
 # rlib 供原生/示例链接；cdylib 供 wasm-pack 编译为 WebAssembly
 crate-type = ["cdylib", "rlib"]
 
+# 集成测试条目：从 crate 外部覆盖公开 API（与各模块内单元测试互补）。
+# 显式声明为独立测试目标，cargo test 会运行。
+[[test]]
+name = "api"
+path = "tests/api.rs"
+test = true
+
 [features]
 default = ["onnx"]
 onnx = ["ort"]
