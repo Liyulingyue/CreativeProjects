@@ -29,6 +29,7 @@
 | 动物关键点 | RTMPose-Animal | ✅（AnimalLandmarker Node，17 关键点，对齐 MediaPipe Animal Landmarker） |
 | 文本嵌入 | all-MiniLM-L6-v2 | ✅（TextEmbedder Node，384 维，对齐 USE） |
 | 文本分类 | BERT-Sentiment | ✅（TextClassifier Node，3 类） |
+| 命名实体识别 | BERT-NER | ✅（TextNer Node，CONLL03 BIO，9 类） |
 
 ### 已具备的框架能力
 
@@ -205,8 +206,11 @@
    - **Text Embedder（文本嵌入，对标 USE）✅**
      - 经 hf-mirror 获取 sentence-transformers all-MiniLM-L6-v2 的 ONNX，配合 Bert 分词器，
        提供 `TextEmbedder` Node（分词 → Transformer → 均值池化 → 384 维），含余弦相似度。
-   - Natural Language Processor（NER / 实体抽取）
-   - 需新增文本分词、文本模型与文本 Node。
+   - **NER / 实体抽取 ✅**
+     - 经 hf-mirror 获取 BERT NER（SubegSingh/bert-finetuned-ner），导出 ONNX（逐 token 输出），
+       提供 `TextNer` Node（分词 → Transformer → 逐 token argmax → BIO 解码 → 实体），
+       输出实体列表（含字符区间）。
+   - 需新增文本分词、文本模型与文本 Node。✅（文本分词/模型/Node 均已就位）
 
 ### 完成标准（若立项）
 
@@ -273,7 +277,7 @@
 | 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
 | 阶段三 | ✅ 完成（MediaPipe 对齐部分） | 图像嵌入（CLIP）、人脸风格化（AnimeGANv2）、动物关键点（RTMPose-Animal）均已完成，对齐 MediaPipe；3D 手部/检测细化为非 MediaPipe 进阶项，hf-mirror 无可用模型待资源 |
-| 阶段四 | ⚠️ 部分启动 | 文本嵌入（对齐 USE）+ 文本分类已完成；音频（谱图预处理复杂、无现成 ONNX）与 NER 待推进，模态定位待明确 |
+| 阶段四 | ⚠️ 部分启动 | 文本嵌入、文本分类、NER 三项已完成（文本模态齐备）；音频（谱图预处理复杂、无现成 ONNX）待推进，模态定位待明确 |
 | 阶段五 | ⚠️ 部分完成 | wasm32 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` wasm 运行时后端（stub/Unimplemented）限制待后端可用 |
 
 > 本文件随项目推进持续更新。每个阶段完成后，更新"当前状态"与"进度跟踪"两节。

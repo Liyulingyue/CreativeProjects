@@ -16,6 +16,7 @@ pub enum ModelType {
     Stylizer,
     Animal,
     TextEmbedder,
+    Ner,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,7 @@ pub enum PretrainedModel {
     AnimalLandmarker,
     TextEmbedderModel,
     TextClassifierModel,
+    TextNerModel,
 }
 
 impl PretrainedModel {
@@ -73,6 +75,7 @@ impl PretrainedModel {
             PretrainedModel::AnimalLandmarker => ModelType::Animal,
             PretrainedModel::TextEmbedderModel => ModelType::TextEmbedder,
             PretrainedModel::TextClassifierModel => ModelType::Classifier,
+            PretrainedModel::TextNerModel => ModelType::Ner,
         }
     }
 
@@ -107,6 +110,7 @@ impl PretrainedModel {
             PretrainedModel::AnimalLandmarker => "rtm_animal.onnx",
             PretrainedModel::TextEmbedderModel => "text_embed.onnx",
             PretrainedModel::TextClassifierModel => "text_classifier.onnx",
+            PretrainedModel::TextNerModel => "text_ner.onnx",
         }
     }
 
@@ -123,6 +127,7 @@ impl PretrainedModel {
         match self {
             PretrainedModel::TextEmbedderModel => Some("text_tokenizer.json"),
             PretrainedModel::TextClassifierModel => Some("text_classifier_tokenizer.json"),
+            PretrainedModel::TextNerModel => Some("text_ner_tokenizer.json"),
             _ => None,
         }
     }

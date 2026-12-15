@@ -13,6 +13,8 @@ pub mod stylizer;
 pub mod text_embedder;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod text_classifier;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod text_ner;
 
 pub use animal_landmark::AnimalLandmarker;
 pub use classifier::{Classifier, Classification};
@@ -29,4 +31,6 @@ pub use stylizer::Stylizer;
 pub use text_embedder::TextEmbedder;
 #[cfg(not(target_arch = "wasm32"))]
 pub use text_classifier::TextClassifier;
+#[cfg(not(target_arch = "wasm32"))]
+pub use text_ner::{Entity, TextNer};
 pub use crate::node::{Detection, Keypoint, Node};

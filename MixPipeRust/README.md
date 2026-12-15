@@ -53,6 +53,7 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | RTMPose-Animal | 动物关键点检测（17 关键点，对齐 MediaPipe Animal Landmarker） | 17 关键点 |
 | Text-Embedder | 文本嵌入（all-MiniLM-L6-v2，384 维，对齐 USE） | 嵌入向量 |
 | Text-Classifier | 文本分类（BERT 情感分类，3 类） | 类别 + 置信度 |
+| Text-NER | 命名实体识别（BERT NER，CONLL03 BIO，9 类） | 实体列表 |
 
 ## 预置 Pipeline
 
@@ -226,6 +227,18 @@ for c in results {
 }
 ```
 
+### 命名实体识别（NER）
+
+```rust
+use mixpipe::{TextNer, PretrainedModel};
+
+let ner = TextNer::from_pretrained(PretrainedModel::TextNerModel)?;
+let entities = ner.infer("Barack Obama was born in Hawaii")?;
+for e in entities {
+    println!("[{}] \"{}\" 区间=[{},{})", e.label, e.text, e.start, e.end);
+}
+```
+
 ## 文档
 
 详细的 API 文档请参考 [docs/API.md](docs/API.md)。
@@ -291,6 +304,9 @@ cargo run --example text_embedder_test -- "文本1" "文本2"
 
 # 文本分类示例（BERT 情感分类，自动下载模型）
 cargo run --example text_classifier_test -- "文本"
+
+# 命名实体识别示例（BERT NER，自动下载模型）
+cargo run --example text_ner_test -- "文本"
 ```
 
 ## 可视化
