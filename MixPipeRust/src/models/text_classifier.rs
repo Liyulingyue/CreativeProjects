@@ -73,12 +73,7 @@ impl TextClassifier {
         let tok_path = crate::model_hub::get_cache_dir()
             .ok_or_else(|| NodeError::Model("Cannot get cache dir".to_string()))?
             .join(tok_name);
-        if !tok_path.exists() {
-            return Err(NodeError::Model(format!(
-                "tokenizer not found: {}",
-                tok_path.display()
-            )));
-        }
+        crate::pipeline::download_if_missing(&tok_path)?;
 
         Self::from_file(&onnx_path, &tok_path)
     }

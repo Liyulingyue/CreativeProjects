@@ -563,6 +563,22 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("");
+
+    // 辅助文件（分类标签 / 分词器 / ONNX 外部数据）按文件名直接从 hub 下载
+    let is_aux = match name {
+        "mobilenetv3_labels.txt"
+        | "text_tokenizer.json"
+        | "text_classifier_tokenizer.json"
+        | "text_ner_tokenizer.json"
+        | "u2net.onnx.data" => true,
+        _ => false,
+    };
+    if is_aux {
+        crate::model_hub::download_file_by_name(name)
+            .map_err(|e| NodeError::Model(format!("download: {}", e)))?;
+        return Ok(());
+    }
+
     let model = match name {
         "rtmdet-tiny-mmdeploy.onnx" => PretrainedModel::RtmDetTiny,
         "rtmpose-tiny-mmdeploy.onnx" => PretrainedModel::RtmPoseBody,

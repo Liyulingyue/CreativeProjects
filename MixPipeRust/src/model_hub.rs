@@ -254,3 +254,43 @@ pub fn download_model_blocking(model: PretrainedModel) -> anyhow::Result<PathBuf
 pub fn download_model_blocking(_model: PretrainedModel) -> anyhow::Result<PathBuf> {
     anyhow::bail!("download_model_blocking is not available on Web/WASM; load models via browser fetch")
 }
+
+/// 按文件名从 ModelScope 下载任意文件到缓存目录（用于 labels / tokenizer / 外部数据等辅助文件）。
+/// 与 `download_model_blocking` 同源，URL 按文件名拼接。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn download_file_by_name(name: &str) -> anyhow::Result<PathBuf> {
+    let cache_dir = get_cache_dir().context("Cannot find local data directory")?;
+    let dest = cache_dir.join(name);
+    if dest.exists() {
+        return Ok(dest);
+    }
+    std::fs::create_dir_all(&cache_dir).context("Failed to create cache directory")?;
+
+    let url = format!("{}/{}", MODELSCOPE_BASE, name);
+    println!("Downloading {} ...", name);
+    println!("URL: {}", url);
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .build()
+        .context("Failed to build HTTP client")?;
+
+    let mut response = client.get(&url).send().context("Failed to download file")?;
+    if !response.status().is_success() {
+        anyhow::bail!("Download failed with status: {}", response.status());
+    }
+
+    let mut file = std::fs::File::create(&dest).context("Failed to create file")?;
+    use std::io::copy;
+    let _total = copy(&mut response, &mut file).context("Failed to copy response to file")?;
+
+    println!("File saved to: {:?}", dest);
+    Ok(dest)
+}
+
+/// Web/WASM 占位：浏览器环境通过 fetch 加载。
+#[cfg(target_arch = "wasm32")]
+pub fn download_file_by_name(_name: &str) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("download_file_by_name is not available on Web/WASM; load files via browser fetch")
+}
