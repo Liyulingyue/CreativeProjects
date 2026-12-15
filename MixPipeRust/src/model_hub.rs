@@ -48,6 +48,7 @@ pub enum PretrainedModel {
     FaceStylizer,
     AnimalLandmarker,
     TextEmbedderModel,
+    TextClassifierModel,
 }
 
 impl PretrainedModel {
@@ -71,6 +72,7 @@ impl PretrainedModel {
             PretrainedModel::FaceStylizer => ModelType::Stylizer,
             PretrainedModel::AnimalLandmarker => ModelType::Animal,
             PretrainedModel::TextEmbedderModel => ModelType::TextEmbedder,
+            PretrainedModel::TextClassifierModel => ModelType::Classifier,
         }
     }
 
@@ -104,6 +106,7 @@ impl PretrainedModel {
             PretrainedModel::FaceStylizer => "face_stylizer.onnx",
             PretrainedModel::AnimalLandmarker => "rtm_animal.onnx",
             PretrainedModel::TextEmbedderModel => "text_embed.onnx",
+            PretrainedModel::TextClassifierModel => "text_classifier.onnx",
         }
     }
 
@@ -115,10 +118,11 @@ impl PretrainedModel {
         }
     }
 
-    /// 分词器文件名（仅文本嵌入模型有）。
+    /// 分词器文件名（文本嵌入/分类模型有）。
     pub fn tokenizer_filename(&self) -> Option<&'static str> {
         match self {
             PretrainedModel::TextEmbedderModel => Some("text_tokenizer.json"),
+            PretrainedModel::TextClassifierModel => Some("text_classifier_tokenizer.json"),
             _ => None,
         }
     }

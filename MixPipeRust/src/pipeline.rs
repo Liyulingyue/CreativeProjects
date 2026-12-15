@@ -515,6 +515,7 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         "face_stylizer.onnx" => PretrainedModel::FaceStylizer,
         "rtm_animal.onnx" => PretrainedModel::AnimalLandmarker,
         "text_embed.onnx" => PretrainedModel::TextEmbedderModel,
+        "text_classifier.onnx" => PretrainedModel::TextClassifierModel,
         "u2net.onnx" => PretrainedModel::U2Net,
         _ => {
             return Err(NodeError::Model(format!(

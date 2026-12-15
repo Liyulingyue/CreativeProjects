@@ -14,9 +14,9 @@ pub use pipeline::{Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder,
 pub use processors::{Resize, Normalize, ColorConvert};
 pub use models::{AnimalLandmarker, Classifier, Classification, ClipEmbedder, Embedder, Gesture, GestureRecognizer, GestureResult, MediaPipeFaceDetection, MediaPipeFaceLandmark, MoveNet, MoveNetVariant, RtmDet, RtmPose, Segmenter, Stylizer, Detection, Keypoint};
 
-/// 文本嵌入器依赖 tokenizers（原生专用），Web/WASM 不提供。
+/// 文本嵌入器/分类器依赖 tokenizers（原生专用），Web/WASM 不提供。
 #[cfg(not(target_arch = "wasm32"))]
-pub use models::TextEmbedder;
+pub use models::{TextEmbedder, TextClassifier};
 pub use node::{Node, Frame, FrameMeta, FrameData, ImageData, AudioData, TextData, VideoData, MediaType, PixelFormat, NodeError, Result, Person};
 pub use model_hub::{PretrainedModel, download_model, download_model_blocking, get_model_path, get_cache_dir};
 pub use visualizer::Visualizer;

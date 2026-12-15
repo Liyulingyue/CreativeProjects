@@ -52,6 +52,7 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | AnimeGANv2 | 人脸风格化（照片→动漫） | 风格化图像 |
 | RTMPose-Animal | 动物关键点检测（17 关键点，对齐 MediaPipe Animal Landmarker） | 17 关键点 |
 | Text-Embedder | 文本嵌入（all-MiniLM-L6-v2，384 维，对齐 USE） | 嵌入向量 |
+| Text-Classifier | 文本分类（BERT 情感分类，3 类） | 类别 + 置信度 |
 
 ## 预置 Pipeline
 
@@ -213,6 +214,18 @@ let e2 = embedder.infer("猫正睡在沙发上");
 let sim = TextEmbedder::cosine_similarity(&e1, &e2);  // 余弦相似度
 ```
 
+### 文本分类
+
+```rust
+use mixpipe::{TextClassifier, PretrainedModel};
+
+let classifier = TextClassifier::from_pretrained(PretrainedModel::TextClassifierModel)?;
+let results = classifier.infer("文本内容", 3)?;  // top-3
+for c in results {
+    println!("{} ({}) 置信度={:.3}", c.label, c.index, c.score);
+}
+```
+
 ## 文档
 
 详细的 API 文档请参考 [docs/API.md](docs/API.md)。
@@ -275,6 +288,9 @@ cargo run --example animal_landmarker_test -- /path/to/animal.jpg
 
 # 文本嵌入示例（all-MiniLM-L6-v2，自动下载模型）
 cargo run --example text_embedder_test -- "文本1" "文本2"
+
+# 文本分类示例（BERT 情感分类，自动下载模型）
+cargo run --example text_classifier_test -- "文本"
 ```
 
 ## 可视化
