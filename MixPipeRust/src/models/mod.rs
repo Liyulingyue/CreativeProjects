@@ -9,6 +9,8 @@ pub mod rtmdet;
 pub mod rtmpose;
 pub mod segmenter;
 pub mod stylizer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod text_embedder;
 
 pub use animal_landmark::AnimalLandmarker;
 pub use classifier::{Classifier, Classification};
@@ -21,4 +23,6 @@ pub use rtmdet::RtmDet;
 pub use rtmpose::RtmPose;
 pub use segmenter::Segmenter;
 pub use stylizer::Stylizer;
+#[cfg(not(target_arch = "wasm32"))]
+pub use text_embedder::TextEmbedder;
 pub use crate::node::{Detection, Keypoint, Node};

@@ -514,6 +514,7 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         "clip_vit_b32_embed.onnx" => PretrainedModel::ClipViTB32Embed,
         "face_stylizer.onnx" => PretrainedModel::FaceStylizer,
         "rtm_animal.onnx" => PretrainedModel::AnimalLandmarker,
+        "text_embed.onnx" => PretrainedModel::TextEmbedderModel,
         "u2net.onnx" => PretrainedModel::U2Net,
         _ => {
             return Err(NodeError::Model(format!(

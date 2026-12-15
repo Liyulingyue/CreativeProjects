@@ -15,6 +15,7 @@ pub enum ModelType {
     Embedder,
     Stylizer,
     Animal,
+    TextEmbedder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,7 @@ pub enum PretrainedModel {
     ClipViTB32Embed,
     FaceStylizer,
     AnimalLandmarker,
+    TextEmbedderModel,
 }
 
 impl PretrainedModel {
@@ -68,6 +70,7 @@ impl PretrainedModel {
             PretrainedModel::ClipViTB32Embed => ModelType::Embedder,
             PretrainedModel::FaceStylizer => ModelType::Stylizer,
             PretrainedModel::AnimalLandmarker => ModelType::Animal,
+            PretrainedModel::TextEmbedderModel => ModelType::TextEmbedder,
         }
     }
 
@@ -100,6 +103,7 @@ impl PretrainedModel {
             PretrainedModel::ClipViTB32Embed => "clip_vit_b32_embed.onnx",
             PretrainedModel::FaceStylizer => "face_stylizer.onnx",
             PretrainedModel::AnimalLandmarker => "rtm_animal.onnx",
+            PretrainedModel::TextEmbedderModel => "text_embed.onnx",
         }
     }
 
@@ -107,6 +111,14 @@ impl PretrainedModel {
     pub fn labels_filename(&self) -> Option<&'static str> {
         match self {
             PretrainedModel::MobileNetV3Small => Some("mobilenetv3_labels.txt"),
+            _ => None,
+        }
+    }
+
+    /// 分词器文件名（仅文本嵌入模型有）。
+    pub fn tokenizer_filename(&self) -> Option<&'static str> {
+        match self {
+            PretrainedModel::TextEmbedderModel => Some("text_tokenizer.json"),
             _ => None,
         }
     }

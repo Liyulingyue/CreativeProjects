@@ -51,6 +51,7 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | U2Net | 人像/显著目标分割 | 前景掩码 |
 | AnimeGANv2 | 人脸风格化（照片→动漫） | 风格化图像 |
 | RTMPose-Animal | 动物关键点检测（17 关键点，对齐 MediaPipe Animal Landmarker） | 17 关键点 |
+| Text-Embedder | 文本嵌入（all-MiniLM-L6-v2，384 维，对齐 USE） | 嵌入向量 |
 
 ## 预置 Pipeline
 
@@ -201,6 +202,17 @@ let e2 = embedder.infer(&pixels2, w2, h2)?;
 let sim = ClipEmbedder::cosine_similarity(&e1, &e2);  // 余弦相似度
 ```
 
+### 文本嵌入
+
+```rust
+use mixpipe::{TextEmbedder, PretrainedModel};
+
+let embedder = TextEmbedder::from_pretrained(PretrainedModel::TextEmbedderModel)?;  // 384 维
+let e1 = embedder.infer("一只猫在沙发上睡觉")?;
+let e2 = embedder.infer("猫正睡在沙发上");
+let sim = TextEmbedder::cosine_similarity(&e1, &e2);  // 余弦相似度
+```
+
 ## 文档
 
 详细的 API 文档请参考 [docs/API.md](docs/API.md)。
@@ -260,6 +272,9 @@ cargo run --example stylizer_test -- /path/to/face.jpg
 
 # 动物关键点示例（RTMPose-Animal，自动下载模型）
 cargo run --example animal_landmarker_test -- /path/to/animal.jpg
+
+# 文本嵌入示例（all-MiniLM-L6-v2，自动下载模型）
+cargo run --example text_embedder_test -- "文本1" "文本2"
 ```
 
 ## 可视化

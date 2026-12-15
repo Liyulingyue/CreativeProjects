@@ -27,6 +27,7 @@
 | 人像分割 | U2Net | ✅（Segmenter Node，前景掩码） |
 | 人脸风格化 | AnimeGANv2 | ✅（Stylizer Node，照片→动漫风格，对齐 MediaPipe） |
 | 动物关键点 | RTMPose-Animal | ✅（AnimalLandmarker Node，17 关键点，对齐 MediaPipe Animal Landmarker） |
+| 文本嵌入 | all-MiniLM-L6-v2 | ✅（TextEmbedder Node，384 维，对齐 USE） |
 
 ### 已具备的框架能力
 
@@ -178,6 +179,8 @@
 
 ## 阶段四：跨模态（决策项，按需立项）
 
+> **状态：部分启动。** 文本嵌入（Text Embedder）已立项并完成，作为跨模态的首个落地项；音频与文本其余任务待推进。
+
 **目标**：在视觉对标完成的基础上，决定是否向音频、文本模态扩展。
 
 > **这是决策点，不是默认承诺。** 音频与文本是两个全新的模态分支，工作量远超当前所有视觉模型之和，需基于项目定位单独评估。
@@ -196,14 +199,16 @@
 
 2. **文本（Text）**
    - Text Classifier（文本分类）
-   - Text Embedder（文本嵌入，对标 USE）
+   - **Text Embedder（文本嵌入，对标 USE）✅**
+     - 经 hf-mirror 获取 sentence-transformers all-MiniLM-L6-v2 的 ONNX，配合 Bert 分词器，
+       提供 `TextEmbedder` Node（分词 → Transformer → 均值池化 → 384 维），含余弦相似度。
    - Natural Language Processor（NER / 实体抽取）
    - 需新增文本分词、文本模型与文本 Node。
 
 ### 完成标准（若立项）
 
-- 选定模态的各任务有可运行 example。
-- 音频/文本 Node 可接入 Node/Frame 框架，与视觉任务在同一框架内组合。
+- 选定模态的各任务有可运行 example。✅（Text Embedder 已有示例）
+- 音频/文本 Node 可接入 Node/Frame 框架，与视觉任务在同一框架内组合。✅（TextEmbedder 实现 Node）
 
 ---
 
@@ -265,7 +270,7 @@
 | 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
 | 阶段三 | ✅ 完成（MediaPipe 对齐部分） | 图像嵌入（CLIP）、人脸风格化（AnimeGANv2）、动物关键点（RTMPose-Animal）均已完成，对齐 MediaPipe；3D 手部/检测细化为非 MediaPipe 进阶项，hf-mirror 无可用模型待资源 |
-| 阶段四 | 待决策 | 需明确项目定位 |
+| 阶段四 | ⚠️ 部分启动 | 文本嵌入（Text Embedder，对齐 USE）已完成；音频与文本其余任务待推进，模态定位待明确 |
 | 阶段五 | ⚠️ 部分完成 | wasm32 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` wasm 运行时后端（stub/Unimplemented）限制待后端可用 |
 
 > 本文件随项目推进持续更新。每个阶段完成后，更新"当前状态"与"进度跟踪"两节。
