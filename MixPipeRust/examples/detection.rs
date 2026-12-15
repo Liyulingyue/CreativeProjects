@@ -11,7 +11,10 @@ fn main() -> anyhow::Result<()> {
 
     println!("Model loaded successfully!\n");
 
-    let img = image::open("your/image/path.jpg")?;
+    let img_path = std::env::args()
+        .nth(1)
+        .expect("用法: cargo run --example detection -- <图片路径>");
+    let img = image::open(img_path)?;
     let rgb = img.to_rgb8();
     let (w, h) = rgb.dimensions();
     let pixels = rgb.into_raw();
