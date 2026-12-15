@@ -20,6 +20,10 @@
 - [风格化 (Stylizer)](#风格化-stylizer)
 - [动物关键点 (AnimalLandmarker)](#动物关键点-animallandmarker)
 - [文本模态 (TextEmbedder / TextClassifier / TextNer)](#文本模态-textembedder--textclassifier--textner)
+- [文本检测 / 识别 (OcrDet / OcrRec)](#文本检测--识别-ocrdet--ocrrec)
+- [头发分割 (HairSegmenter)](#头发分割-hairsegmenter)
+- [深度估计 (DepthEstimator)](#深度估计-depthestimator)
+- [语言识别 (LanguageIdentifier)](#语言识别-languageidentifier)
 - [流水线 (Pipeline / HandPipeline)](#流水线-pipeline--handpipeline)
 - [数据类型](#数据类型)
 - [图像处理 (Processors)](#图像处理-processors)
@@ -126,11 +130,17 @@ pub enum PretrainedModel {
     TextEmbedderModel,          // 384 维文本嵌入（all-MiniLM-L6-v2）
     TextClassifierModel,        // 文本分类
     TextNerModel,               // 命名实体识别（CONLL03 BIO）
+    // 阶段五：全量对齐 MediaPipe
+    OcrDet,                     // PP-OCRv5 mobile 文本检测
+    OcrRec,                     // PP-OCRv5 mobile 文本识别
+    HairSegmenter,              // SegFormer 人脸解析（含头发）
+    DepthEstimator,             // MiDaS 小模型 深度估计
+    LanguageIdentifier,         // XLM-RoBERTa 语言识别
 }
 ```
 
 **模型类型分类**（`PretrainedModel::model_type() -> ModelType`）：
-`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner`。
+`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language`。
 
 ### 获取模型路径
 
@@ -681,6 +691,102 @@ for e in entities {
 
 ---
 
+## 文本检测 / 识别 (OcrDet / OcrRec)
+
+### OcrDet（文本检测，PP-OCRv5 mobile det）
+
+```rust
+impl OcrDet {
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::OcrDet
+    pub fn with_thresholds(mut self, score: f32, nms: f32) -> Self
+    // 默认 score=0.3, nms=0.6
+    pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Detection>>
+}
+```
+
+- **预处理**：BGR + resize_long=960（长边缩放并填充为方图）+ ImageNet 归一化
+- **输出**：概率图 → 阈值化 + 连通域 + NMS → 文本框（原图坐标）
+- **Node**：结果存入 `frame.meta.custom["detections"]`
+
+### OcrRec（文本识别，PP-OCRV5 mobile rec，CTC）
+
+```rust
+impl OcrRec {
+    pub fn from_file<P: AsRef<Path>>(onnx_path: P, dict_path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::OcrRec；字典 ppocr_dict.txt 自动下载
+    pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<String>
+}
+```
+
+- **预处理**：BGR + resize 高 48（双线性）+ ImageNet 归一化
+- **输出**：逐时间步字符 logits → CTC 解码（去 blank + 去连续重复）→ 文本
+- **Node**：结果存入 `frame.meta.custom["text"]`
+
+**组合**：`OcrDet` 检文本行 → 裁剪每行 → `OcrRec` 识别，形成完整 OCR 流水线。
+
+---
+
+## 头发分割 (HairSegmenter)
+
+```rust
+impl HairSegmenter {
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::HairSegmenter
+    pub fn with_hair_class(mut self, class: usize, threshold: f32) -> Self
+    // 默认头发类别索引 14、阈值 0.5（不同数据集类别顺序可能不同）
+    pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<f32>>
+}
+```
+
+- **预处理**：ImageNet 归一化，输入 512×512
+- **输出**：头发掩码（原图尺寸，`Vec<f32>`，值域 `[0,1]`）
+- **Node**：结果存入 `frame.meta.custom["hair_mask"]`
+
+---
+
+## 深度估计 (DepthEstimator)
+
+```rust
+impl DepthEstimator {
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::DepthEstimator
+    pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<f32>>
+}
+```
+
+- **预处理**：ImageNet 归一化，输入 256×256
+- **输出**：深度图（原图尺寸，`Vec<f32>`；值越大越远）
+- **Node**：结果存入 `frame.meta.custom["depth"]`
+
+---
+
+## 语言识别 (LanguageIdentifier)
+
+```rust
+pub struct LanguageResult {
+    pub label: String,   // 语言代码（en / zh / fr ...）
+    pub index: usize,
+    pub score: f32,
+}
+
+impl LanguageIdentifier {
+    pub fn from_file<P: AsRef<Path>>(onnx_path: P, tokenizer_path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::LanguageIdentifier
+    pub fn infer(&self, text: &str) -> Result<LanguageResult>
+}
+```
+
+- **流程**：分词 → ONNX（input_ids + attention_mask）→ softmax → top-1 语言（20 类）
+- **Node**：结果存入 `frame.meta.custom["language"]`
+
+---
+
 ## 流水线 (Pipeline / HandPipeline)
 
 ### Detector 枚举
@@ -826,6 +932,30 @@ let converter = ColorConvert::new(PixelFormat::Rgba);
 let rgba_frame = converter.process(rgb_frame)?;
 ```
 
+### 图像增强（Blur / Sharpener / Vignetting / Bloom）
+
+纯 CPU、无需模型的图像增强算子，对标 MediaPipe Image Processor。均处理 RGB 图像，输出同尺寸。
+
+```rust
+use mixpipe::processors::{Blur, Sharpener, Vignetting, Bloom};
+
+// 高斯模糊（radius 为模糊半径）
+let blur = Blur::new(2.0);
+let blurred = blur.process(frame)?;
+
+// 拉普拉斯锐化（amount 为锐化强度，1.0 为标准）
+let sharp = Sharpener::new(1.0);
+let sharpened = sharp.process(frame)?;
+
+// 暗角（intensity 为暗角强度，0~1）
+let vig = Vignetting::new(0.5);
+let vig_frame = vig.process(frame)?;
+
+// 泛光（threshold 亮度阈值, radius 模糊半径, intensity 叠加强度）
+let bloom = Bloom::new(200.0, 3.0, 0.5);
+let bloom_frame = bloom.process(frame)?;
+```
+
 ---
 
 ## 可视化 (Visualizer)
@@ -894,8 +1024,10 @@ use mixpipe::{
     // 分类 / 分割 / 嵌入 / 风格化 / 动物 / 手势
     Classifier, Segmenter, Embedder, ClipEmbedder, Stylizer, AnimalLandmarker,
     GestureRecognizer,
+    // 文本检测 / 识别 / 头发 / 深度
+    OcrDet, OcrRec, HairSegmenter, DepthEstimator,
     // 文本模态（原生）
-    TextEmbedder, TextClassifier, TextNer,
+    TextEmbedder, TextClassifier, TextNer, LanguageIdentifier,
     // 流水线
     Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder,
     // 模型管理
@@ -903,7 +1035,7 @@ use mixpipe::{
     // 可视化
     Visualizer,
     // 预处理器
-    processors::{Resize, Normalize, ColorConvert},
+    processors::{Resize, Normalize, ColorConvert, Blur, Sharpener, Vignetting, Bloom},
 };
 
 // prelude（常用导入）
@@ -929,5 +1061,14 @@ use mixpipe::prelude::*;
 | `TextEmbedder` | all-MiniLM-L6-v2 | `embedding` | 原生 |
 | `TextClassifier` | BERT | `classifications` | 原生 |
 | `TextNer` | BERT NER | `entities` | 原生 |
+| `OcrDet` | PP-OCRv5 mobile det | `detections` | 原生 |
+| `OcrRec` | PP-OCRv5 mobile rec | `text` | 原生 |
+| `HairSegmenter` | SegFormer 人脸解析 | `hair_mask` | 原生 |
+| `DepthEstimator` | MiDaS small | `depth` | 原生 |
+| `LanguageIdentifier` | XLM-RoBERTa | `language` | 原生 |
+| `Blur` | 高斯模糊（无模型） | 同帧 | 全目标 |
+| `Sharpener` | 拉普拉斯锐化（无模型） | 同帧 | 全目标 |
+| `Vignetting` | 暗角（无模型） | 同帧 | 全目标 |
+| `Bloom` | 泛光（无模型） | 同帧 | 全目标 |
 | `Pipeline` | 检测+姿态 | `Vec<Person>` | 原生 |
 | `HandPipeline` | 两段式手部 | `Vec<Person>` | 原生 |

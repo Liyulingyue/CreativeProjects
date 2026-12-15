@@ -5,6 +5,36 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 并遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.3] - 2026-12-16
+
+本版本全量对齐 MediaPipe，补齐此前未覆盖的任务，新增 5 个模型 Node 与 4 个图像增强算子。
+
+### 新增
+
+#### 图像增强（纯 CPU，无需模型，对标 MediaPipe Image Processor）
+- `Blur`（高斯模糊）、`Sharpener`（拉普拉斯锐化）、`Vignetting`（暗角）、`Bloom`（泛光）。
+
+#### 文本检测 / 识别（对标 MediaPipe Text Detector / Recognizer）
+- `OcrDet`（PP-OCRv5 mobile det）：BGR + resize_long=960 + ImageNet 归一化，概率图阈值化 + 连通域 + NMS 输出文本框。
+- `OcrRec`（PP-OCRV5 mobile rec）：BGR + resize 高 48（双线性）+ ImageNet 归一化，CTC 解码（去 blank + 去连续重复）输出文本；字典 `ppocr_dict.txt` 自动下载。
+
+#### 头发分割（对标 MediaPipe Hair Segmenter）
+- `HairSegmenter`（SegFormer 人脸解析 19 类）：ImageNet 归一化，取头发类通道 sigmoid 输出掩码；头发类别索引可配置（默认 14）。
+
+#### 深度估计（对标 MediaPipe Image Depth Estimator）
+- `DepthEstimator`（MiDaS small）：ImageNet 归一化，输入 256×256，输出原图尺寸深度图。
+
+#### 语言识别（对标 MediaPipe Language Identifier）
+- `LanguageIdentifier`（XLM-RoBERTa，20 类）：分词 → ONNX → softmax → top-1 语言。
+
+#### 模型与 Hub
+- `PretrainedModel` 新增 5 个变体（OcrDet/OcrRec/HairSegmenter/DepthEstimator/LanguageIdentifier）与对应 `ModelType`。
+- `download_if_missing` 补全新模型与辅助文件（`ppocr_dict.txt`、`lang_tokenizer.json`）映射。
+- 新增 4 个 e2e 示例（ocr/depth/hair/language）。
+
+### 修复
+- OCR 预处理修正 BGR 通道映射（输入 RGB → 模型 BGR）与双线性缩放，Python 对照验证识别准确。
+
 ## [0.1.2] - 2025-12-15
 
 本版本完成 ROADMAP 全部四个阶段，对齐 MediaPipe 的视觉与文本任务覆盖，并补齐工程化收尾。

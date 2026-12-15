@@ -9,10 +9,11 @@
 - **流水线支持**：串联检测 + 姿态模型，实现端到端推理
 - **可视化支持**：内置 Visualizer，支持绘制边界框、关键点、骨架
 - **ONNX Runtime**：通过 ONNX Runtime 实现高性能推理
+- **图像增强算子**：Blur / Sharpener / Vignetting / Bloom，纯 CPU 无需模型
 
 ## 对标 MediaPipe 任务覆盖
 
-MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/solutions) 的视觉任务，当前覆盖情况：
+MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/solutions) 的视觉与文本任务，当前覆盖情况：
 
 | MediaPipe 任务 | MixPipeRust 实现 | 状态 |
 |----------------|------------------|------|
@@ -27,6 +28,12 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | Gesture Recognizer | GestureRecognizer（手部关键点几何分类） | ✅ |
 | Face Stylizer | Stylizer（AnimeGANv2，照片→动漫风格） | ✅ |
 | Animal Landmarker | AnimalLandmarker（RTMPose-Animal-AP10K，17 关键点） | ✅ |
+| Text Detector | OcrDet（PP-OCRv5 mobile det） | ✅ |
+| Text Recognizer | OcrRec（PP-OCRv5 mobile rec，CTC） | ✅ |
+| Hair Segmenter | HairSegmenter（SegFormer 人脸解析） | ✅ |
+| Image Depth Estimator | DepthEstimator（MiDaS small） | ✅ |
+| Language Identifier | LanguageIdentifier（XLM-RoBERTa，20 类） | ✅ |
+| Image Processor | Blur / Sharpener / Vignetting / Bloom | ✅ |
 
 > 3D 手部姿态、检测细化为路线图自设进阶项，非 MediaPipe 标准任务。
 

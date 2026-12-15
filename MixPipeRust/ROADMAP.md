@@ -30,6 +30,12 @@
 | 文本嵌入 | all-MiniLM-L6-v2 | ✅（TextEmbedder Node，384 维，对齐 USE） |
 | 文本分类 | BERT-Sentiment | ✅（TextClassifier Node，3 类） |
 | 命名实体识别 | BERT-NER | ✅（TextNer Node，CONLL03 BIO，9 类） |
+| 文本检测 | PP-OCRv5 mobile det | ✅（OcrDet Node，概率图+连通域+NMS，对齐 MediaPipe Text Detector） |
+| 文本识别 | PP-OCRV5 mobile rec | ✅（OcrRec Node，CTC 解码，对齐 MediaPipe Text Recognizer） |
+| 头发分割 | SegFormer 人脸解析 | ✅（HairSegmenter Node，19 类，对齐 MediaPipe Hair Segmenter） |
+| 深度估计 | MiDaS small | ✅（DepthEstimator Node，对齐 MediaPipe Image Depth Estimator） |
+| 语言识别 | XLM-RoBERTa | ✅（LanguageIdentifier Node，20 类，对齐 MediaPipe Language Identifier） |
+| 图像增强 | 纯 CPU 算子 | ✅（Blur/Sharpener/Vignetting/Bloom，对齐 MediaPipe Image Processor） |
 
 ### 已具备的框架能力
 
@@ -37,8 +43,10 @@
 - **检测器抽象**：`Detector` 枚举统一 `RtmDet`（检人）/ `MediaPipeFaceDetection`（检人脸），Pipeline 按姿态变体自动选检测器
 - **两段式 HandPipeline**：`RtmDet` 检人 → `RtmPose-WholeBody` 定位手部 → 裁剪手 → `RtmPose-Hand` 精修 → 两级坐标回映
 - **分类/分割/嵌入/手势 Node**：`Classifier`（MobileNetV3，ImageNet 1000 类）、`Segmenter`（U2Net，前景掩码）、`Embedder`（MobileNetV3 倒数第二层，576 维嵌入 + 余弦相似度）、`GestureRecognizer`（基于手部关键点的几何分类，无模型）
+- **OCR 流水线**：`OcrDet` 检文本行 → 裁剪 → `OcrRec` 识别，形成完整 OCR
+- **图像增强算子**：`Blur` / `Sharpener` / `Vignetting` / `Bloom`（纯 CPU，无需模型）
 - 自动下载：从 ModelScope 按需下载、缓存模型
-- 图像预处理：resize / resize_to_fit / normalize / color_convert
+- 图像预处理：resize / resize_to_fit / normalize / color_convert / 图像增强
 - 数据源：摄像头（`xcap`）、图片
 - 可视化：边界框、关键点、骨架（COCO-17 / WholeBody-133 / Face-68 / Hand-21）
 - 部署：原生 exe（`cargo build --release`）
@@ -47,6 +55,7 @@
 
 - ~~`RtmPoseFace` / `RtmPoseHand` 流水线"不好使"~~（阶段一已修复：Face 改用人脸检测器，Hand 采用两段式 WholeBody→Hand 精修）
 - ~~`RtmDetTiny` 仅检测 person~~（阶段一已修复：支持 COCO 80 类多类检测，阈值可配置）
+- **物体关键点（Object Landmarker）**：需按物体类型专用模型，HF/ModelScope 暂无现成 ONNX 版本；框架 Node 抽象已支持（`AnimalLandmarker` 已示范关键点模式），待模型就位即可接入
 - Node/Frame 多模态抽象（音频/文本/视频）已搭骨架，但尚未落地实际任务
 - Web/WASM 部署尚未适配（见 §5）
 - WholeBody 手部关键点索引（91-111 / 112-132）采用 mmpose 标准布局，待清晰人像实测复验左右手归属（不影响功能正确性）
