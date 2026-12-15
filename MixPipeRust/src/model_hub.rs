@@ -14,6 +14,7 @@ pub enum ModelType {
     Segmenter,
     Embedder,
     Stylizer,
+    Animal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub enum PretrainedModel {
     MobileNetV3Embed,
     ClipViTB32Embed,
     FaceStylizer,
+    AnimalLandmarker,
 }
 
 impl PretrainedModel {
@@ -65,6 +67,7 @@ impl PretrainedModel {
             PretrainedModel::MobileNetV3Embed => ModelType::Embedder,
             PretrainedModel::ClipViTB32Embed => ModelType::Embedder,
             PretrainedModel::FaceStylizer => ModelType::Stylizer,
+            PretrainedModel::AnimalLandmarker => ModelType::Animal,
         }
     }
 
@@ -96,6 +99,7 @@ impl PretrainedModel {
             PretrainedModel::MobileNetV3Embed => "mobilenetv3_embed.onnx",
             PretrainedModel::ClipViTB32Embed => "clip_vit_b32_embed.onnx",
             PretrainedModel::FaceStylizer => "face_stylizer.onnx",
+            PretrainedModel::AnimalLandmarker => "rtm_animal.onnx",
         }
     }
 

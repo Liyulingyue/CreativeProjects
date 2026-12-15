@@ -120,7 +120,7 @@ impl Node for RtmPose {
     }
 }
 
-fn preprocess_rtmpose(
+pub(crate) fn preprocess_rtmpose(
     pixels: &[u8],
     width: u32,
     height: u32,
@@ -175,7 +175,7 @@ fn preprocess_rtmpose(
     (blob, scale, left as i32, top as i32, new_w, new_h)
 }
 
-fn decode_simcc(
+pub(crate) fn decode_simcc(
     simcc_x: &ndarray::ArrayView<'_, f32, ndarray::IxDyn>,
     simcc_y: &ndarray::ArrayView<'_, f32, ndarray::IxDyn>,
     _orig_h: f32,

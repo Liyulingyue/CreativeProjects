@@ -26,6 +26,7 @@
 | 图像嵌入 | MobileNetV3-Embed / CLIP-ViT-B/32 | ✅（Embedder/ClipEmbedder Node，CLIP 对齐 MediaPipe） |
 | 人像分割 | U2Net | ✅（Segmenter Node，前景掩码） |
 | 人脸风格化 | AnimeGANv2 | ✅（Stylizer Node，照片→动漫风格，对齐 MediaPipe） |
+| 动物关键点 | RTMPose-Animal | ✅（AnimalLandmarker Node，17 关键点，对齐 MediaPipe Animal Landmarker） |
 
 ### 已具备的框架能力
 
@@ -151,18 +152,22 @@
 2. **Face Stylizer（人脸风格化）** ✅
    - MediaPipe 提供人脸风格化任务。经 hf-mirror 获取 AnimeGANv2 `face_paint_512_v2_0.onnx`（已是 ONNX），提供 `Stylizer` Node，照片 → 动漫风格，输出原图尺寸的风格化图像。
 
-3. **Hand Poser（3D 手部姿态）** ⏳ 待模型（非 MediaPipe 标准任务）
-   - 路线图自设进阶项，需 3D 手部姿态模型。当前无可获取模型，暂未落地。
+3. **Animal Landmarker（动物关键点）** ✅
+   - MediaPipe 提供动物关键点任务。经 hf-mirror 获取 RTMPose-Animal-AP10K `rtm_animal_fp16.onnx`，提供 `AnimalLandmarker` Node（复用 RTMPose 预处理/解码），输出 17 个动物关键点。
 
-4. **Object Refiner（检测后细化）** ⏳ 待模型（非 MediaPipe 标准任务）
-   - 路线图自设进阶项，需检测细化模型。当前无可获取模型，暂未落地。
+4. **Hand Poser（3D 手部姿态）** ⏳ 待模型（非 MediaPipe 标准任务）
+   - 路线图自设进阶项，需 3D 手部姿态模型。经 hf-mirror 搜索未找到可用的 3D 手部 ONNX 模型，暂未落地。
+
+5. **Object Refiner（检测后细化）** ⏳ 待模型（非 MediaPipe 标准任务）
+   - 路线图自设进阶项，需检测细化模型。经 hf-mirror 搜索仅有 Deformable DETR 等完整检测器，非轻量细化器，暂未落地。
 
 ### 所需模型
 
 - 图像嵌入：CLIP ViT-B/32（已完成，对齐 MediaPipe）✅；MobileNetV3 嵌入（备选）✅
 - 人脸风格化：AnimeGANv2 ONNX（已完成，对齐 MediaPipe）✅
-- 3D 手部姿态模型（待获取，非 MediaPipe 任务）
-- 检测细化模型（待获取，非 MediaPipe 任务）
+- 动物关键点：RTMPose-Animal ONNX（已完成，对齐 MediaPipe）✅
+- 3D 手部姿态模型（待获取，非 MediaPipe 任务，hf-mirror 无可用模型）
+- 检测细化模型（待获取，非 MediaPipe 任务，hf-mirror 无合适轻量模型）
 
 ### 完成标准
 
@@ -259,7 +264,7 @@
 |------|------|------|
 | 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
-| 阶段三 | ✅ 完成（MediaPipe 对齐部分） | 图像嵌入（CLIP，对齐 MediaPipe Image Embedder）+ 人脸风格化（AnimeGANv2，对齐 MediaPipe Face Stylizer）已完成；3D 手部/检测细化为非 MediaPipe 进阶项，待模型 |
+| 阶段三 | ✅ 完成（MediaPipe 对齐部分） | 图像嵌入（CLIP）、人脸风格化（AnimeGANv2）、动物关键点（RTMPose-Animal）均已完成，对齐 MediaPipe；3D 手部/检测细化为非 MediaPipe 进阶项，hf-mirror 无可用模型待资源 |
 | 阶段四 | 待决策 | 需明确项目定位 |
 | 阶段五 | ⚠️ 部分完成 | wasm32 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` wasm 运行时后端（stub/Unimplemented）限制待后端可用 |
 

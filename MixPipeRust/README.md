@@ -26,6 +26,7 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | Image Segmenter | Segmenter（U2Net 前景掩码） | ✅ |
 | Gesture Recognizer | GestureRecognizer（手部关键点几何分类） | ✅ |
 | Face Stylizer | Stylizer（AnimeGANv2，照片→动漫风格） | ✅ |
+| Animal Landmarker | AnimalLandmarker（RTMPose-Animal-AP10K，17 关键点） | ✅ |
 
 > 3D 手部姿态、检测细化为路线图自设进阶项，非 MediaPipe 标准任务。
 
@@ -49,6 +50,7 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | CLIP-ViT-B/32-Embed | 图像嵌入（CLIP 512 维，对齐 MediaPipe） | 嵌入向量 |
 | U2Net | 人像/显著目标分割 | 前景掩码 |
 | AnimeGANv2 | 人脸风格化（照片→动漫） | 风格化图像 |
+| RTMPose-Animal | 动物关键点检测（17 关键点，对齐 MediaPipe Animal Landmarker） | 17 关键点 |
 
 ## 预置 Pipeline
 
@@ -255,6 +257,9 @@ cargo run --example embedder_test -- /path/to/image1.jpg /path/to/image2.jpg [cl
 
 # 人脸风格化示例（AnimeGANv2，自动下载模型）
 cargo run --example stylizer_test -- /path/to/face.jpg
+
+# 动物关键点示例（RTMPose-Animal，自动下载模型）
+cargo run --example animal_landmarker_test -- /path/to/animal.jpg
 ```
 
 ## 可视化

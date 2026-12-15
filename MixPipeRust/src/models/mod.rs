@@ -1,3 +1,4 @@
+pub mod animal_landmark;
 pub mod classifier;
 pub mod embedder;
 pub mod face_detection;
@@ -9,6 +10,7 @@ pub mod rtmpose;
 pub mod segmenter;
 pub mod stylizer;
 
+pub use animal_landmark::AnimalLandmarker;
 pub use classifier::{Classifier, Classification};
 pub use embedder::{ClipEmbedder, Embedder};
 pub use face_detection::MediaPipeFaceDetection;
