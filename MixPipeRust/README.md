@@ -241,7 +241,8 @@ for e in entities {
 
 ## 文档
 
-详细的 API 文档请参考 [docs/API.md](docs/API.md)。
+- [API 文档](docs/API.md)：全部 Node / 流水线 / 核心类型的用法。
+- [性能 Benchmark](docs/BENCHMARK.md)：各模型 CPU 推理耗时实测。
 
 ## 安装
 
