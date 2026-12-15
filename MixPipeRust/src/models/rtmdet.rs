@@ -241,3 +241,51 @@ fn box_iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
 
     inter / union
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{box_iou, nms};
+    use crate::node::Detection;
+
+    #[test]
+    fn box_iou_identical_is_one() {
+        let a = [0.0, 0.0, 10.0, 10.0];
+        assert!((box_iou(&a, &a) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn box_iou_disjoint_is_zero() {
+        let a = [0.0, 0.0, 10.0, 10.0];
+        let b = [20.0, 20.0, 30.0, 30.0];
+        assert!(box_iou(&a, &b).abs() < 1e-5);
+    }
+
+    #[test]
+    fn box_iou_half_overlap() {
+        // a: [0,0,10,10], b: [5,0,15,10] → 交集 5×10=50，并集 100+100-50=150 → 1/3
+        let a = [0.0, 0.0, 10.0, 10.0];
+        let b = [5.0, 0.0, 15.0, 10.0];
+        assert!((box_iou(&a, &b) - 1.0 / 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nms_keeps_higher_score() {
+        let dets = vec![
+            Detection { bbox: [0.0, 0.0, 10.0, 10.0], score: 0.5, label: 0 },
+            Detection { bbox: [1.0, 1.0, 11.0, 11.0], score: 0.9, label: 0 },
+        ];
+        let kept = nms(dets, 0.5);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].score, 0.9);
+    }
+
+    #[test]
+    fn nms_keeps_disjoint() {
+        let dets = vec![
+            Detection { bbox: [0.0, 0.0, 10.0, 10.0], score: 0.5, label: 0 },
+            Detection { bbox: [50.0, 50.0, 60.0, 60.0], score: 0.4, label: 0 },
+        ];
+        let kept = nms(dets, 0.5);
+        assert_eq!(kept.len(), 2);
+    }
+}

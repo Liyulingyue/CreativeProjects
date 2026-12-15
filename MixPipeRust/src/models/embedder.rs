@@ -273,6 +273,36 @@ impl Clone for ClipEmbedder {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::cosine_similarity;
+
+    #[test]
+    fn cosine_similarity_identical_is_one() {
+        let v = vec![1.0f32, 2.0, 3.0];
+        assert!((cosine_similarity(&v, &v) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cosine_similarity_orthogonal_is_zero() {
+        let a = vec![1.0f32, 0.0];
+        let b = vec![0.0f32, 1.0];
+        assert!(cosine_similarity(&a, &b).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cosine_similarity_opposite_is_minus_one() {
+        let a = vec![1.0f32, 2.0];
+        let b = vec![-1.0f32, -2.0];
+        assert!((cosine_similarity(&a, &b) + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cosine_similarity_mismatched_len_is_zero() {
+        assert_eq!(cosine_similarity(&[1.0], &[1.0, 2.0]), 0.0);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Node for ClipEmbedder {
     fn process(&self, frame: Frame) -> Result<Frame> {

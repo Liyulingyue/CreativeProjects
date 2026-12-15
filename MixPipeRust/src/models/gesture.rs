@@ -111,9 +111,10 @@ impl GestureRecognizer {
         } else if extended.iter().all(|&e| e) {
             gesture = Gesture::OpenPalm;
             confidence = ext.iter().sum::<f32>() / ext.len() as f32;
-        } else if !extended.iter().any(|&e| e) {
+        } else if !extended[0] && !extended[1] {
+            // 拇指与食指均收拢 → 握拳（最大指尖恒为伸直，故用拇指+食指收拢判定）
             gesture = Gesture::Fist;
-            confidence = 1.0 - ext.iter().sum::<f32>() / ext.len() as f32;
+            confidence = (1.0 - (ext[0] + ext[1]) / 2.0).min(1.0);
         } else if extended[0] && !extended[1] && !extended[2] && !extended[3] && !extended[4] {
             gesture = Gesture::ThumbsUp;
             confidence = ext[0].min(1.0);
@@ -173,4 +174,66 @@ impl Node for GestureRecognizer {
 
 fn dist(a: &Keypoint, b: &Keypoint) -> f32 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造 21 个手部关键点：手腕在原点，指尖（4/8/12/16/20）按给定坐标，其余填零。
+    fn kpts(wrist: (f32, f32), tips: [(f32, f32); 5]) -> Vec<Keypoint> {
+        let mut v = vec![Keypoint { x: wrist.0, y: wrist.1, confidence: 1.0 }]; // 0 手腕
+        // 指尖索引：4=拇指, 8=食指, 12=中指, 16=无名指, 20=小指
+        let tip_indices = [4, 8, 12, 16, 20];
+        for i in 1..21 {
+            if let Some(t) = tip_indices.iter().position(|&ti| ti == i) {
+                v.push(Keypoint { x: tips[t].0, y: tips[t].1, confidence: 1.0 });
+            } else {
+                v.push(Keypoint { x: 0.0, y: 0.0, confidence: 1.0 });
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn open_palm() {
+        // 五指展开，拇指与食指远离
+        let k = kpts((0.0, 0.0), [(200.0, 0.0), (-200.0, 0.0), (0.0, 200.0), (0.0, -200.0), (141.0, -141.0)]);
+        assert_eq!(GestureRecognizer::new().classify(&k).gesture, Gesture::OpenPalm);
+    }
+
+    #[test]
+    fn fist() {
+        // 拇指与食指收拢（最大指尖为其余手指）
+        let k = kpts((0.0, 0.0), [(5.0, 0.0), (10.0, 30.0), (20.0, 60.0), (30.0, 90.0), (40.0, 120.0)]);
+        assert_eq!(GestureRecognizer::new().classify(&k).gesture, Gesture::Fist);
+    }
+
+    #[test]
+    fn thumbs_up() {
+        // 拇指伸出，其余收拢
+        let k = kpts((0.0, 0.0), [(200.0, 0.0), (10.0, 5.0), (10.0, 10.0), (10.0, 15.0), (10.0, 20.0)]);
+        assert_eq!(GestureRecognizer::new().classify(&k).gesture, Gesture::ThumbsUp);
+    }
+
+    #[test]
+    fn pointing() {
+        // 仅食指伸出
+        let k = kpts((0.0, 0.0), [(10.0, 0.0), (200.0, 0.0), (10.0, 10.0), (10.0, 15.0), (10.0, 20.0)]);
+        assert_eq!(GestureRecognizer::new().classify(&k).gesture, Gesture::Pointing);
+    }
+
+    #[test]
+    fn v_sign() {
+        // 食指 + 中指伸出
+        let k = kpts((0.0, 0.0), [(10.0, 0.0), (200.0, 0.0), (200.0, 50.0), (10.0, 15.0), (10.0, 20.0)]);
+        assert_eq!(GestureRecognizer::new().classify(&k).gesture, Gesture::VSign);
+    }
+
+    #[test]
+    fn ok_gesture() {
+        // 拇指与食指成圈（靠近），其余三指伸出
+        let k = kpts((0.0, 0.0), [(20.0, 20.0), (25.0, 25.0), (200.0, 0.0), (200.0, 50.0), (200.0, 100.0)]);
+        assert_eq!(GestureRecognizer::new().classify(&k).gesture, Gesture::Ok);
+    }
 }

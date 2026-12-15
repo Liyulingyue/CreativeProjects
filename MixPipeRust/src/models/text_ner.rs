@@ -235,3 +235,60 @@ fn push_entity(
     let entity_text = text.get(start..end).unwrap_or("").to_string();
     entities.push(Entity { text: entity_text, label, start, end });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_bio, Entity};
+    use tokenizers::Offsets;
+
+    #[test]
+    fn decode_bio_single_entity() {
+        // "Barack Obama" → B-PER, I-PER
+        let labels = vec![0, 1, 2, 0]; // O, B-PER, I-PER, O
+        let offsets: Vec<Offsets> = vec![(0, 0), (0, 6), (7, 12), (0, 0)];
+        let entities = decode_bio(&labels, &offsets, "Barack Obama");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].label, "PER");
+        assert_eq!(entities[0].text, "Barack Obama");
+        assert_eq!(entities[0].start, 0);
+        assert_eq!(entities[0].end, 12);
+    }
+
+    #[test]
+    fn decode_bio_multiple_entities() {
+        // "Apple Google" → B-ORG, O, B-ORG（Apple=0..5, 空格=5..6, Google=6..12）
+        let labels = vec![0, 3, 0, 3, 0];
+        let offsets: Vec<Offsets> = vec![(0, 0), (0, 5), (5, 6), (6, 12), (0, 0)];
+        let entities = decode_bio(&labels, &offsets, "Apple Google");
+        assert_eq!(entities.len(), 2);
+        assert_eq!(entities[0].label, "ORG");
+        assert_eq!(entities[0].text, "Apple");
+        assert_eq!(entities[1].label, "ORG");
+        assert_eq!(entities[1].text, "Google");
+    }
+
+    #[test]
+    fn decode_bio_no_entities() {
+        let labels = vec![0, 0, 0];
+        let offsets: Vec<Offsets> = vec![(0, 0), (0, 3), (3, 6)];
+        let entities = decode_bio(&labels, &offsets, "hello world");
+        assert!(entities.is_empty());
+    }
+
+    #[test]
+    fn decode_bio_i_without_b_starts_entity() {
+        // 孤立 I-PER 应作为实体起点
+        let labels = vec![0, 2, 0];
+        let offsets: Vec<Offsets> = vec![(0, 0), (0, 5), (5, 10)];
+        let entities = decode_bio(&labels, &offsets, "Obama was here");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].label, "PER");
+    }
+
+    #[test]
+    fn entity_serde() {
+        let e = Entity { text: "x".into(), label: "PER".into(), start: 0, end: 1 };
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.contains("\"label\":\"PER\""));
+    }
+}
