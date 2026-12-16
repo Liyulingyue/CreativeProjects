@@ -24,6 +24,7 @@
 - [头发分割 (HairSegmenter)](#头发分割-hairsegmenter)
 - [深度估计 (DepthEstimator)](#深度估计-depthestimator)
 - [语言识别 (LanguageIdentifier)](#语言识别-languageidentifier)
+- [人脸 Blendshape (FaceBlendshapes)](#人脸-blendshape-faceblendshapes)
 - [流水线 (Pipeline / HandPipeline)](#流水线-pipeline--handpipeline)
 - [数据类型](#数据类型)
 - [图像处理 (Processors)](#图像处理-processors)
@@ -136,11 +137,12 @@ pub enum PretrainedModel {
     HairSegmenter,              // SegFormer 人脸解析（含头发）
     DepthEstimator,             // MiDaS 小模型 深度估计
     LanguageIdentifier,         // XLM-RoBERTa 语言识别
+    FaceBlendshapesModel,       // ARKit 人脸 blendshape（ResNet-18，51 表情系数）
 }
 ```
 
 **模型类型分类**（`PretrainedModel::model_type() -> ModelType`）：
-`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language`。
+`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language / Blendshape`。
 
 ### 获取模型路径
 
@@ -787,6 +789,34 @@ impl LanguageIdentifier {
 
 ---
 
+## 人脸 Blendshape (FaceBlendshapes)
+
+```rust
+pub struct BlendshapeItem {
+    pub name: String,   // ARKit blendshape 名称
+    pub value: f32,     // 表情系数 0~1
+}
+
+pub struct FaceBlendshapesResult {
+    pub blendshapes: Vec<BlendshapeItem>,  // 51 个 ARKit blendshape
+    pub aus: Vec<f32>,                      // 27 个 Facial Action Unit
+}
+
+impl FaceBlendshapes {
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::FaceBlendshapesModel
+    pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<FaceBlendshapesResult>
+}
+```
+
+- **预处理**：resize 224×224 + ImageNet 归一化，输入人脸裁剪图
+- **输出**：51 个 ARKit blendshape（表情系数）+ 27 个 Action Unit
+- **Node**：结果存入 `frame.meta.custom["face_blendshapes"]`
+- **补齐**：MediaPipe Holistic Landmarker 的 face blendshapes 部分
+
+---
+
 ## 流水线 (Pipeline / HandPipeline)
 
 ### Detector 枚举
@@ -1028,6 +1058,8 @@ use mixpipe::{
     OcrDet, OcrRec, HairSegmenter, DepthEstimator,
     // 文本模态（原生）
     TextEmbedder, TextClassifier, TextNer, LanguageIdentifier,
+    // 人脸 blendshape
+    FaceBlendshapes, FaceBlendshapesResult, BlendshapeItem,
     // 流水线
     Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder,
     // 模型管理
@@ -1066,6 +1098,7 @@ use mixpipe::prelude::*;
 | `HairSegmenter` | SegFormer 人脸解析 | `hair_mask` | 原生 |
 | `DepthEstimator` | MiDaS small | `depth` | 原生 |
 | `LanguageIdentifier` | XLM-RoBERTa | `language` | 原生 |
+| `FaceBlendshapes` | ARKit blendshape（ResNet-18）| `face_blendshapes` | 原生 |
 | `Blur` | 高斯模糊（无模型） | 同帧 | 全目标 |
 | `Sharpener` | 拉普拉斯锐化（无模型） | 同帧 | 全目标 |
 | `Vignetting` | 暗角（无模型） | 同帧 | 全目标 |

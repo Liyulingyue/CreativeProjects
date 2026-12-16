@@ -35,6 +35,7 @@
 | 头发分割 | SegFormer 人脸解析 | ✅（HairSegmenter Node，19 类，对齐 MediaPipe Hair Segmenter） |
 | 深度估计 | MiDaS small | ✅（DepthEstimator Node，对齐 MediaPipe Image Depth Estimator） |
 | 语言识别 | XLM-RoBERTa | ✅（LanguageIdentifier Node，20 类，对齐 MediaPipe Language Identifier） |
+| 人脸 Blendshape | ARKit blendshape（ResNet-18）| ✅（FaceBlendshapes Node，51 表情系数 + 27 AU，补齐 Holistic 的 blendshapes） |
 | 图像增强 | 纯 CPU 算子 | ✅（Blur/Sharpener/Vignetting/Bloom，对齐 MediaPipe Image Processor） |
 
 ### 已具备的框架能力

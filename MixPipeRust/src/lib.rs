@@ -12,7 +12,7 @@ pub mod wasm;
 
 pub use pipeline::{Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder, Detector, PoseModel};
 pub use processors::{Resize, Normalize, ColorConvert, Blur, Sharpener, Vignetting, Bloom};
-pub use models::{AnimalLandmarker, Classifier, Classification, ClipEmbedder, DepthEstimator, Embedder, Gesture, GestureRecognizer, GestureResult, HairSegmenter, MediaPipeFaceDetection, MediaPipeFaceLandmark, MoveNet, MoveNetVariant, OcrDet, OcrRec, RtmDet, RtmPose, Segmenter, Stylizer, Detection, Keypoint};
+pub use models::{AnimalLandmarker, BlendshapeItem, Classifier, Classification, ClipEmbedder, DepthEstimator, Embedder, FaceBlendshapes, FaceBlendshapesResult, Gesture, GestureRecognizer, GestureResult, HairSegmenter, MediaPipeFaceDetection, MediaPipeFaceLandmark, MoveNet, MoveNetVariant, OcrDet, OcrRec, RtmDet, RtmPose, Segmenter, Stylizer, Detection, Keypoint};
 
 /// 文本嵌入器/分类器/NER/语言识别依赖 tokenizers（原生专用），Web/WASM 不提供。
 #[cfg(not(target_arch = "wasm32"))]

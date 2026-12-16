@@ -27,6 +27,9 @@
 #### 语言识别（对标 MediaPipe Language Identifier）
 - `LanguageIdentifier`（XLM-RoBERTa，20 类）：分词 → ONNX → softmax → top-1 语言。
 
+#### 人脸 Blendshape（补齐 MediaPipe Holistic 的 blendshapes 部分）
+- `FaceBlendshapes`（ARKit blendshape，ResNet-18）：resize 224×224 + ImageNet 归一化，输出 51 个 ARKit 表情系数 + 27 个 Action Unit。模型经外部数据引用修补后可直接加载。
+
 #### 模型与 Hub
 - `PretrainedModel` 新增 5 个变体（OcrDet/OcrRec/HairSegmenter/DepthEstimator/LanguageIdentifier）与对应 `ModelType`。
 - `download_if_missing` 补全新模型与辅助文件（`ppocr_dict.txt`、`lang_tokenizer.json`）映射。

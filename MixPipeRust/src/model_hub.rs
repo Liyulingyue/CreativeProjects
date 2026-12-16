@@ -21,6 +21,7 @@ pub enum ModelType {
     Hair,
     Depth,
     Language,
+    Blendshape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,7 @@ pub enum PretrainedModel {
     HairSegmenter,     // SegFormer 人脸解析（含头发）
     DepthEstimator,    // MiDaS 小模型 深度估计
     LanguageIdentifier, // XLM-RoBERTa 语言识别
+    FaceBlendshapesModel, // ARKit 人脸 blendshape（ResNet-18，51 表情系数）
 }
 
 impl PretrainedModel {
@@ -90,6 +92,7 @@ impl PretrainedModel {
             PretrainedModel::HairSegmenter => ModelType::Hair,
             PretrainedModel::DepthEstimator => ModelType::Depth,
             PretrainedModel::LanguageIdentifier => ModelType::Language,
+            PretrainedModel::FaceBlendshapesModel => ModelType::Blendshape,
         }
     }
 
@@ -130,6 +133,7 @@ impl PretrainedModel {
             PretrainedModel::HairSegmenter => "hair_seg.onnx",
             PretrainedModel::DepthEstimator => "midas_depth.onnx",
             PretrainedModel::LanguageIdentifier => "lang_detect.onnx",
+            PretrainedModel::FaceBlendshapesModel => "face_blendshapes.onnx",
         }
     }
 

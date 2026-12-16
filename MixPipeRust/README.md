@@ -33,6 +33,7 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | Hair Segmenter | HairSegmenter（SegFormer 人脸解析） | ✅ |
 | Image Depth Estimator | DepthEstimator（MiDaS small） | ✅ |
 | Language Identifier | LanguageIdentifier（XLM-RoBERTa，20 类） | ✅ |
+| Face Blendshapes | FaceBlendshapes（ARKit，51 表情系数） | ✅ |
 | Image Processor | Blur / Sharpener / Vignetting / Bloom | ✅ |
 
 > 3D 手部姿态、检测细化为路线图自设进阶项，非 MediaPipe 标准任务。
