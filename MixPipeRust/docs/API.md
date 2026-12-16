@@ -26,6 +26,7 @@
 - [语言识别 (LanguageIdentifier)](#语言识别-languageidentifier)
 - [人脸 Blendshape (FaceBlendshapes)](#人脸-blendshape-faceblendshapes)
 - [音频模态 (AudioClassifier / AudioEmbedder)](#音频模态-audioclassifier--audioembedder)
+- [文本摘要 (TextSummarizer)](#文本摘要-textsummarizer)
 - [流水线 (Pipeline / HandPipeline)](#流水线-pipeline--handpipeline)
 - [数据类型](#数据类型)
 - [图像处理 (Processors)](#图像处理-processors)
@@ -142,11 +143,12 @@ pub enum PretrainedModel {
     // 阶段六：音频模态
     AudioClassifierModel,       // YAMNet 音频分类（521 类）
     AudioEmbedderModel,         // YAMNet 音频嵌入（1024 维）
+    TextSummarizerModel,        // T5-small 文本摘要（seq2seq 生成）
 }
 ```
 
 **模型类型分类**（`PretrainedModel::model_type() -> ModelType`）：
-`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language / Blendshape / Audio`。
+`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language / Blendshape / Audio / Summarizer`。
 
 ### 获取模型路径
 
@@ -857,6 +859,24 @@ impl AudioEmbedder {
 
 ---
 
+## 文本摘要 (TextSummarizer)
+
+```rust
+impl TextSummarizer {
+    pub fn from_file<P: AsRef<Path>>(enc_path: P, dec_path: P, tokenizer_path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::TextSummarizerModel；编码器/解码器/分词器自动下载
+    pub fn with_max_new_tokens(mut self, n: usize) -> Self
+    pub fn infer(&self, text: &str) -> Result<String>
+}
+```
+
+- **流程**：分词（`summarize:` 前缀）→ 编码器 ONNX → 解码器自回归生成（逐 token argmax，遇 EOS 终止）→ 解码为摘要
+- **Node**：输入 `FrameData::Text`，结果存入 `frame.meta.custom["summary"]`
+- **对标**：MediaPipe Text Summarizer
+
+---
+
 ## 流水线 (Pipeline / HandPipeline)
 
 ### Detector 枚举
@@ -1102,6 +1122,8 @@ use mixpipe::{
     FaceBlendshapes, FaceBlendshapesResult, BlendshapeItem,
     // 音频模态
     AudioClassifier, AudioEmbedder,
+    // 文本摘要
+    TextSummarizer,
     // 流水线
     Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder,
     // 模型管理
@@ -1143,6 +1165,7 @@ use mixpipe::prelude::*;
 | `FaceBlendshapes` | ARKit blendshape（ResNet-18）| `face_blendshapes` | 原生 |
 | `AudioClassifier` | YAMNet（521 类）| `classifications` | 原生 |
 | `AudioEmbedder` | YAMNet（1024 维）| `embedding` | 原生 |
+| `TextSummarizer` | T5-small（seq2seq 生成）| `summary` | 原生 |
 | `Blur` | 高斯模糊（无模型） | 同帧 | 全目标 |
 | `Sharpener` | 拉普拉斯锐化（无模型） | 同帧 | 全目标 |
 | `Vignetting` | 暗角（无模型） | 同帧 | 全目标 |

@@ -38,6 +38,7 @@
 | 人脸 Blendshape | ARKit blendshape（ResNet-18）| ✅（FaceBlendshapes Node，51 表情系数 + 27 AU，补齐 Holistic 的 blendshapes） |
 | 音频分类 | YAMNet（521 类）| ✅（AudioClassifier Node，对齐 MediaPipe Audio Classifier） |
 | 音频嵌入 | YAMNet（1024 维）| ✅（AudioEmbedder Node，对齐 MediaPipe Audio Embedder） |
+| 文本摘要 | T5-small booksum | ✅（TextSummarizer Node，seq2seq 自回归生成，对齐 MediaPipe Text Summarizer） |
 | 图像增强 | 纯 CPU 算子 | ✅（Blur/Sharpener/Vignetting/Bloom，对齐 MediaPipe Image Processor） |
 
 ### 已具备的框架能力

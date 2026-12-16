@@ -35,6 +35,10 @@
 - `AudioEmbedder`（YAMNet，1024 维嵌入）：输入 1D 音频波形，逐帧 1024 维嵌入帧间平均。
 - 两个 Node 共用 `yamnet.onnx`（平替 MediaPipe 的 .tflite 音频模型），开启音频模态。
 
+#### 文本摘要（对标 MediaPipe Text Summarizer）
+- `TextSummarizer`（T5-small booksum，Optimum ONNX）：分词（`summarize:` 前缀）→ 编码器 → 解码器自回归生成（逐 token argmax，遇 EOS 终止）→ 摘要文本。
+- 注：`onnx-community/Text-Summarizer-t5-small-ONNX` 导出的 encoder 产生 NaN，改用 `WiseIntelligence/cnicu-t5-small-booksum-Optimum-ONNX` 平替，encoder 输出正常、e2e 验证生成真实摘要。
+
 #### 模型与 Hub
 - `PretrainedModel` 新增 5 个变体（OcrDet/OcrRec/HairSegmenter/DepthEstimator/LanguageIdentifier）与对应 `ModelType`。
 - `download_if_missing` 补全新模型与辅助文件（`ppocr_dict.txt`、`lang_tokenizer.json`）映射。

@@ -16,7 +16,7 @@ pub use models::{AnimalLandmarker, AudioClassifier, AudioEmbedder, BlendshapeIte
 
 /// 文本嵌入器/分类器/NER/语言识别依赖 tokenizers（原生专用），Web/WASM 不提供。
 #[cfg(not(target_arch = "wasm32"))]
-pub use models::{Entity, LanguageIdentifier, LanguageResult, TextEmbedder, TextClassifier, TextNer};
+pub use models::{Entity, LanguageIdentifier, LanguageResult, TextEmbedder, TextClassifier, TextNer, TextSummarizer};
 pub use node::{Node, Frame, FrameMeta, FrameData, ImageData, AudioData, TextData, VideoData, MediaType, PixelFormat, NodeError, Result, Person};
 pub use model_hub::{PretrainedModel, download_model, download_model_blocking, get_model_path, get_cache_dir};
 pub use visualizer::Visualizer;

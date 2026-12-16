@@ -22,6 +22,8 @@ pub mod text_classifier;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod text_ner;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod text_summarizer;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod language;
 
 pub use animal_landmark::AnimalLandmarker;
@@ -47,6 +49,8 @@ pub use text_embedder::TextEmbedder;
 pub use text_classifier::TextClassifier;
 #[cfg(not(target_arch = "wasm32"))]
 pub use text_ner::{Entity, TextNer};
+#[cfg(not(target_arch = "wasm32"))]
+pub use text_summarizer::TextSummarizer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use language::{LanguageIdentifier, LanguageResult};
 pub use crate::node::{Detection, Keypoint, Node};

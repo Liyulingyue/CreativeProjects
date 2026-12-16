@@ -23,6 +23,7 @@ pub enum ModelType {
     Language,
     Blendshape,
     Audio,
+    Summarizer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub enum PretrainedModel {
     // 阶段六：音频模态
     AudioClassifierModel, // YAMNet 音频分类（521 类）
     AudioEmbedderModel,   // YAMNet 音频嵌入（1024 维）
+    TextSummarizerModel,  // T5-small 文本摘要（seq2seq 生成）
 }
 
 impl PretrainedModel {
@@ -98,6 +100,7 @@ impl PretrainedModel {
             PretrainedModel::LanguageIdentifier => ModelType::Language,
             PretrainedModel::FaceBlendshapesModel => ModelType::Blendshape,
             PretrainedModel::AudioClassifierModel | PretrainedModel::AudioEmbedderModel => ModelType::Audio,
+            PretrainedModel::TextSummarizerModel => ModelType::Summarizer,
         }
     }
 
@@ -140,6 +143,7 @@ impl PretrainedModel {
             PretrainedModel::LanguageIdentifier => "lang_detect.onnx",
             PretrainedModel::FaceBlendshapesModel => "face_blendshapes.onnx",
             PretrainedModel::AudioClassifierModel | PretrainedModel::AudioEmbedderModel => "yamnet.onnx",
+            PretrainedModel::TextSummarizerModel => "text_sum_enc.onnx",
         }
     }
 
