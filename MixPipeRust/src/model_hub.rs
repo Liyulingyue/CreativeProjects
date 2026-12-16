@@ -22,6 +22,7 @@ pub enum ModelType {
     Depth,
     Language,
     Blendshape,
+    Audio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,9 @@ pub enum PretrainedModel {
     DepthEstimator,    // MiDaS 小模型 深度估计
     LanguageIdentifier, // XLM-RoBERTa 语言识别
     FaceBlendshapesModel, // ARKit 人脸 blendshape（ResNet-18，51 表情系数）
+    // 阶段六：音频模态
+    AudioClassifierModel, // YAMNet 音频分类（521 类）
+    AudioEmbedderModel,   // YAMNet 音频嵌入（1024 维）
 }
 
 impl PretrainedModel {
@@ -93,6 +97,7 @@ impl PretrainedModel {
             PretrainedModel::DepthEstimator => ModelType::Depth,
             PretrainedModel::LanguageIdentifier => ModelType::Language,
             PretrainedModel::FaceBlendshapesModel => ModelType::Blendshape,
+            PretrainedModel::AudioClassifierModel | PretrainedModel::AudioEmbedderModel => ModelType::Audio,
         }
     }
 
@@ -134,6 +139,7 @@ impl PretrainedModel {
             PretrainedModel::DepthEstimator => "midas_depth.onnx",
             PretrainedModel::LanguageIdentifier => "lang_detect.onnx",
             PretrainedModel::FaceBlendshapesModel => "face_blendshapes.onnx",
+            PretrainedModel::AudioClassifierModel | PretrainedModel::AudioEmbedderModel => "yamnet.onnx",
         }
     }
 

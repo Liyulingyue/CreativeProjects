@@ -25,6 +25,7 @@
 - [深度估计 (DepthEstimator)](#深度估计-depthestimator)
 - [语言识别 (LanguageIdentifier)](#语言识别-languageidentifier)
 - [人脸 Blendshape (FaceBlendshapes)](#人脸-blendshape-faceblendshapes)
+- [音频模态 (AudioClassifier / AudioEmbedder)](#音频模态-audioclassifier--audioembedder)
 - [流水线 (Pipeline / HandPipeline)](#流水线-pipeline--handpipeline)
 - [数据类型](#数据类型)
 - [图像处理 (Processors)](#图像处理-processors)
@@ -138,11 +139,14 @@ pub enum PretrainedModel {
     DepthEstimator,             // MiDaS 小模型 深度估计
     LanguageIdentifier,         // XLM-RoBERTa 语言识别
     FaceBlendshapesModel,       // ARKit 人脸 blendshape（ResNet-18，51 表情系数）
+    // 阶段六：音频模态
+    AudioClassifierModel,       // YAMNet 音频分类（521 类）
+    AudioEmbedderModel,         // YAMNet 音频嵌入（1024 维）
 }
 ```
 
 **模型类型分类**（`PretrainedModel::model_type() -> ModelType`）：
-`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language / Blendshape`。
+`RtmDet / RtmPose / MoveNet / MediaPipeFace / Classifier / Segmenter / Embedder / Stylizer / Animal / TextEmbedder / Ner / Ocr / Hair / Depth / Language / Blendshape / Audio`。
 
 ### 获取模型路径
 
@@ -817,6 +821,42 @@ impl FaceBlendshapes {
 
 ---
 
+## 音频模态 (AudioClassifier / AudioEmbedder)
+
+> 音频模态依赖 YAMNet ONNX，原生专用。输入 1D 音频波形（`Vec<f32>`，`[-1,1]`，16kHz 单声道）。
+
+### AudioClassifier（YAMNet，521 类音频事件）
+
+```rust
+impl AudioClassifier {
+    pub fn from_file<P: AsRef<Path>>(onnx_path: P, class_map_path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::AudioClassifierModel；类别映射 yamnet_class_map.csv 自动下载
+    pub fn infer(&self, samples: &[f32]) -> Result<Vec<Classification>>
+}
+```
+
+- **流程**：1D 波形 → ONNX → 逐帧 521 类概率 → 帧间平均 → top-5
+- **Node**：输入 `FrameData::Audio`，结果存入 `frame.meta.custom["classifications"]`
+
+### AudioEmbedder（YAMNet，1024 维嵌入）
+
+```rust
+impl AudioEmbedder {
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self>
+    pub fn from_pretrained(model: PretrainedModel) -> Result<Self>
+    // model: PretrainedModel::AudioEmbedderModel
+    pub fn infer(&self, samples: &[f32]) -> Result<Vec<f32>>
+}
+```
+
+- **流程**：1D 波形 → ONNX → 逐帧 1024 维嵌入 → 帧间平均
+- **Node**：输入 `FrameData::Audio`，结果存入 `frame.meta.custom["embedding"]`
+
+**注**：分类器与嵌入器共用同一 YAMNet 模型（`yamnet.onnx`），分别取不同输出。
+
+---
+
 ## 流水线 (Pipeline / HandPipeline)
 
 ### Detector 枚举
@@ -1060,6 +1100,8 @@ use mixpipe::{
     TextEmbedder, TextClassifier, TextNer, LanguageIdentifier,
     // 人脸 blendshape
     FaceBlendshapes, FaceBlendshapesResult, BlendshapeItem,
+    // 音频模态
+    AudioClassifier, AudioEmbedder,
     // 流水线
     Pipeline, PipelineBuilder, HandPipeline, HandPipelineBuilder,
     // 模型管理
@@ -1099,6 +1141,8 @@ use mixpipe::prelude::*;
 | `DepthEstimator` | MiDaS small | `depth` | 原生 |
 | `LanguageIdentifier` | XLM-RoBERTa | `language` | 原生 |
 | `FaceBlendshapes` | ARKit blendshape（ResNet-18）| `face_blendshapes` | 原生 |
+| `AudioClassifier` | YAMNet（521 类）| `classifications` | 原生 |
+| `AudioEmbedder` | YAMNet（1024 维）| `embedding` | 原生 |
 | `Blur` | 高斯模糊（无模型） | 同帧 | 全目标 |
 | `Sharpener` | 拉普拉斯锐化（无模型） | 同帧 | 全目标 |
 | `Vignetting` | 暗角（无模型） | 同帧 | 全目标 |

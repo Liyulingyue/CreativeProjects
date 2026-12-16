@@ -573,6 +573,7 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         | "lang_tokenizer.json"
         | "ppocr_dict.txt"
         | "face_blendshapes.onnx.data"
+        | "yamnet_class_map.csv"
         | "u2net.onnx.data" => true,
         _ => false,
     };
@@ -613,6 +614,7 @@ pub fn download_if_missing(path: &Path) -> Result<()> {
         "midas_depth.onnx" => PretrainedModel::DepthEstimator,
         "lang_detect.onnx" => PretrainedModel::LanguageIdentifier,
         "face_blendshapes.onnx" => PretrainedModel::FaceBlendshapesModel,
+        "yamnet.onnx" => PretrainedModel::AudioClassifierModel,
         _ => {
             return Err(NodeError::Model(format!(
                 "cannot auto-download unknown model file: {}",

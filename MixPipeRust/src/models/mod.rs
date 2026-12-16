@@ -1,4 +1,5 @@
 pub mod animal_landmark;
+pub mod audio;
 pub mod classifier;
 pub mod depth;
 pub mod embedder;
@@ -24,6 +25,7 @@ pub mod text_ner;
 pub mod language;
 
 pub use animal_landmark::AnimalLandmarker;
+pub use audio::{AudioClassifier, AudioEmbedder};
 pub use classifier::{Classifier, Classification};
 pub use depth::DepthEstimator;
 pub use embedder::{ClipEmbedder, Embedder};

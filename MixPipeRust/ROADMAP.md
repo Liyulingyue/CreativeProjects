@@ -36,6 +36,8 @@
 | 深度估计 | MiDaS small | ✅（DepthEstimator Node，对齐 MediaPipe Image Depth Estimator） |
 | 语言识别 | XLM-RoBERTa | ✅（LanguageIdentifier Node，20 类，对齐 MediaPipe Language Identifier） |
 | 人脸 Blendshape | ARKit blendshape（ResNet-18）| ✅（FaceBlendshapes Node，51 表情系数 + 27 AU，补齐 Holistic 的 blendshapes） |
+| 音频分类 | YAMNet（521 类）| ✅（AudioClassifier Node，对齐 MediaPipe Audio Classifier） |
+| 音频嵌入 | YAMNet（1024 维）| ✅（AudioEmbedder Node，对齐 MediaPipe Audio Embedder） |
 | 图像增强 | 纯 CPU 算子 | ✅（Blur/Sharpener/Vignetting/Bloom，对齐 MediaPipe Image Processor） |
 
 ### 已具备的框架能力

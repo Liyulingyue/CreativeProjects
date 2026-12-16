@@ -30,6 +30,11 @@
 #### 人脸 Blendshape（补齐 MediaPipe Holistic 的 blendshapes 部分）
 - `FaceBlendshapes`（ARKit blendshape，ResNet-18）：resize 224×224 + ImageNet 归一化，输出 51 个 ARKit 表情系数 + 27 个 Action Unit。模型经外部数据引用修补后可直接加载。
 
+#### 音频模态（对标 MediaPipe Audio Classifier / Embedder）
+- `AudioClassifier`（YAMNet，521 类音频事件）：输入 1D 音频波形，逐帧 521 类概率帧间平均取 top-5，类别名来自 `yamnet_class_map.csv`。
+- `AudioEmbedder`（YAMNet，1024 维嵌入）：输入 1D 音频波形，逐帧 1024 维嵌入帧间平均。
+- 两个 Node 共用 `yamnet.onnx`（平替 MediaPipe 的 .tflite 音频模型），开启音频模态。
+
 #### 模型与 Hub
 - `PretrainedModel` 新增 5 个变体（OcrDet/OcrRec/HairSegmenter/DepthEstimator/LanguageIdentifier）与对应 `ModelType`。
 - `download_if_missing` 补全新模型与辅助文件（`ppocr_dict.txt`、`lang_tokenizer.json`）映射。

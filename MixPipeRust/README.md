@@ -34,6 +34,8 @@ MixPipeRust 对标 [MediaPipe Tasks](https://ai.google.dev/edge/mediapipe/soluti
 | Image Depth Estimator | DepthEstimator（MiDaS small） | ✅ |
 | Language Identifier | LanguageIdentifier（XLM-RoBERTa，20 类） | ✅ |
 | Face Blendshapes | FaceBlendshapes（ARKit，51 表情系数） | ✅ |
+| Audio Classifier | AudioClassifier（YAMNet，521 类） | ✅ |
+| Audio Embedder | AudioEmbedder（YAMNet，1024 维） | ✅ |
 | Image Processor | Blur / Sharpener / Vignetting / Bloom | ✅ |
 
 > 3D 手部姿态、检测细化为路线图自设进阶项，非 MediaPipe 标准任务。
