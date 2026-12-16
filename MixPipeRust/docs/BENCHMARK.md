@@ -106,3 +106,31 @@ RtmDetTiny（多类检测，85 ms）、AnimalLandmarker（18 ms）、文本分�
 - 以上均为 **CPU 推理**结果。当前参考机器无 GPU；若启用 ort CUDA EP（GPU 后端），重模型（FaceStylizer、U2Net、ClipViTB32Embed 等）预计有数量级提升，轻量模型提升相对有限。
 - 耗时与输入分辨率、文本长度、CPU 负载相关，本数据为特定输入下的参考值，实际以复跑为准。
 - 模型加载时间未计入（仅计推理）；首次加载含 ONNX Runtime 初始化与图优化，耗时较长，建议常驻复用。
+
+---
+
+## MediaPipe 对比
+
+为评估与 MediaPipe 的推理效率差距，在**同一台机器、同一张输入图**（`testdata/person1.jpg`，1280×1939）上实测 MediaPipe Tasks（Python 1.4.0，CPU 后端），每个任务预热 1 次后 5 次平均。复跑：`.venv/bin/python tools/benchmark_mediapipe.py`。
+
+### 对比结果
+
+| 任务 | MixPipeRust（ms/次） | MediaPipe（ms/次） | 说明 |
+|------|------------:|------------:|------|
+| Face Detection | 5.18 | 6.02 | **同款模型**（MediaPipe blaze_face 转 ONNX），ONNX Runtime 略快于 MediaPipe TFLite |
+| Face Landmarker | 2.59 | 2.08 | **同款模型**（468 点），两者接近，MediaPipe 微快 |
+| Hand Landmarker | 17.72 | 10.30 | 不同模型（RtmPose-Hand vs MediaPipe hand_landmarker），MediaPipe 更快 |
+| Pose Landmarker | 4.82 / 16.81 | 12.37 | 不同模型（RtmPose-Body/WholeBody vs MediaPipe pose_landmarker_lite），Body 档更快、WholeBody 略慢 |
+| Object Detector | 85.28 | 28.93 | 不同模型（RtmDet-Tiny 多类 vs MediaPipe efficientdet_lite0），MediaPipe 明显更快 |
+
+### 对比结论
+
+- **同模型任务（Face Detection / Face Landmarker）**：MixPipeRust 用 ONNX Runtime 跑 MediaPipe 同款模型，耗时与 MediaPipe 原生 TFLite 运行时**基本持平**（差距 < 1 ms），说明 ONNX Runtime 在同模型上性能与 MediaPipe 相当。
+- **不同模型任务（Hand / Pose / Object）**：模型架构与规模不同，耗时差异主要来自模型本身，非运行时。RtmDet-Tiny（多类、较大）比 MediaPipe efficientdet_lite0 慢；RtmPose 系列与 MediaPipe 姿态模型相当。
+- **总体**：在 CPU 上，MixPipeRust 与 MediaPipe 同任务耗时处于同一量级，核心轻量任务（人脸检测/关键点）性能对齐；重任务的差异来自模型选型而非框架开销。
+
+### 对比口径说明
+
+- 两者均为**任务级**耗时（含各自预处理 + 推理 + 后处理），同输入图、同机器、同 5 次平均。
+- Face Detection / Face Landmarker 为同模型对比（仅运行时不同）；其余为不同模型的任务级对比。
+- MediaPipe 数据由 Python MediaPipe Tasks API 实测，未含模型加载时间。
