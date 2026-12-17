@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,7 @@ pub struct RtmPose {
 }
 
 impl RtmPose {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -27,6 +29,7 @@ impl RtmPose {
         Ok(Self { session: Arc::new(Mutex::new(session)), input_h, input_w })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -39,6 +42,7 @@ impl RtmPose {
         Self::from_file(&path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Keypoint>> {
         let (blob, scale, left, top, new_w, new_h) = preprocess_rtmpose(pixels, width, height, self.input_h, self.input_w);
 
@@ -85,6 +89,7 @@ impl Clone for RtmPose {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for RtmPose {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {
@@ -115,7 +120,7 @@ impl Node for RtmPose {
     }
 }
 
-fn preprocess_rtmpose(
+pub(crate) fn preprocess_rtmpose(
     pixels: &[u8],
     width: u32,
     height: u32,
@@ -170,7 +175,7 @@ fn preprocess_rtmpose(
     (blob, scale, left as i32, top as i32, new_w, new_h)
 }
 
-fn decode_simcc(
+pub(crate) fn decode_simcc(
     simcc_x: &ndarray::ArrayView<'_, f32, ndarray::IxDyn>,
     simcc_y: &ndarray::ArrayView<'_, f32, ndarray::IxDyn>,
     _orig_h: f32,
@@ -223,4 +228,61 @@ fn peak(h: &[f32]) -> (usize, f32) {
         }
     }
     (mi, mv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_simcc, peak};
+    use crate::node::Keypoint;
+    use ndarray::Array;
+
+    #[test]
+    fn peak_finds_max() {
+        let h = [0.1, 0.9, 0.3, 0.5];
+        assert_eq!(peak(&h), (1, 0.9));
+    }
+
+    #[test]
+    fn peak_single_element() {
+        let h = [0.7f32];
+        assert_eq!(peak(&h), (0, 0.7));
+    }
+
+    #[test]
+    fn peak_handles_negatives() {
+        let h = [-0.5, -0.2, -0.9];
+        assert_eq!(peak(&h), (1, -0.2));
+    }
+
+    #[test]
+    fn decode_simcc_basic() {
+        // 1 关键点，2-bin 热图：x 峰在 idx1，y 峰在 idx0
+        let sx = Array::from_shape_vec((1, 1, 2), vec![0.1, 0.9]).unwrap().into_dyn();
+        let sy = Array::from_shape_vec((1, 1, 2), vec![0.9, 0.1]).unwrap().into_dyn();
+        let kpts = decode_simcc(&sx.view(), &sy.view(), 100.0, 100.0, 256.0, 256.0, 0, 0, 0, 0, 1.0);
+        assert_eq!(kpts.len(), 1);
+        // x_padded = 1/2*256 = 128；y_padded = 0
+        assert_eq!(kpts[0].x, 128.0);
+        assert_eq!(kpts[0].y, 0.0);
+        // conf = sqrt(0.9 * 0.9) = 0.9
+        assert!((kpts[0].confidence - 0.9).abs() < 1e-4);
+    }
+
+    #[test]
+    fn decode_simcc_offset_and_scale() {
+        // 2 关键点，3-bin 热图，带 left/top 偏移与 scale
+        let sx = Array::from_shape_vec((1, 2, 3), vec![0.1, 0.2, 0.7, 0.3, 0.5, 0.2]).unwrap().into_dyn();
+        let sy = Array::from_shape_vec((1, 2, 3), vec![0.5, 0.3, 0.2, 0.1, 0.8, 0.1]).unwrap().into_dyn();
+        let kpts = decode_simcc(&sx.view(), &sy.view(), 200.0, 200.0, 256.0, 192.0, 20, 10, 0, 0, 0.5);
+        assert_eq!(kpts.len(), 2);
+        // kpt0：x 峰 idx2 → 2/3*192=128 → 128-20=108 → /0.5=216
+        assert_eq!(kpts[0].x, 216.0);
+        // y 峰 idx0 → 0 → 0-10=-10 → /0.5=-20
+        assert_eq!(kpts[0].y, -20.0);
+        assert!((kpts[0].confidence - (0.7f32 * 0.5).sqrt()).abs() < 1e-4);
+        // kpt1：x 峰 idx1 → 1/3*192=64 → 64-20=44 → /0.5=88
+        assert_eq!(kpts[1].x, 88.0);
+        // y 峰 idx1 → 1/3*256=85.333 → -10=75.333 → /0.5=150.667
+        assert!((kpts[1].y - 150.6667).abs() < 0.01);
+    }
 }

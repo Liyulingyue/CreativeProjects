@@ -1,6 +1,11 @@
 use crate::node::{Frame, Node, Result};
 use std::any::Any;
 
+/// 图像增强算子（Blur / Sharpener / Vignetting / Bloom），对标 MediaPipe Image Processor。
+pub mod effects;
+
+pub use effects::{Bloom, Blur, Sharpener, Vignetting};
+
 pub struct Resize {
     _target_width: u32,
     _target_height: u32,

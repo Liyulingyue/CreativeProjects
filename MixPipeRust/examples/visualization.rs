@@ -17,7 +17,10 @@ fn main() -> anyhow::Result<()> {
 
     println!("Pipeline built successfully!\n");
 
-    let img = image::open("your/image/path.jpg")?;
+    let img_path = std::env::args()
+        .nth(1)
+        .expect("用法: cargo run --example visualization -- <图片路径>");
+    let img = image::open(img_path)?;
     let rgb = img.to_rgb8();
     let (w, h) = rgb.dimensions();
     let pixels = rgb.as_raw().to_vec();

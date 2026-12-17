@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ pub struct MoveNet {
 }
 
 impl MoveNet {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P, variant: MoveNetVariant) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -41,6 +43,8 @@ impl MoveNet {
         })
     }
 
+    /// 原生：从本地模型文件加载。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_onnx_path<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_str = path.as_ref().to_string_lossy().to_lowercase();
         let variant = if path_str.contains("multipose") {
@@ -53,6 +57,7 @@ impl MoveNet {
         Self::from_file(path, variant)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Vec<Keypoint>>> {
         let (blob, scale, pad_h, pad_w) =
             preprocess_movenet(pixels, width, height, self.input_h, self.input_w);
@@ -109,6 +114,7 @@ impl Clone for MoveNet {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for MoveNet {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {
@@ -263,5 +269,70 @@ fn decode_movenet(
             }
             persons
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_movenet, MoveNetVariant};
+    use ndarray::Array;
+
+    #[test]
+    fn decode_movenet_single_coordinates() {
+        // shape [1,1,17,3]：[:,:,:,0]=y, [:,:,:,1]=x, [:,:,:,2]=score
+        let mut data = vec![0.0f32; 1 * 1 * 17 * 3];
+        data[0] = 0.5; // y_val k=0
+        data[1] = 0.5; // x_val k=0
+        data[2] = 0.9; // score k=0
+        let out = Array::from_shape_vec((1, 1, 17, 3), data).unwrap().into_dyn();
+        let persons = decode_movenet(
+            &out.view(),
+            MoveNetVariant::SinglePoseLightning,
+            200.0, 200.0, 256.0, 256.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].len(), 17);
+        // x = 0.5*256 - 0 = 128
+        assert!((persons[0][0].x - 128.0).abs() < 1e-4);
+        assert!((persons[0][0].y - 128.0).abs() < 1e-4);
+        assert!((persons[0][0].confidence - 0.9).abs() < 1e-4);
+    }
+
+    #[test]
+    fn decode_movenet_single_clamps() {
+        let mut data = vec![0.0f32; 1 * 1 * 17 * 3];
+        data[1] = 5.0; // x_val 远超原图
+        data[2] = 0.5;
+        let out = Array::from_shape_vec((1, 1, 17, 3), data).unwrap().into_dyn();
+        let persons = decode_movenet(
+            &out.view(),
+            MoveNetVariant::SinglePoseThunder,
+            100.0, 100.0, 256.0, 256.0, 0.0, 0.0, 1.0,
+        );
+        // x = 5.0*256 = 1280 → 钳制到 orig_w = 100
+        assert_eq!(persons[0][0].x, 100.0);
+        assert_eq!(persons[0][0].y, 0.0);
+    }
+
+    #[test]
+    fn decode_movenet_multi_filters_low_score() {
+        // shape [1,6,52]：person 分数在索引 51，关键点在 0..50
+        let mut data = vec![0.0f32; 1 * 6 * 52];
+        data[51] = 0.9; // person 0 分数（高，保留）
+        data[0] = 0.5; // person 0 kpt0 y
+        data[1] = 0.5; // person 0 kpt0 x
+        data[2] = 0.8; // person 0 kpt0 分数
+        data[1 * 52 + 51] = 0.1; // person 1 分数（低，过滤）
+        let out = Array::from_shape_vec((1, 6, 52), data).unwrap().into_dyn();
+        let persons = decode_movenet(
+            &out.view(),
+            MoveNetVariant::MultiPoseLightning,
+            200.0, 200.0, 256.0, 256.0, 0.0, 0.0, 1.0,
+        );
+        // 仅 person 0 过阈值
+        assert_eq!(persons.len(), 1);
+        assert_eq!(persons[0].len(), 17);
+        assert!((persons[0][0].x - 128.0).abs() < 1e-4);
+        assert!((persons[0][0].confidence - 0.8).abs() < 1e-4);
     }
 }
