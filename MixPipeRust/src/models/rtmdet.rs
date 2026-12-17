@@ -1,22 +1,64 @@
+#![allow(unused_imports, dead_code)]
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::node::{Detection, Frame, FrameData, FrameMeta, Node, NodeError, Result};
 
+/// COCO 80 类类别名，与 RTMDet 多类检测模型的输出 label 对齐。
+pub const COCO_CLASSES: [&str; 80] = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush",
+];
+
 pub struct RtmDet {
     session: Arc<Mutex<ort::session::Session>>,
+    score_thresh: f32,
 }
 
 impl RtmDet {
+    /// 默认分数阈值。
+    pub const DEFAULT_SCORE_THRESH: f32 = 0.3;
+
+    /// 原生：从本地模型文件加载（Web/WASM 无文件系统，由浏览器 fetch 加载）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
             .commit_from_file(path.as_ref())
             .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
-        Ok(Self { session: Arc::new(Mutex::new(session)) })
+        Ok(Self {
+            session: Arc::new(Mutex::new(session)),
+            score_thresh: Self::DEFAULT_SCORE_THRESH,
+        })
     }
 
+    /// 设置分数阈值（链式调用），用于在不同场景下调节检测灵敏度。
+    pub fn with_score_threshold(mut self, thresh: f32) -> Self {
+        self.score_thresh = thresh;
+        self
+    }
+
+    /// 返回该 label 对应的 COCO 类别名，越界时返回 "unknown"。
+    pub fn class_name(label: i32) -> &'static str {
+        if (0..COCO_CLASSES.len() as i32).contains(&label) {
+            COCO_CLASSES[label as usize]
+        } else {
+            "unknown"
+        }
+    }
+
+    /// 原生：从预训练模型加载（按需下载到本地缓存）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path = crate::model_hub::get_model_path(model)
             .ok_or_else(|| NodeError::Model("Cannot get model cache path".to_string()))?;
@@ -29,6 +71,8 @@ impl RtmDet {
         Self::from_file(&path)
     }
 
+    /// 原生：同步运行检测（Web/WASM 推理为异步，使用 `Embedder::infer_async` 等模式）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Detection>> {
         let input_size = 640u32;
         let (blob, _scale, left, top, new_w, new_h) = preprocess_rtmdet(pixels, width, height, input_size);
@@ -49,7 +93,6 @@ impl RtmDet {
             .map_err(|e| NodeError::Model(format!("extract labels: {}", e)))?;
 
         let mut detections = Vec::new();
-        let score_thresh = 0.3f32;
 
         for i in 0..dets.shape()[1] {
             let x1 = dets[[0, i, 0]];
@@ -59,7 +102,8 @@ impl RtmDet {
             let score = dets[[0, i, 4]];
             let label = labels[[0, i]] as i32;
 
-            if score > score_thresh && label == 0 {
+            // 多类检测：保留所有过阈值的框，不再限定 person。
+            if score > self.score_thresh {
                 let x1_orig = (x1 - left as f32) / new_w as f32 * width as f32;
                 let y1_orig = (y1 - top as f32) / new_h as f32 * height as f32;
                 let x2_orig = (x2 - left as f32) / new_w as f32 * width as f32;
@@ -79,10 +123,14 @@ impl RtmDet {
 
 impl Clone for RtmDet {
     fn clone(&self) -> Self {
-        Self { session: self.session.clone() }
+        Self {
+            session: self.session.clone(),
+            score_thresh: self.score_thresh,
+        }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for RtmDet {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {
@@ -192,4 +240,52 @@ fn box_iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
     let union = area_a + area_b - inter;
 
     inter / union
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{box_iou, nms};
+    use crate::node::Detection;
+
+    #[test]
+    fn box_iou_identical_is_one() {
+        let a = [0.0, 0.0, 10.0, 10.0];
+        assert!((box_iou(&a, &a) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn box_iou_disjoint_is_zero() {
+        let a = [0.0, 0.0, 10.0, 10.0];
+        let b = [20.0, 20.0, 30.0, 30.0];
+        assert!(box_iou(&a, &b).abs() < 1e-5);
+    }
+
+    #[test]
+    fn box_iou_half_overlap() {
+        // a: [0,0,10,10], b: [5,0,15,10] → 交集 5×10=50，并集 100+100-50=150 → 1/3
+        let a = [0.0, 0.0, 10.0, 10.0];
+        let b = [5.0, 0.0, 15.0, 10.0];
+        assert!((box_iou(&a, &b) - 1.0 / 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nms_keeps_higher_score() {
+        let dets = vec![
+            Detection { bbox: [0.0, 0.0, 10.0, 10.0], score: 0.5, label: 0 },
+            Detection { bbox: [1.0, 1.0, 11.0, 11.0], score: 0.9, label: 0 },
+        ];
+        let kept = nms(dets, 0.5);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].score, 0.9);
+    }
+
+    #[test]
+    fn nms_keeps_disjoint() {
+        let dets = vec![
+            Detection { bbox: [0.0, 0.0, 10.0, 10.0], score: 0.5, label: 0 },
+            Detection { bbox: [50.0, 50.0, 60.0, 60.0], score: 0.4, label: 0 },
+        ];
+        let kept = nms(dets, 0.5);
+        assert_eq!(kept.len(), 2);
+    }
 }

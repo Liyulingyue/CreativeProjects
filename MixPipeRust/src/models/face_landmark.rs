@@ -1,3 +1,4 @@
+#![allow(unused_imports, dead_code)]
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -12,6 +13,7 @@ pub struct MediaPipeFaceLandmark {
 }
 
 impl MediaPipeFaceLandmark {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let session = ort::session::Session::builder()
             .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
@@ -25,6 +27,7 @@ impl MediaPipeFaceLandmark {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_pretrained(model: crate::model_hub::PretrainedModel) -> Result<Self> {
         let path =
             crate::model_hub::get_model_path(model).ok_or_else(|| {
@@ -39,6 +42,7 @@ impl MediaPipeFaceLandmark {
         Self::from_file(&path)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn infer(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Keypoint>> {
         let blob = preprocess_face(pixels, width, height, self.input_h, self.input_w);
 
@@ -77,6 +81,7 @@ impl Clone for MediaPipeFaceLandmark {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Node for MediaPipeFaceLandmark {
     fn process(&self, frame: Frame) -> Result<Frame> {
         let img = match &frame.data {
@@ -194,6 +199,39 @@ fn decode_face_landmark(
     }
 
     keypoints
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_face_landmark;
+    use ndarray::Array;
+
+    #[test]
+    fn decode_face_landmark_coordinates() {
+        // 468 点，每点 3 值 (x, y, z)
+        let mut data = vec![0.0f32; 468 * 3];
+        data[0] = 0.5; // x
+        data[1] = 0.5; // y
+        data[2] = 0.0; // z
+        let out = Array::from_shape_vec((1, 468, 3), data).unwrap().into_dyn();
+        let kpts = decode_face_landmark(&out.view(), 200.0, 200.0, 256.0, 256.0);
+        assert_eq!(kpts.len(), 468);
+        // x = 0.5 * (200/256)
+        assert!((kpts[0].x - 0.5 * 200.0 / 256.0).abs() < 1e-4);
+        assert!((kpts[0].y - 0.5 * 200.0 / 256.0).abs() < 1e-4);
+        // conf = 1 - |0|/100 = 1.0
+        assert!((kpts[0].confidence - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn decode_face_landmark_confidence() {
+        // z=50 → conf = 1 - 50/100 = 0.5
+        let mut data = vec![0.0f32; 468 * 3];
+        data[2] = 50.0;
+        let out = Array::from_shape_vec((1, 468, 3), data).unwrap().into_dyn();
+        let kpts = decode_face_landmark(&out.view(), 100.0, 100.0, 256.0, 256.0);
+        assert!((kpts[0].confidence - 0.5).abs() < 1e-4);
+    }
 }
 
 impl MediaPipeFaceLandmark {

@@ -21,45 +21,47 @@ fn main() -> anyhow::Result<()> {
     let pixels = rgb.as_raw().to_vec();
     println!("Image size: {}x{}\n", w, h);
 
-    println!("Downloading model from ModelScope...");
-    let model_path =
-        download_model_blocking(PretrainedModel::MoveNetSinglePoseThunder)?;
-    println!("Model loaded from: {:?}\n", model_path);
+    // 覆盖 MoveNet 全部 3 个变体：单姿态 Lightning / Thunder、多姿态 Lightning
+    let variants = [
+        (PretrainedModel::MoveNetSinglePoseLightning, MoveNetVariant::SinglePoseLightning),
+        (PretrainedModel::MoveNetSinglePoseThunder, MoveNetVariant::SinglePoseThunder),
+        (PretrainedModel::MoveNetMultiPoseLightning, MoveNetVariant::MultiPoseLightning),
+    ];
 
-    let model =
-        MoveNet::from_file(&model_path, MoveNetVariant::SinglePoseThunder)?;
-    println!("Model initialized successfully!\n");
+    for (model_enum, variant) in variants {
+        println!("=== MoveNet {:?} ===", variant);
+        println!("Downloading model from ModelScope...");
+        let model_path = download_model_blocking(model_enum)?;
+        let model = MoveNet::from_file(&model_path, variant)?;
+        println!("Model initialized!\n");
 
-    let frame = mixpipe::Frame {
-        data: mixpipe::FrameData::Image(ImageData {
-            pixels,
-            width: w,
-            height: h,
-            format: PixelFormat::Rgb,
-        }),
-        meta: mixpipe::FrameMeta::default(),
-    };
+        let frame = mixpipe::Frame {
+            data: mixpipe::FrameData::Image(ImageData {
+                pixels: pixels.clone(),
+                width: w,
+                height: h,
+                format: PixelFormat::Rgb,
+            }),
+            meta: mixpipe::FrameMeta::default(),
+        };
 
-    println!("Running inference...");
-    let output = model.process(frame)?;
+        println!("Running inference...");
+        let output = model.process(frame)?;
+        let keypoints_json = output
+            .meta
+            .custom
+            .get("movenet_keypoints")
+            .ok_or_else(|| anyhow::anyhow!("No keypoints found"))?;
+        let keypoints: Vec<Vec<mixpipe::Keypoint>> =
+            serde_json::from_value(keypoints_json.clone())?;
+        println!("Detected {} person(s)\n", keypoints.len());
 
-    let keypoints_json = output
-        .meta
-        .custom
-        .get("movenet_keypoints")
-        .ok_or_else(|| anyhow::anyhow!("No keypoints found"))?;
-
-    println!("\nDetected keypoints:");
-    println!("{}", serde_json::to_string_pretty(&keypoints_json)?);
-
-    let keypoints: Vec<Vec<mixpipe::Keypoint>> =
-        serde_json::from_value(keypoints_json.clone())?;
-
-    let mut output_img = img.to_rgb8();
-    model.draw(&mut output_img, &keypoints);
-
-    output_img.save("output.jpg")?;
-    println!("\nVisualization saved to: output.jpg");
+        let mut output_img = img.to_rgb8();
+        model.draw(&mut output_img, &keypoints);
+        let out_name = format!("movenet_{:?}_output.jpg", variant);
+        output_img.save(&out_name)?;
+        println!("Visualization saved to: {}\n", out_name);
+    }
 
     Ok(())
 }

@@ -8,25 +8,56 @@ repository = "https://github.com/anomalyco/MixPipeRust"
 keywords = ["ml", "inference", "pipeline", "onnx", "pose"]
 categories = ["multimedia", "graphics", "science"]
 
+[lib]
+name = "mixpipe"
+# rlib 供原生/示例链接；cdylib 供 wasm-pack 编译为 WebAssembly
+crate-type = ["cdylib", "rlib"]
+
+# 集成测试条目：从 crate 外部覆盖公开 API（与各模块内单元测试互补）。
+# 显式声明为独立测试目标，cargo test 会运行。
+[[test]]
+name = "api"
+path = "tests/api.rs"
+test = true
+
 [features]
 default = ["onnx"]
 onnx = ["ort"]
+camera = ["dep:xcap"]
 
 [dependencies]
 anyhow = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
 image = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["blocking"] }
 dirs = "5"
 
-[dependencies.ort]
+# 原生（非 wasm）依赖：异步运行时、HTTP 下载、文本分词器
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["blocking"] }
+tokenizers = "0.21"
+
+# Web/WASM 依赖：wasm-bindgen 绑定 + 异步桥接（ort wasm 后端自行 fetch 模型）
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+# ort：原生用默认特性（含 download-binaries 下载原生 ONNX Runtime）；
+# wasm32 禁用 download-binaries 等原生特性，由浏览器加载 onnxruntime-web。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.ort]
 package = "ort"
 version = "2.0.0-rc.13"
 optional = true
 features = ["ndarray"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.ort]
+package = "ort"
+version = "2.0.0-rc.13"
+optional = true
+default-features = false
+features = ["ndarray", "std", "api-27", "alternative-backend"]
 
 [dependencies.ndarray]
 version = "0.17"
