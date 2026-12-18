@@ -3,6 +3,9 @@
 这套网盘没有单独的 CLI 工具，也不需要：**所有能力都是 HTTP API**。调用方只需要拿到
 `服务器地址 + token`，按下面的说明发请求即可。
 
+> 服务器地址里的 IP 取决于所在网络（换路由器 / 重连 DHCP 后可能变化）。部署机建议在路由器上
+> 绑定 DHCP 保留地址，或给这台机器设主机名，用 `http://<主机名>:16084` 访问。
+
 ---
 
 ## 1. 先登录，拿一个会话 token
@@ -10,10 +13,9 @@
 API token 不能凭空创建，先用自己的账号登录：
 
 ```bash
-export SFM_SERVER=http://192.168.2.147:16084
+export SFM_SERVER=http://192.168.0.143:16084
 export SFM_USER=admin
 read -s SFM_PASSWORD          # 输入密码，不留在 shell 历史里
-
 SESSION=$(curl -s -X POST "$SFM_SERVER/api/auth/login" \
   -H 'Content-Type: application/json' \
   -d "{\"username\":\"$SFM_USER\",\"password\":\"$SFM_PASSWORD\"}" \
