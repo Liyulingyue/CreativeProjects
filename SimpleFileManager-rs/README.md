@@ -187,7 +187,8 @@ sudo systemctl status sfm-rs
 
 ## 给脚本 / CLI 的调用方式
 
-不需要单独的 CLI 工具。先登录拿会话 token，再创建长期 API token：
+不需要单独的 CLI 工具。签发 token 可以在页面上做（设置 → 安全 → API Token），
+也可以用接口：
 
 ```bash
 curl -X POST http://localhost:8080/api/auth/tokens   -H "Authorization: Bearer $SESSION"   -H 'Content-Type: application/json'   -d '{"name":"backup","scopes":["read"],"expires_days":365}'
