@@ -4,7 +4,7 @@ import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { ConfirmDialog, Sheet } from './ui/Dialog';
 import { Icon } from './ui/Icon';
-import { Toggle } from './settings/shared';
+import { Toggle } from './ui/Toggle';
 import type { AutoIndexStatus } from '../types';
 import type { IndexSkipped, OcrDocumentText, OcrStatus } from '../api';
 
