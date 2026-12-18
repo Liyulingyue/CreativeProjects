@@ -39,6 +39,11 @@ SESSION=$(curl -s -X POST "$SFM_SERVER/api/auth/login" \
 
 ## 2. 创建 API token
 
+**在页面上签发**：设置 → 安全 → 「API Token（给脚本用）」→ 签发新 token，选好权限和有效期，
+创建后明文只显示一次，复制走即可。
+
+**用接口签发**：
+
 ```bash
 curl -s -X POST "$SFM_SERVER/api/auth/tokens" \
   -H "Authorization: Bearer $SESSION" \
