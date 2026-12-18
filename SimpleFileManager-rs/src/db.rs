@@ -32,21 +32,7 @@ impl Db {
         })
     }
 
-    pub async fn call<T, F>(&self, f: F) -> AppResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
-    {
-        let conn = self.conn.clone();
-        tokio::task::spawn_blocking(move || {
-            let guard = conn.lock();
-            f(&guard).map_err(AppError::from)
-        })
-        .await
-        .map_err(AppError::internal)?
-    }
-
-    pub fn call_sync<T, F>(&self, f: F) -> AppResult<T>
+        pub fn call_sync<T, F>(&self, f: F) -> AppResult<T>
     where
         F: FnOnce(&Connection) -> rusqlite::Result<T>,
     {
@@ -54,32 +40,7 @@ impl Db {
         f(&guard).map_err(AppError::from)
     }
 
-    pub async fn tx<T, F>(&self, f: F) -> AppResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
-    {
-        let conn = self.conn.clone();
-        tokio::task::spawn_blocking(move || {
-            let guard = conn.lock();
-            guard
-                .execute_batch("BEGIN IMMEDIATE")
-                .map_err(AppError::from)?;
-            match f(&guard) {
-                Ok(value) => {
-                    guard.execute_batch("COMMIT").map_err(AppError::from)?;
-                    Ok(value)
-                }
-                Err(e) => {
-                    let _ = guard.execute_batch("ROLLBACK");
-                    Err(AppError::from(e))
-                }
-            }
-        })
-        .await
-        .map_err(AppError::internal)?
     }
-}
 
 pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
     app.call_sync(|conn| {

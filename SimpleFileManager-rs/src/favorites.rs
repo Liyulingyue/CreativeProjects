@@ -4,7 +4,6 @@ use crate::permissions::{can_access, AccessMode};
 use crate::state::AppState;
 use crate::util::{now_secs, relative_to_root, resolve_under_root, virtual_path};
 use serde_json::{json, Value};
-use std::path::Path;
 
 pub fn add(
     state: &AppState,
@@ -123,6 +122,3 @@ pub fn list(state: &AppState, user: &AuthUser) -> AppResult<Value> {
     Ok(json!({"favorites": visible, "count": count, "total": count}))
 }
 
-pub fn is_dir_target(path: &Path) -> bool {
-    path.is_dir()
-}

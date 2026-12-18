@@ -199,10 +199,6 @@ pub fn is_image_extension(ext: &str) -> bool {
     )
 }
 
-pub fn is_document_extension(ext: &str) -> bool {
-    matches!(ext, ".pdf" | ".docx" | ".xlsx" | ".pptx")
-}
-
 pub fn is_hidden(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -323,24 +319,6 @@ pub fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
             .collect::<Vec<_>>()
             .join("/")
     })
-}
-
-pub fn join_relative(root: &Path, rel: &str) -> AppResult<PathBuf> {
-    let cleaned = rel.trim().trim_start_matches(['/', '\\']);
-    if cleaned.is_empty() {
-        return Ok(root.to_path_buf());
-    }
-    let mut out = root.to_path_buf();
-    for part in cleaned.split(['/', '\\']) {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part == ".." {
-            return Err(AppError::Forbidden("路径在存储根目录之外".into()));
-        }
-        out.push(part);
-    }
-    Ok(out)
 }
 
 pub fn dir_size(path: &Path) -> u64 {

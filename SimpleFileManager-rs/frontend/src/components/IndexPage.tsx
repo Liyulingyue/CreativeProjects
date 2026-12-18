@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import { useEmbeddingProviders } from '../hooks/useEmbeddingProviders';
 import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrDocument, fetchOcrStatus, fetchSettings, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
 import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
@@ -202,6 +204,7 @@ function StatCards({ stats, autoStatus, skippedCount, showSkipped, onToggleSkipp
 
 export function IndexPage() {
   const { toast } = useToast();
+  const embProvidersApi = useEmbeddingProviders();
   const [stats, setStats] = useState<IndexStats | null>(null);
   const [files, setFiles] = useState<IndexedFile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -475,6 +478,18 @@ export function IndexPage() {
           )}
         </div>
       </div>
+
+      {/* Without an embedding service the indexer still reads the files
+          and builds the keyword index, but nothing becomes a vector:
+          the semantic counters would sit at zero forever without a
+          word of explanation. */}
+      {!embProvidersApi.isLoading && embProvidersApi.providers.length === 0 && (
+        <div className="flex-shrink-0 flex items-center gap-2 flex-wrap px-4 sm:px-6 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-800">
+          <Icon name="alert" size={14} className="text-amber-600" />
+          <span>没有向量服务：索引只会建立关键词索引，不会生成向量。</span>
+          <Link to="/settings" className="font-medium text-amber-900 underline hover:no-underline">去添加</Link>
+        </div>
+      )}
 
       {/* The counters and the secondary controls, one tap away. A sheet
           rather than a centred dialog: on a phone it rises from the

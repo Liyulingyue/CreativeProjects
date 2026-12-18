@@ -138,11 +138,7 @@ impl AppState {
         }
     }
 
-    pub fn settings_snapshot(&self) -> crate::models::Settings {
-        self.settings.get()
-    }
-
-    pub fn retention_days(&self) -> i64 {
+        pub fn retention_days(&self) -> i64 {
         self.settings.get().trash_retention_days
     }
 
@@ -182,13 +178,13 @@ impl AppState {
                 }))
         })?;
 
-        if let Some((base_url, model, api_key, dim)) = provider {
-            let dim = dim.parse::<usize>().ok().filter(|d| *d > 0);
+        if let Some((base_url, model, api_key, _dim)) = provider {
+            // The dimension lives in the provider row and is probed by
+            // the server; it is not needed to make the call.
             return Ok(Some(EmbeddingConfig {
                 base_url,
                 model,
                 api_key,
-                dim,
             }));
         }
         if !cfg.embedding_base_url.is_empty() {
@@ -196,7 +192,6 @@ impl AppState {
                 base_url: cfg.embedding_base_url,
                 model: cfg.embedding_model,
                 api_key: cfg.embedding_api_key,
-                dim: cfg.embedding_dim,
             }));
         }
         Ok(None)
@@ -240,7 +235,6 @@ pub struct EmbeddingConfig {
     pub base_url: String,
     pub model: String,
     pub api_key: String,
-    pub dim: Option<usize>,
 }
 
 #[derive(Clone, Debug)]

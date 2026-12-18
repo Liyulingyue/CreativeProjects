@@ -78,7 +78,7 @@ export function ProviderRow({
             </ProviderField>
           </div>
           <ProviderField label="Base URL" hint="OpenAI 兼容接口">
-            <input className={inputClass} placeholder="http://127.0.0.1:9010/v1" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
+            <input className={inputClass} placeholder="https://api.example.com/v1" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
           </ProviderField>
           <ProviderField label="API Key" hint="本地服务可留空">
             <input type="password" className={inputClass} placeholder="留空" value={draft.api_key} onChange={e => setDraft({ ...draft, api_key: e.target.value })} />
@@ -194,7 +194,7 @@ export function AddProviderForm({ onAdded, onCancel }: { onAdded: (p: LLMProvide
         </ProviderField>
       </div>
       <ProviderField label="Base URL" hint="OpenAI 兼容接口">
-        <input className={inputClass} placeholder="http://127.0.0.1:9010/v1" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
+        <input className={inputClass} placeholder="https://api.example.com/v1" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
       </ProviderField>
       <ProviderField label="API Key" hint="本地服务可留空">
         <input type="password" className={inputClass} placeholder="留空" value={draft.api_key} onChange={e => setDraft({ ...draft, api_key: e.target.value })} />
@@ -289,7 +289,7 @@ export function EmbeddingProviderRow({
             </ProviderField>
           </div>
           <ProviderField label="Base URL" hint="OpenAI 兼容接口">
-            <input className={inputClass} placeholder="http://127.0.0.1:9011/v1/embeddings" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
+            <input className={inputClass} placeholder="https://api.example.com/v1/embeddings" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
           </ProviderField>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <ProviderField label="维度" hint="AUTO 由服务端探测，改维度要重建索引">
@@ -402,7 +402,7 @@ export function AddEmbeddingProviderForm({ onAdded, onCancel }: { onAdded: (p: E
         </ProviderField>
       </div>
       <ProviderField label="Base URL" hint="OpenAI 兼容接口">
-        <input className={inputClass} placeholder="http://127.0.0.1:9011/v1/embeddings" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
+        <input className={inputClass} placeholder="https://api.example.com/v1/embeddings" value={draft.base_url} onChange={e => setDraft({ ...draft, base_url: e.target.value })} />
       </ProviderField>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <ProviderField label="维度" hint="AUTO 由服务端探测，改维度要重建索引">

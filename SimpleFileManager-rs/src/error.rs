@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -45,19 +45,7 @@ impl AppError {
         Self::Internal("服务器出了点问题，请稍后再试".into())
     }
 
-    pub fn detail(status: StatusCode, message: impl Into<String>, existing: Value) -> Response {
-        (
-            status,
-            Json(json!({
-                "detail": {
-                    "message": message.into(),
-                    "existing": existing,
-                }
-            })),
-        )
-            .into_response()
     }
-}
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {

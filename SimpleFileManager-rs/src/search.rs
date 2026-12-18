@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{AuthUser, FileNode, SearchItem, SearchResult};
+use crate::models::{AuthUser, SearchItem, SearchResult};
 use crate::permissions::{can_access, AccessMode};
 use crate::state::AppState;
 use crate::util::*;
@@ -340,27 +340,6 @@ fn remove_missing(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-pub fn status(state: &AppState) -> crate::models::IndexStatus {
-    let (progress, current) = state.scan.progress.lock().clone();
-    let indexed = state
-        .index_db
-        .call_sync(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM file_index", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        })
-        .unwrap_or(0);
-    crate::models::IndexStatus {
-        is_indexing: state.scan.running.load(std::sync::atomic::Ordering::SeqCst),
-        progress,
-        current_path: current,
-        total_files: state
-            .scan
-            .last_scan_files
-            .load(std::sync::atomic::Ordering::SeqCst),
-        indexed_files: indexed as u64,
-    }
-}
 
 pub fn stats(state: &AppState) -> crate::models::IndexStats {
     let (total_files, total_dirs, storage_used) = walk_counts(&state.cfg.storage_root);
@@ -614,8 +593,8 @@ pub async fn hybrid_search(
         }
     }
 
-    if mode == "hybrid" || mode == "semantic" {
-        if state.current_embedding_config()?.is_some() {
+    if (mode == "hybrid" || mode == "semantic")
+        && state.current_embedding_config()?.is_some() {
             if let Ok(vector) = crate::ai::embed_text(state, query).await {
                 let rows: Vec<(String, Vec<u8>, String)> = state.db.call_sync(|conn| {
                     let mut stmt =
@@ -656,7 +635,6 @@ pub async fn hybrid_search(
                 }
             }
         }
-    }
 
     let mut ranked: Vec<(String, f64, Option<String>, usize)> = by_path
         .into_iter()
@@ -760,17 +738,3 @@ pub fn remove_file(state: &AppState, path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-pub fn file_node_for(path: &Path) -> Option<FileNode> {
-    let meta = path.metadata().ok()?;
-    let modified = meta.modified().ok()?;
-    Some(FileNode {
-        name: path.file_name()?.to_str()?.to_string(),
-        path: path.to_string_lossy().to_string(),
-        is_dir: meta.is_dir(),
-        size: if meta.is_dir() { 0 } else { meta.len() },
-        modified: format_iso(modified),
-        created: format_iso(meta.created().unwrap_or(modified)),
-        extension: extension(path),
-        mime_type: mime_type(path),
-    })
-}

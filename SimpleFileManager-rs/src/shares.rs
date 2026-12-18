@@ -5,7 +5,6 @@ use crate::util::{now_secs, random_hex};
 use base64::Engine;
 use rusqlite::Row;
 
-const DEFAULT_EXPIRY_DAYS: i64 = 7;
 const MAX_EXPIRY_DAYS: i64 = 3650;
 
 #[derive(Clone, Debug)]
@@ -81,6 +80,7 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<ShareRecord> {
 
 const SELECT: &str = "SELECT id, path, is_dir, size, name, created_at, expires_at, password_hash, max_downloads, downloads, last_access, revoked FROM shares";
 
+#[allow(clippy::too_many_arguments)]
 pub fn create(
     state: &AppState,
     path: &str,
@@ -241,10 +241,6 @@ pub fn check_password(password: &str, stored: &str) -> bool {
         crate::auth::hash_password(password, salt).as_bytes(),
         expected.as_bytes(),
     )
-}
-
-pub fn default_expiry_days() -> i64 {
-    DEFAULT_EXPIRY_DAYS
 }
 
 #[cfg(test)]

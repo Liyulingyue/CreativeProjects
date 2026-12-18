@@ -983,6 +983,10 @@ impl UploadManager {
         out
     }
 
+        // Uploading a file needs the target, the name, the size, the
+        // type, the fingerprint and the totals: a struct would only
+        // move the same eight values around.
+        #[allow(clippy::too_many_arguments)]
     pub fn init(
         &self,
         target_dir: &Path,

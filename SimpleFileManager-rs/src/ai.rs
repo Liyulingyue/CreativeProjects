@@ -80,6 +80,23 @@ pub async fn embed_text(state: &AppState, text: &str) -> AppResult<Vec<f32>> {
         .ok_or_else(|| AppError::ServiceUnavailable("embedding 返回了空向量".into()))
 }
 
+/// How many tokens one reply may use.
+///
+/// A provider can carry its own ceiling ("最大生成 tokens" on the
+/// provider row). When it does not, the global limit from the settings
+/// page applies, so that limit is a default rather than decoration.
+pub fn reply_limit(state: &AppState, cfg: &LlmConfig) -> Option<i64> {
+    if let Some(limit) = cfg.max_tokens {
+        return Some(limit);
+    }
+    let limit = state.settings.get().max_output_tokens;
+    if limit > 0 {
+        Some(limit as i64)
+    } else {
+        None
+    }
+}
+
 pub async fn chat_completion(
     state: &AppState,
     messages: Vec<Value>,
@@ -97,7 +114,7 @@ pub async fn chat_completion(
         "temperature": temperature,
         "stream": false,
     });
-    if let Some(max_tokens) = cfg.max_tokens {
+    if let Some(max_tokens) = reply_limit(state, &cfg) {
         body["max_tokens"] = json!(max_tokens);
     }
     chat_completion_value(state, body, Some(cfg)).await
@@ -117,6 +134,13 @@ pub async fn chat_completion_value(
     };
     body["model"] = json!(cfg.model);
     body["stream"] = json!(false);
+    // A body that came in without a ceiling gets the global one, unless
+    // the caller has already decided otherwise.
+    if body.get("max_tokens").is_none() {
+        if let Some(max_tokens) = reply_limit(state, &cfg) {
+            body["max_tokens"] = json!(max_tokens);
+        }
+    }
     let url = endpoint(&cfg.base_url, "/chat/completions");
     let mut request = state.http.post(&url).json(&body);
     if !cfg.api_key.trim().is_empty() {
@@ -164,6 +188,13 @@ where
     };
     body["model"] = json!(cfg.model);
     body["stream"] = json!(true);
+    // The streaming path builds its own body, so it needs the same
+    // ceiling the one-shot path gets.
+    if body.get("max_tokens").is_none() {
+        if let Some(max_tokens) = reply_limit(state, &cfg) {
+            body["max_tokens"] = json!(max_tokens);
+        }
+    }
     let url = endpoint(&cfg.base_url, "/chat/completions");
     let mut request = state.http.post(&url).json(&body);
     if !cfg.api_key.trim().is_empty() {
@@ -310,6 +341,37 @@ pub async fn chat_text(
     temperature: f64,
 ) -> AppResult<String> {
     let body = chat_completion(state, messages, temperature, None).await?;
+    Ok(body
+        .pointer("/choices/0/message/content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string())
+}
+
+/// A chat with an explicit ceiling. The digest is allowed to write
+/// longer than a conversation reply, and the settings page keeps a
+/// separate number for it.
+pub async fn chat_text_with_limit(
+    state: &AppState,
+    messages: Vec<Value>,
+    temperature: f64,
+    max_tokens: Option<i64>,
+) -> AppResult<String> {
+    let Some(cfg) = state.main_llm_provider()? else {
+        return Err(AppError::ServiceUnavailable(
+            "还没有可用的 LLM provider；请到设置里添加".into(),
+        ));
+    };
+    let mut body = json!({
+        "model": cfg.model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": false,
+    });
+    if let Some(limit) = max_tokens.or_else(|| reply_limit(state, &cfg)) {
+        body["max_tokens"] = json!(limit);
+    }
+    let body = chat_completion_value(state, body, Some(cfg)).await?;
     Ok(body
         .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())

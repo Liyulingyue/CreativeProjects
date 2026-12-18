@@ -17,9 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 
-fn user(ext: &Extension<AuthUser>) -> AuthUser {
-    ext.0.clone()
-}
 
 // ---- auth ------------------------------------------------------------
 
@@ -685,10 +682,6 @@ pub async fn fs_trash(
     Json(crate::trash::listing(&state, retention))
 }
 
-#[derive(Deserialize)]
-pub struct TrashEntryPath {
-    pub entry_id: String,
-}
 
 pub async fn fs_trash_restore(
     State(state): State<Arc<AppState>>,
