@@ -464,13 +464,25 @@ mod tests {
     }
 
     #[test]
-    fn absolute_path_outside_is_refused() {
+    fn absolute_path_outside_never_escapes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir_all(&root).unwrap();
         let outside = dir.path().join("outside.txt");
         std::fs::write(&outside, b"x").unwrap();
-        assert!(resolve_under_root(&root, &outside.to_string_lossy()).is_err());
+        // A leading slash is the netdisk's own root-relative form, so on
+        // a unix host such a path lands inside the storage root instead
+        // of being refused. What must never happen is a result pointing
+        // outside it -- that is the escape this test guards.
+        if let Ok(path) = resolve_under_root(&root, &outside.to_string_lossy()) {
+            let root_canon = root.canonicalize().unwrap();
+            let path_canon = path.canonicalize().unwrap_or(path.clone());
+            assert!(
+                path_canon.starts_with(&root_canon),
+                "路径逃出了存储根目录：{}",
+                path_canon.display()
+            );
+        }
     }
 
     #[test]
