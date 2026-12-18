@@ -38,8 +38,10 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
   const [expiresDays, setExpiresDays] = useState(90);
   const [busy, setBusy] = useState(false);
   // The plaintext exists only in this one response. It is shown here,
-  // once, and never asked for again.
-  const [freshToken, setFreshToken] = useState<string | null>(null);
+  // once, and never asked for again. The id is kept alongside it so
+  // that revoking that token takes the secret off the screen too --
+  // there is no point showing a token that no longer works.
+  const [fresh, setFresh] = useState<{ id: string; token: string } | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -65,7 +67,7 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
     setBusy(true);
     try {
       const created = await createApiToken({ name: name.trim(), scopes, expires_days: expiresDays });
-      setFreshToken(created.token);
+      setFresh({ id: created.id, token: created.token });
       setName('');
       setScopes(['read']);
       setShowCreate(false);
@@ -81,6 +83,7 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
     if (!window.confirm(`吊销「${token.name}」?用它的脚本会立刻失去访问权限。`)) return;
     try {
       await revokeApiToken(token.id);
+      setFresh(prev => (prev && prev.id === token.id ? null : prev));
       toast('已吊销', 'success');
       await refresh();
     } catch (e) {
@@ -98,18 +101,18 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
           权限由下面的勾选决定。完整说明见 <span className="font-mono">docs/api-tokens.md</span>。
         </p>
 
-        {freshToken && (
+        {fresh && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
             <div className="text-xs font-medium text-amber-800 mb-2">
               这是唯一一次显示完整 token —— 关闭后无法再查看，请现在复制走。
             </div>
             <div className="flex items-center gap-2">
               <code className="flex-1 min-w-0 text-xs font-mono bg-white border border-amber-200 rounded px-2 py-1.5 break-all select-all">
-                {freshToken}
+                {fresh.token}
               </code>
               <button
                 onClick={async () => {
-                  const ok = await copyToClipboard(freshToken);
+                  const ok = await copyToClipboard(fresh.token);
                   toast(ok ? '已复制' : '复制失败，请手动选中复制', ok ? 'success' : 'error');
                 }}
                 className="flex-shrink-0 px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 transition-colors"
@@ -117,7 +120,7 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
                 复制
               </button>
               <button
-                onClick={() => setFreshToken(null)}
+                onClick={() => setFresh(null)}
                 className="flex-shrink-0 px-2.5 py-1.5 rounded-lg bg-white text-amber-700 text-xs font-medium border border-amber-200 hover:bg-amber-100 transition-colors"
               >
                 我存好了
