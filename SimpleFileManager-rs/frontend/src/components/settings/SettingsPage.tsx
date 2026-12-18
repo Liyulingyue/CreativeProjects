@@ -139,7 +139,7 @@ export function SettingsPage() {
       {message && <div className="px-4 sm:px-6 py-2 bg-indigo-50 text-indigo-700 text-sm">{message}</div>}
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-        <div className="max-w-3xl space-y-4">
+        <div className="space-y-4">
           {isAdmin === false && activeTab !== 'security' && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
               只有管理员可以修改服务设置。你可以在这里改自己的密码。
