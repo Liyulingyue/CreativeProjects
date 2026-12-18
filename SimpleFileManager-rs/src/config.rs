@@ -16,19 +16,12 @@ pub struct Config {
     pub embedding_base_url: String,
     pub embedding_model: String,
     pub embedding_api_key: String,
-    pub embedding_dim: Option<usize>,
 
     pub ocr_base_url: String,
     pub ocr_api_key: String,
     pub image_embedding_base_url: String,
 
-    pub index_interval_secs: u64,
-    pub auto_index_enabled: bool,
-    pub index_debounce_secs: u64,
     pub max_chunk_bytes: usize,
-    pub max_agent_steps: usize,
-    pub max_context_tokens: usize,
-    pub trash_retention_days: i64,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -53,13 +46,6 @@ fn env_u64(key: &str, default: u64) -> u64 {
 }
 
 fn env_usize(key: &str, default: usize) -> usize {
-    env::var(key)
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(default)
-}
-
-fn env_i64(key: &str, default: i64) -> i64 {
     env::var(key)
         .ok()
         .and_then(|v| v.trim().parse().ok())
@@ -107,22 +93,12 @@ impl Config {
             embedding_base_url: env_or("EMBEDDING_BASE_URL", ""),
             embedding_model: env_or("EMBEDDING_MODEL", ""),
             embedding_api_key: env_or("EMBEDDING_API_KEY", ""),
-            embedding_dim: env::var("EMBEDDING_DIM")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .filter(|v| *v > 0),
 
             ocr_base_url: env_or("OCR_BASE_URL", ""),
             ocr_api_key: env_or("OCR_API_KEY", ""),
             image_embedding_base_url: env_or("IMAGE_EMBEDDING_BASE_URL", ""),
 
-            index_interval_secs: env_u64("INDEX_INTERVAL", 300).max(30),
-            auto_index_enabled: env_bool("AUTO_INDEX_ENABLED", true),
-            index_debounce_secs: env_u64("INDEX_DEBOUNCE_SECONDS", 10),
             max_chunk_bytes: env_usize("MAX_CHUNK_BYTES", 16 * 1024 * 1024),
-            max_agent_steps: env_usize("MAX_AGENT_STEPS", 8),
-            max_context_tokens: env_usize("MAX_CONTEXT_TOKENS", 32768),
-            trash_retention_days: env_i64("TRASH_RETENTION_DAYS", 0),
         })
     }
 

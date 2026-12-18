@@ -15,9 +15,6 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-fn user(ext: &Extension<AuthUser>) -> AuthUser {
-    ext.0.clone()
-}
 
 static IMAGE_RUNNING: AtomicBool = AtomicBool::new(false);
 static IMAGE_PAUSED: AtomicBool = AtomicBool::new(false);
@@ -787,10 +784,10 @@ fn load_skills_state(state: &AppState) -> Value {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .unwrap_or_else(default_skills_state);
     let defaults = default_skills_state();
-    if !value.get("master").is_some() {
+    if value.get("master").is_none() {
         value["master"] = json!(false);
     }
-    if !value.get("skills").is_some() {
+    if value.get("skills").is_none() {
         value["skills"] = json!({});
     }
     if let Some(builtins) = defaults["skills"].as_object() {
@@ -800,7 +797,7 @@ fn load_skills_state(state: &AppState) -> Value {
             }
         }
     }
-    if !value.get("tools").is_some() {
+    if value.get("tools").is_none() {
         value["tools"] = defaults["tools"].clone();
     } else if let Some(tools) = defaults["tools"].as_object() {
         for (name, tool) in tools {
@@ -2255,7 +2252,10 @@ async fn execute_agent_tool(
         "run_command" => {
             let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
             let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
-            let timeout = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(30);
+            let timeout = args
+                .get("timeout")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(crate::sandbox::default_timeout);
             crate::sandbox::run_command(
                 &state.cfg.storage_root,
                 &state.cfg.data_dir,
@@ -2345,10 +2345,11 @@ pub async fn agent_chat_stream(
                 }
             };
         messages.push(json!({"role": "user", "content": message_for_task}));
-        let _ = tx.send(sse_frame(
-            "meta",
-            json!({"steps_max": state_for_task.cfg.max_agent_steps}),
-        ));
+        // The step ceiling is a setting the user can change in the
+        // interface, so it is read from the settings store rather than
+        // from the environment the process happened to start with.
+        let max_steps = state_for_task.settings.get().max_agent_steps.max(1);
+        let _ = tx.send(sse_frame("meta", json!({"steps_max": max_steps})));
 
         let mut activity = Vec::new();
         let mut plans: Vec<Value> = Vec::new();
@@ -2356,14 +2357,14 @@ pub async fn agent_chat_stream(
         let mut final_reasoning = String::new();
         let mut steps_used = 0usize;
 
-        for step in 1..=state_for_task.cfg.max_agent_steps.max(1) {
+        for step in 1..=max_steps {
             if cancel.load(Ordering::SeqCst) || tx.is_closed() {
                 break;
             }
             if tx
                 .send(sse_frame(
                     "step",
-                    json!({"step": step, "of": state_for_task.cfg.max_agent_steps}),
+                    json!({"step": step, "of": max_steps}),
                 ))
                 .is_err()
             {
@@ -3515,13 +3516,14 @@ pub async fn digest_generate(
         .map(|(path, _)| path.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let content = crate::ai::chat_text(
+    let content = crate::ai::chat_text_with_limit(
         &state,
         vec![
             json!({"role": "system", "content": "你是一个知识日报编辑。用 Markdown 写一份简洁的日报。"}),
             json!({"role": "user", "content": format!("以下是最近变动的文件，请写一份 {date} 的知识日报：\n{list}")}),
         ],
         0.5,
+        Some(state.settings.get().digest_max_tokens as i64),
     )
     .await
     .unwrap_or_else(|_| format!("# {date} 知识日报\n\n## 最近变动的文件\n\n{list}"));

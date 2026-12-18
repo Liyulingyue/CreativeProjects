@@ -19,16 +19,11 @@ services:
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://host.docker.internal:9011/v1/embeddings}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
-      EMBEDDING_DIM: ${EMBEDDING_DIM:-}
       IMAGE_EMBEDDING_BASE_URL: ${IMAGE_EMBEDDING_BASE_URL:-}
       OCR_BASE_URL: ${OCR_BASE_URL:-}
       OCR_API_KEY: ${OCR_API_KEY:-}
 
-      INDEX_INTERVAL: ${INDEX_INTERVAL:-300}
-      AUTO_INDEX_ENABLED: ${AUTO_INDEX_ENABLED:-true}
-      TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-0}
       MAX_CHUNK_BYTES: ${MAX_CHUNK_BYTES:-16777216}
-      MAX_CONTEXT_TOKENS: ${MAX_CONTEXT_TOKENS:-32768}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped

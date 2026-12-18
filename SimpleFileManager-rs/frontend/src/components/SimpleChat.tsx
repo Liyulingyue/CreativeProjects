@@ -336,27 +336,46 @@ export function SimpleChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Without a model service the page looks fine and the conversation
+  // simply never answers, which reads as a broken page rather than a
+  // missing setting. Say so, and say where to fix it.
+  const noModelConfigured = !providersApi.isLoading && providersApi.providers.length === 0;
+
   return (
-    <div className="h-full">
-      <ChatLayout
-        sessions={sessions}
-        currentSessionId={currentSessionId}
-        onSelectSession={selectSession}
-        onNewSession={handleNewSession}
-        onDeleteSession={deleteSession}
-        onSendMessage={handleSendMessage}
-        isLoading={liveHere}
-        streamingText={liveHere ? streamingText : ''}
-        toolActivity={toolActivity}
-        currentStep={currentStep}
-        livePerf={livePerf ?? undefined}
-        liveProviderName={liveProviderName}
-        providers={providersApi.providers}
-        providerId={providerId}
-        onProviderChange={setProviderId}
-        onStop={handleStop}
-        emptyState={<ChatWelcome onPick={(p) => sendRef.current?.(p)} />}
-      />
+    <div className="h-full flex flex-col">
+      {noModelConfigured && (
+        <div className="flex-shrink-0 flex items-center gap-2 flex-wrap px-4 sm:px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-sm text-amber-800">
+          <Icon name="alert" size={15} className="text-amber-600" />
+          <span>还没有配置模型服务，对话发不出去。</span>
+          <Link
+            to="/settings"
+            className="px-2 py-1 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 transition-colors"
+          >
+            去设置里添加
+          </Link>
+        </div>
+      )}
+      <div className="flex-1 min-h-0">
+        <ChatLayout
+          sessions={sessions}
+          currentSessionId={currentSessionId}
+          onSelectSession={selectSession}
+          onNewSession={handleNewSession}
+          onDeleteSession={deleteSession}
+          onSendMessage={handleSendMessage}
+          isLoading={liveHere}
+          streamingText={liveHere ? streamingText : ''}
+          toolActivity={toolActivity}
+          currentStep={currentStep}
+          livePerf={livePerf ?? undefined}
+          liveProviderName={liveProviderName}
+          providers={providersApi.providers}
+          providerId={providerId}
+          onProviderChange={setProviderId}
+          onStop={handleStop}
+          emptyState={<ChatWelcome onPick={(p) => sendRef.current?.(p)} />}
+        />
+      </div>
     </div>
   );
 }

@@ -283,13 +283,12 @@ impl AuthService {
                     )));
                 }
             }
-            if let Some(_) = &user.scopes {
-                if !user.has_scope(&scope) {
+            if user.scopes.is_some()
+                && !user.has_scope(&scope) {
                     return Err(AppError::Forbidden(
                         "当前 token 不能创建权限更高的 token".into(),
                     ));
                 }
-            }
         }
         if out.is_empty() {
             out.push("read".into());
@@ -611,25 +610,6 @@ impl AuthService {
         })
     }
 
-    pub fn all_restrictions(&self) -> AppResult<Vec<crate::models::Restriction>> {
-        self.db.call_sync(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT path, user_id, restriction, created_at FROM restrictions ORDER BY path",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok(crate::models::Restriction {
-                        path: row.get(0)?,
-                        user_id: row.get(1)?,
-                        restriction: row.get(2)?,
-                        created_at: row.get(3)?,
-                    })
-                })?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(rows)
-        })
-    }
 
     // ---- short-lived tokens ------------------------------------------
 
@@ -640,7 +620,7 @@ impl AuthService {
     }
 
     pub fn verify_stream_token(&self, path: &str, token: &str) -> bool {
-        self.verify_signed(&format!("{path}"), token, "")
+        self.verify_signed(path, token, "")
     }
 
     pub fn issue_directory_token(&self, directory: &str, ttl: i64) -> (String, i64) {
@@ -804,9 +784,6 @@ pub fn ensure_admin(user: &AuthUser) -> AppResult<()> {
     }
 }
 
-pub fn current_user(ext: &axum::extract::Extension<AuthUser>) -> AuthUser {
-    ext.0.clone()
-}
 
 #[cfg(test)]
 mod tests {

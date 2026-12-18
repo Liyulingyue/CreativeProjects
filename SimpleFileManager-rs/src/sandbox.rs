@@ -1,7 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::util::resolve_under_root;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -175,7 +175,7 @@ pub async fn run_command(
     // must come after the storage bind so it hides the manager dir.
     args.shrink_to_fit();
 
-    let mut child = Command::new("bwrap")
+    let child = Command::new("bwrap")
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -113,14 +113,6 @@ pub struct ApiTokenInfo {
     pub last_used_at: Option<i64>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Restriction {
-    pub path: String,
-    pub user_id: String,
-    pub restriction: String,
-    pub created_at: i64,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Share {
     pub id: String,
@@ -236,15 +228,6 @@ pub struct IndexStats {
     pub last_index_time: Option<String>,
     pub unsupported_count: u64,
     pub failed_count: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct IndexStatus {
-    pub is_indexing: bool,
-    pub progress: f64,
-    pub current_path: Option<String>,
-    pub total_files: u64,
-    pub indexed_files: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -365,83 +348,6 @@ pub struct AgentPlan {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct PlanLogEntry {
-    pub id: String,
-    pub action_id: Option<String>,
-    pub action_type: String,
-    pub source_path: Option<String>,
-    pub target_path: Option<String>,
-    pub success: bool,
-    pub message: Option<String>,
-    pub timestamp: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Digest {
-    pub date: String,
-    pub content: String,
-    pub created_at: i64,
-    pub files_count: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DigestMeta {
-    pub date: String,
-    pub created_at: i64,
-    pub files_count: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OcrStatus {
-    pub enabled: bool,
-    pub running: bool,
-    pub engine_available: bool,
-    pub engine_detail: String,
-    pub total: i64,
-    pub done: i64,
-    pub pending: i64,
-    pub failed: i64,
-    pub pages: i64,
-    pub window: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OcrDocument {
-    pub path: String,
-    pub status: String,
-    pub pages: i64,
-    pub chars: i64,
-    pub text: String,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FileVersion {
-    pub id: i64,
-    pub path: String,
-    pub size: i64,
-    pub created_at: i64,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ChatHistoryResponse {
-    pub sessions: Vec<ChatSession>,
-    pub count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct PlanLogResponse {
-    pub entries: Vec<PlanLogEntry>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ShareListing {
-    pub shares: Vec<Share>,
-    pub count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct TrashEntry {
     pub id: String,
     pub name: String,
@@ -490,13 +396,6 @@ pub struct DuplicateGroup {
     pub copies: usize,
     pub wasted: u64,
     pub files: Vec<DuplicateFile>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DuplicateListing {
-    pub groups: Vec<DuplicateGroup>,
-    pub count: usize,
-    pub wasted: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

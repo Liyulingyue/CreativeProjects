@@ -173,15 +173,16 @@ sudo systemctl status sfm-rs
 | `LLM_MODEL` | 空 | 模型名 |
 | `EMBEDDING_BASE_URL` | 空 | OpenAI 兼容 `/v1/embeddings` |
 | `EMBEDDING_MODEL` | 空 | 文本 embedding 模型 |
-| `EMBEDDING_DIM` | 空 | 已知维度可跳过探测 |
 | `IMAGE_EMBEDDING_BASE_URL` | 空 | jina 风格图片服务 |
 | `OCR_BASE_URL` | 空 | 外部 OCR 服务 |
-| `INDEX_INTERVAL` | 300 | 轮询扫描间隔（秒，最低 30） |
-| `TRASH_RETENTION_DAYS` | 0 | 0 = 永久保留 |
 | `MAX_CHUNK_BYTES` | 16 MiB | 单个分片上限 |
-| `MAX_CONTEXT_TOKENS` | 32768 | RAG / Agent 上下文预算 |
 
-也可以在页面「设置」里改，运行时写入 `data/.simplefilemanager/settings.json`。
+这些是**部署级**的配置。其余（索引间隔、回收站保留天数、上下文预算、Agent 步数、
+回复长度上限……）都在页面「设置」里改，运行时写入 `data/.simplefilemanager/settings.json`。
+两处都写同一个数字，是"看起来能配、其实不生效"的来源，所以这里只保留一份。
+
+模型服务（LLM / 向量）在页面「设置 → 模型服务」里添加；写进 `llm_providers` 表后，
+`LLM_BASE_URL` 这类环境变量只是没有 provider 时的兜底。
 
 ---
 

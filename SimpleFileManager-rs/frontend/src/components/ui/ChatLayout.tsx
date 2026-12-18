@@ -803,8 +803,10 @@ export function ChatLayout({
             {/* Provider dropdown. Shows provider.name (the friendly alias
                 set in /settings) as the option label, with model name as
                 subtitle. The __main__ option resolves server-side to the
-                singleton is_main=1 row. */}
-            {onProviderChange && providers !== undefined && (
+                singleton is_main=1 row. With no providers at all there is
+                nothing to pick, and an empty dropdown that offers
+                "main (默认)" would promise a model that does not exist. */}
+            {onProviderChange && providers !== undefined && providers.length > 0 && (
               <select
                 value={providerId ?? '__main__'}
                 onChange={e => onProviderChange(e.target.value === '__main__' ? null : e.target.value)}

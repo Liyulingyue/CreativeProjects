@@ -144,7 +144,7 @@ export function ModelsSection({ settings, set, probes, isTesting, onTest }: Prop
 
       <Advanced title="回复长度上限" hint="一般不用改">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="最大输出 tokens" hint="对话与 Agent 单次回复上限，默认 4096">
+          <Field label="最大输出 tokens" hint="对话与 Agent 单次回复的默认上限，默认 4096">
             <input type="number" min={512} step={128} className={inputClass} value={settings.max_output_tokens}
               onChange={e => set({ max_output_tokens: Math.max(512, Number(e.target.value)) })} />
           </Field>
@@ -156,6 +156,7 @@ export function ModelsSection({ settings, set, probes, isTesting, onTest }: Prop
         <p className="text-xs text-slate-400">
           不限制时模型会一直生成到自然结束，容易挤掉后续对话的上下文空间。
           注意该上限<strong className="text-slate-500">包含模型的思考过程</strong>，设得过小会导致回复空白，建议不低于 1024。
+          某个 provider 单独填了「最大生成 tokens」时，以那个为准。
         </p>
       </Advanced>
     </div>
