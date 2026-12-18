@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrDocument, fetchOcrStatus, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
+import { fetchAutoIndexStatus, fetchCurrentUser, fetchIndexSkipped, fetchOcrDocument, fetchOcrStatus, fetchSettings, pauseAutoIndex, recogniseOne, resumeAutoIndex, runAutoIndexNow, startOcr, stopOcr, updateSettings } from '../api';
 import { authFetch } from '../auth';
 import { useToast } from './ui/Toast';
 import { ConfirmDialog, Sheet } from './ui/Dialog';
 import { Icon } from './ui/Icon';
+import { Toggle } from './settings/shared';
 import type { AutoIndexStatus } from '../types';
 import type { IndexSkipped, OcrDocumentText, OcrStatus } from '../api';
 
@@ -215,12 +216,17 @@ export function IndexPage() {
   const [ocr, setOcr] = useState<OcrStatus | null>(null);
   const [ocrDoc, setOcrDoc] = useState<OcrDocumentText | null>(null);
   const [ocrDocBusy, setOcrDocBusy] = useState(false);
+  // Whether the OCR pass also reads the photos, not only the scanned
+  // PDFs. It lives here rather than in the settings page because this
+  // is the only place the recognition is actually started.
+  const [ocrImages, setOcrImages] = useState(false);
   const skippedCount = skipped
     ? skipped.unsupported.length + skipped.failed.length + skipped.oversized.length
     : 0;
 
   useEffect(() => {
     fetchCurrentUser().then(u => setIsAdmin(!!u.is_admin)).catch(() => setIsAdmin(false));
+    fetchSettings().then(s => setOcrImages(!!s.ocr_images)).catch(() => {});
   }, []);
   const [showSkipped, setShowSkipped] = useState(false);
   const [showStatusSheet, setShowStatusSheet] = useState(false);
@@ -300,6 +306,20 @@ export function IndexPage() {
       await loadOcr();
     } catch (e) {
       toast('开始识别失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    }
+  };
+
+  // The photos setting is saved the moment it is flipped: it belongs
+  // to the recognition that is about to start, not to a form that is
+  // filled in elsewhere.
+  const handleToggleOcrImages = async () => {
+    const next = !ocrImages;
+    setOcrImages(next);
+    try {
+      await updateSettings({ ocr_images: next });
+    } catch (e) {
+      setOcrImages(!next);
+      toast('保存失败: ' + (e instanceof Error ? e.message : '未知错误'), 'error');
     }
   };
 
@@ -509,6 +529,16 @@ export function IndexPage() {
                 </button>
               )}
             </div>
+            {isAdmin && (
+              <div className="px-4 py-3 border-b border-sky-100 bg-white">
+                <Toggle
+                  checked={ocrImages}
+                  onChange={handleToggleOcrImages}
+                  label="照片也认"
+                  hint="打开后，手机拍的会议纪要、收据也一起认；关掉就只认扫描件 PDF。"
+                />
+              </div>
+            )}
             <div className="px-4 py-3 text-xs text-slate-600 space-y-1.5">
               {!ocr.engine_ready && (
                 <div className="text-amber-600">
