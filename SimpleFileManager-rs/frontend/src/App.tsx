@@ -46,11 +46,17 @@ function PageLoading() {
 // business, like the pages that look at the whole machine.
 const ADMIN_ONLY = new Set(['/organizer', '/digest', '/shares']);
 
-const NAV_ITEMS = [
+// The navigation used to be thirteen flat entries, of which three are
+// what anybody opens this for. The rest are kept together under a
+// group that can be folded away, so the daily path stays short.
+const PRIMARY_ITEMS = [
   { to: '/', label: '文件管理', icon: 'folder' as const },
   { to: '/search', label: '搜索', icon: 'search' as const },
-  { to: '/index', label: '索引管理', icon: 'database' as const },
   { to: '/chat', label: 'Agent 对话', icon: 'chat' as const },
+];
+
+const MORE_ITEMS = [
+  { to: '/index', label: '索引管理', icon: 'database' as const },
   { to: '/agent-tools', label: 'Agent 能力', icon: 'code' as const },
   { to: '/organizer', label: '整理', icon: 'clipboard' as const },
   { to: '/digest', label: '日报', icon: 'newspaper' as const },
@@ -59,12 +65,17 @@ const NAV_ITEMS = [
   { to: '/duplicates', label: '重复文件', icon: 'copy' as const },
   { to: '/uploads', label: '上传记录', icon: 'upload' as const },
   { to: '/shares', label: '共享链接', icon: 'share' as const },
-  { to: '/settings', label: '设置', icon: 'settings' as const },
 ];
+
+const SETTINGS_ITEM = { to: '/settings', label: '设置', icon: 'settings' as const };
 
 function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const { collapsed: navCollapsed, toggle: toggleNav } = useCollapse('sfm.navCollapsed');
+  // The group of less-used pages is folded away by default, and the
+  // choice is remembered: somebody who works with the index every day
+  // should not have to open the group again tomorrow.
+  const { collapsed: moreCollapsed, toggle: toggleMore } = useCollapse('sfm.moreToolsCollapsed', true);
   const [authed, setAuthed] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [pendingPlanCount, setPendingPlanCount] = useState(0);
@@ -115,6 +126,36 @@ function App() {
     await logout();
     setAuthed(false);
   };
+
+  // An ordinary person's menu does not offer pages that would only be
+  // refused.
+  const visibleMoreItems = MORE_ITEMS.filter(
+    item => !ADMIN_ONLY.has(item.to) || me?.is_admin === true
+  );
+
+  const renderNavItem = (item: { to: string; label: string; icon: string }) => (
+    <NavLink
+      key={item.to}
+      to={item.to}
+      onClick={() => setMobileNavOpen(false)}
+      title={navCollapsed ? item.label : undefined}
+      className={({ isActive }) =>
+        `flex items-center rounded-lg text-sm font-medium transition-colors ${
+          navCollapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2'
+        } ${
+          isActive ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+        }`
+      }
+    >
+      <Icon name={item.icon} size={18} />
+      {!navCollapsed && item.label}
+      {item.to === '/organizer' && pendingPlanCount > 0 && (
+        <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">
+          {pendingPlanCount}
+        </span>
+      )}
+    </NavLink>
+  );
 
   if (authChecking) {
     return (
@@ -194,33 +235,30 @@ function App() {
           )}
 
           <nav className={`flex-1 overflow-y-auto py-3 ${navCollapsed ? 'px-2' : 'px-3'} space-y-0.5`}>
-            {NAV_ITEMS.filter(item =>
-              // An ordinary person's menu does not offer pages that
-              // would only be refused.
-              !ADMIN_ONLY.has(item.to) || me?.is_admin === true
-            ).map(item => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => setMobileNavOpen(false)}
-                title={navCollapsed ? item.label : undefined}
-                className={({ isActive }) =>
-                  `flex items-center rounded-lg text-sm font-medium transition-colors ${
-                    navCollapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2'
-                  } ${
-                    isActive ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`
-                }
-              >
-                <Icon name={item.icon} size={18} />
-                {!navCollapsed && item.label}
-                {item.to === '/organizer' && pendingPlanCount > 0 && (
-                  <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-semibold">
-                    {pendingPlanCount}
-                  </span>
+            {PRIMARY_ITEMS.map(renderNavItem)}
+
+            {visibleMoreItems.length > 0 && (
+              <>
+                {!navCollapsed && (
+                  <button
+                    onClick={toggleMore}
+                    className="w-full flex items-center gap-2 px-3 py-1.5 mt-1 text-xs font-medium text-slate-400 hover:text-slate-600 transition-colors"
+                  >
+                    <Icon name={moreCollapsed ? 'chevronRight' : 'chevronDown'} size={13} />
+                    更多工具
+                    {moreCollapsed && (
+                      <span className="ml-auto text-[10px] text-slate-300">{visibleMoreItems.length}</span>
+                    )}
+                  </button>
                 )}
-              </NavLink>
-            ))}
+                {/* In the icon rail there is no room for a group label, so
+                    the entries stay visible as bare icons. */}
+                {(navCollapsed || !moreCollapsed) && visibleMoreItems.map(renderNavItem)}
+              </>
+            )}
+
+            <div className="my-2 border-t border-slate-100" />
+            {renderNavItem(SETTINGS_ITEM)}
           </nav>
 
           <div className={`border-t border-slate-100 ${navCollapsed ? 'px-2 py-3' : 'px-3 py-3'}`}>
@@ -248,7 +286,7 @@ function App() {
               </button>
             )}
             {!navCollapsed && (
-              <div className="px-3 pt-2 text-xs text-slate-400">v0.4.0 · Local AI</div>
+              <div className="px-3 pt-2 text-xs text-slate-400">v0.1.0 · Rust · 外接 AI</div>
             )}
             <div className={navCollapsed ? '' : 'mt-2'}>
               <ServiceStatus collapsed={navCollapsed} />

@@ -595,6 +595,54 @@ export async function deleteEmbeddingProvider(id: string): Promise<void> {
   }
 }
 
+// ---- API tokens ----
+
+/**
+ * A long-lived token for scripts and other programs. The plaintext is
+ * returned exactly once, at creation time; the server keeps only its
+ * hash, so the list can never show it again.
+ */
+export interface ApiTokenInfo {
+  id: string;
+  name: string;
+  /** The first 12 characters of the token, enough to recognise it. */
+  prefix: string;
+  scopes: string[];
+  /** Unix seconds. */
+  created_at: number;
+  /** Unix seconds; 0 means it never expires. */
+  expires_at: number;
+  /** Unix seconds, or null when it has never been used. */
+  last_used_at: number | null;
+}
+
+export interface ApiTokenCreated extends ApiTokenInfo {
+  token: string;
+  warning: string;
+}
+
+export async function listApiTokens(): Promise<ApiTokenInfo[]> {
+  const res = await authFetch(`${API_BASE}/auth/tokens`);
+  if (!res.ok) throw await apiError(res, '读取 API Token 列表失败');
+  const body = await res.json();
+  return Array.isArray(body?.tokens) ? body.tokens : [];
+}
+
+export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number }): Promise<ApiTokenCreated> {
+  const res = await authFetch(`${API_BASE}/auth/tokens`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await apiError(res, '创建 API Token 失败');
+  return res.json();
+}
+
+export async function revokeApiToken(id: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, '吊销 API Token 失败');
+}
+
 // ---- Agent streaming (SSE) ----
 
 export type AgentStreamEvent =
