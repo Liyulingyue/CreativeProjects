@@ -1,0 +1,22 @@
+[Unit]
+Description=SimpleFileManager-rs (Rust netdisk)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 改成实际运行的用户
+User=liyulingyue
+# 改成实际部署目录
+WorkingDirectory=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs
+EnvironmentFile=/home/<user>/.config/sfm-rs.env
+ExecStart=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/target/release/sfm-rs
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+StandardOutput=append:/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/sfm.log
+StandardError=append:/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/sfm.log
+
+[Install]
+WantedBy=multi-user.target

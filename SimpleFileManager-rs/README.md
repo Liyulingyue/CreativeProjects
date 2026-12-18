@@ -137,6 +137,26 @@ docker compose up -d --build
 
 数据在 `./data`，程序数据在 `./data/.simplefilemanager/`。
 
+### systemd 常驻（裸机部署）
+
+裸机长期跑建议交给 systemd，这样机器重启后服务会自己回来：
+
+```bash
+mkdir -p ~/.config
+cp deploy/sfm-rs.env.example ~/.config/sfm-rs.env
+chmod 600 ~/.config/sfm-rs.env     # 至少填 INIT_PASSWORD
+
+# 改好 deploy/sfm-rs.service 里的 User / WorkingDirectory / ExecStart
+sudo cp deploy/sfm-rs.service /etc/systemd/system/sfm-rs.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sfm-rs
+sudo systemctl status sfm-rs
+```
+
+改完 `~/.config/sfm-rs.env` 后 `sudo systemctl restart sfm-rs` 生效。
+
+> 用 tmux 拉起也可以，但机器重启后 tmux 会话就没了，服务不会自动恢复。
+
 ---
 
 ## 配置
