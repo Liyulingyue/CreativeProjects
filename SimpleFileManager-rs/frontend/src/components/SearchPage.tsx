@@ -7,7 +7,12 @@ import { MarkdownText } from './ui/MarkdownText';
 import { useToast } from './ui/Toast';
 import { ImageSearchPanel } from './ImageSearchPanel';
 
-type HybridSearchResponseLike = { results: HybridSearchResult[]; keyword_count: number; semantic_count: number; };
+type HybridSearchResponseLike = {
+  results: HybridSearchResult[];
+  keyword_count: number;
+  semantic_count: number;
+  semantic_error?: string | null;
+};
 
 function SourceBadges({ sources }: { sources?: string[] }) {
   // Defensive: a single-channel response only ever had `source` (singular)
@@ -210,8 +215,15 @@ export function SearchPage() {
             <div className="space-y-3">
               {/* Stats + AI button */}
               <div className="flex items-center justify-between gap-4">
-                <div className="text-sm text-slate-500">
+                <div className="text-sm text-slate-500 min-w-0">
                   关键词命中 {results.keyword_count} 路 · 语义命中 {results.semantic_count} 路 · 融合后 {results.results.length} 条结果
+                  {/* "0 路" alone reads as "nothing matched semantically".
+                      When the channel never ran, say that instead. */}
+                  {results.semantic_error && (
+                    <div className="mt-1 text-xs text-amber-700" title={results.semantic_error}>
+                      语义这一路没有运行（{results.semantic_error}），以上只是关键词的结果。
+                    </div>
+                  )}
                 </div>
                 {results.results.length > 0 && (
                   <button

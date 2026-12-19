@@ -47,6 +47,8 @@ export async function deletePath(path: string, permanent = false): Promise<FileO
 /** One entry in the recycle bin. */
 export interface TrashEntry {
   id: string;
+  /** 谁删的。回收站是所有人共用的，靠这个区分各自的东西；管理员能看到全部。 */
+  owner?: string;
   name: string;
   original_path: string;
   rel_path: string;
@@ -1117,6 +1119,12 @@ export interface HybridSearchResponse {
   results: HybridSearchResult[];
   keyword_count: number;
   semantic_count: number;
+  /**
+   * Why the semantic channel did not run, when it did not: no embedding
+   * service, or one that did not answer. Without this the page would
+   * show "语义命中 0 路" for a search that never happened.
+   */
+  semantic_error?: string | null;
   query: string;
 }
 
@@ -1588,7 +1596,14 @@ export interface CurrentUser {
 
 export async function fetchCurrentUser(): Promise<CurrentUser> {
   const res = await authFetch(`${API_BASE}/users/me`);
-  if (!res.ok) return { username: '', role: '', is_admin: true, authenticated: false };
+  if (!res.ok) {
+    // Not an administrator. Every page hides its administrator-only
+    // buttons behind this flag, so "assume admin" would show them to
+    // everybody for as long as the request keeps failing; the server
+    // still refuses, but the interface would be offering buttons that
+    // cannot work. Unknown means least privilege.
+    return { username: '', role: '', is_admin: false, authenticated: false };
+  }
   return res.json();
 }
 

@@ -676,24 +676,22 @@ pub async fn fs_thumbnail(
 
 pub async fn fs_trash(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> Json<TrashListing> {
     let retention = state.retention_days();
-    Json(crate::trash::listing(&state, retention))
+    Json(crate::trash::listing(&state, &user, retention))
 }
 
-
-// The trash is one bin for the whole netdisk: it does not remember
-// whose file is in it. Letting any account empty or shred it would let
-// one person destroy another's deleted files, so these are the
-// administrator's -- the same line the "clear the index" button draws.
+// The bin records who deleted what. A person may restore or shred
+// their own deletions; the trash module refuses anybody else's entry.
+// Emptying the bin reaches into everybody's deletions at once, so that
+// one -- and the retention sweep -- stay with the administrator.
 pub async fn fs_trash_restore(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(entry_id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
-    ensure_admin(&user)?;
-    Ok(Json(crate::trash::restore(&state, &entry_id)?))
+    Ok(Json(crate::trash::restore(&state, &user, &entry_id)?))
 }
 
 pub async fn fs_trash_purge(
@@ -701,8 +699,7 @@ pub async fn fs_trash_purge(
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(entry_id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
-    ensure_admin(&user)?;
-    Ok(Json(crate::trash::purge(&state, &entry_id)?))
+    Ok(Json(crate::trash::purge(&state, &user, &entry_id)?))
 }
 
 pub async fn fs_trash_empty(

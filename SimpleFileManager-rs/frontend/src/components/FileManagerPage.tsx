@@ -705,6 +705,32 @@ export function FileManagerPage() {
     const visibleItems = allItems.slice(0, visibleCount);
     const hasMore = visibleItems.length < allItems.length;
 
+    // An empty listing used to render as a bare header row, which
+    // looks the same as a folder that failed to load. Say which it is.
+    if (allItems.length === 0) {
+      return (
+        <div className="flex-1 flex items-center justify-center py-16">
+          <div className="text-center text-slate-400 px-4">
+            <Icon name="folderOpen" size={40} className="mx-auto text-slate-300 mb-3" />
+            {searchQuery.trim() ? (
+              <>
+                <div className="text-base">没有匹配「{searchQuery.trim()}」的文件</div>
+                <div className="text-sm mt-1">换个关键词，或者清除搜索框看这个文件夹里的全部内容</div>
+              </>
+            ) : (
+              <>
+                <div className="text-base">这个文件夹是空的</div>
+                <div className="text-sm mt-1">
+                  把文件拖进来，或点上方「上传文件」；也可以先「新建」一个子文件夹
+                  {browseResult.parent_path ? '，或返回上一级' : ''}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     const props = {
       items: visibleItems,
       selectedPaths,

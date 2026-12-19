@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{TrashEntry, TrashListing};
+use crate::models::{AuthUser, TrashEntry, TrashListing};
 use crate::state::AppState;
 use crate::util::*;
 use serde_json::{json, Value};
@@ -9,7 +9,11 @@ pub fn trash_root(state: &AppState) -> PathBuf {
     state.cfg.storage_root.join(".trash")
 }
 
-pub fn trash(state: &AppState, target: &Path) -> AppResult<Value> {
+/// Put a file in the bin. `owner` is the account that deleted it, so
+/// that the bin can later show each person their own deletions: it is
+/// one shared folder, and without this it cannot tell whose file is
+/// whose.
+pub fn trash(state: &AppState, user: &AuthUser, target: &Path) -> AppResult<Value> {
     let root = trash_root(state);
     if target.starts_with(&root) {
         return Err(AppError::BadRequest("回收站里的东西不能再次删除".into()));
@@ -42,6 +46,7 @@ pub fn trash(state: &AppState, target: &Path) -> AppResult<Value> {
     let size = dir_size(&dest);
     let meta = json!({
         "id": id,
+        "owner": user.username,
         "name": name,
         "original_path": target.to_string_lossy(),
         "rel_path": relative_to_root(&state.cfg.storage_root, target).unwrap_or_default(),
@@ -76,7 +81,7 @@ fn read_meta(entry_dir: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-pub fn list(state: &AppState, retention_days: i64) -> Vec<TrashEntry> {
+pub fn list(state: &AppState, user: &AuthUser, retention_days: i64) -> Vec<TrashEntry> {
     let root = trash_root(state);
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
@@ -152,6 +157,15 @@ pub fn list(state: &AppState, retention_days: i64) -> Vec<TrashEntry> {
             .unwrap_or(false);
         let size = meta.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
         let incomplete = meta.get("incomplete").and_then(|v| v.as_bool());
+        let owner = meta
+            .get("owner")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        // Not theirs, not listed: the bin is one folder for everybody,
+        // and one person's deleted files are no business of another's.
+        if !owns_entry(user, owner.as_deref()) {
+            continue;
+        }
         let expires_in_days = if retention_days > 0 {
             let expires = deleted_at + retention_days * 86400;
             Some(((expires - now_secs()).max(0)) / 86400)
@@ -160,6 +174,7 @@ pub fn list(state: &AppState, retention_days: i64) -> Vec<TrashEntry> {
         };
         out.push(TrashEntry {
             id,
+            owner,
             name,
             original_path,
             rel_path,
@@ -175,8 +190,8 @@ pub fn list(state: &AppState, retention_days: i64) -> Vec<TrashEntry> {
     out
 }
 
-pub fn listing(state: &AppState, retention_days: i64) -> TrashListing {
-    let entries = list(state, retention_days);
+pub fn listing(state: &AppState, user: &AuthUser, retention_days: i64) -> TrashListing {
+    let entries = list(state, user, retention_days);
     let size = entries.iter().map(|e| e.size).sum();
     TrashListing {
         count: entries.len(),
@@ -184,6 +199,33 @@ pub fn listing(state: &AppState, retention_days: i64) -> TrashListing {
         size,
         retention_days,
     }
+}
+
+/// Whether `user` may see or touch a bin entry deleted by `owner`.
+///
+/// The administrator tends the whole bin. Everybody else sees what they
+/// deleted themselves. An entry with no owner predates the bin keeping
+/// track, and nobody can say whose it was, so it is the administrator's
+/// to deal with -- the alternative is letting a person claim a file
+/// they may never have deleted.
+fn owns_entry(user: &AuthUser, owner: Option<&str>) -> bool {
+    if user.is_admin() {
+        return true;
+    }
+    matches!(owner, Some(owner) if owner == user.username)
+}
+
+/// Whether `user` may restore or purge the entry `entry_id`.
+fn may_touch(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<bool> {
+    let dir = entry_dir(state, entry_id)?;
+    // A folder without a readable meta.json is from the earliest days;
+    // like an entry with no owner, it is the administrator's.
+    let owner = read_meta(&dir).and_then(|meta| {
+        meta.get("owner")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    });
+    Ok(owns_entry(user, owner.as_deref()))
 }
 
 /// Where one trash entry lives, for an id that came in from a request.
@@ -221,7 +263,10 @@ fn safe_entry_dir(root: &Path, entry_id: &str) -> AppResult<PathBuf> {
     Ok(root.join(entry_id))
 }
 
-pub fn restore(state: &AppState, entry_id: &str) -> AppResult<Value> {
+pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<Value> {
+    if !may_touch(state, user, entry_id)? {
+        return Err(AppError::NotFound("回收站里没有这一项".into()));
+    }
     let entry_dir = entry_dir(state, entry_id)?;
     if !entry_dir.exists() {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
@@ -298,18 +343,28 @@ pub fn restore(state: &AppState, entry_id: &str) -> AppResult<Value> {
     }))
 }
 
-pub fn purge(state: &AppState, entry_id: &str) -> AppResult<Value> {
+pub fn purge(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<Value> {
+    if !may_touch(state, user, entry_id)? {
+        return Err(AppError::NotFound("回收站里没有这一项".into()));
+    }
     let entry_dir = entry_dir(state, entry_id)?;
     if !entry_dir.exists() {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
     }
-    let meta = read_meta(&entry_dir).unwrap_or(Value::Null);
+    purge_dir(state, &entry_dir, entry_id)
+}
+
+/// Remove one bin entry that has already been located and authorised.
+/// The retention sweep calls this directly: it walks the bin itself,
+/// so there is no id to check and no person to check it against.
+fn purge_dir(state: &AppState, entry_dir: &Path, entry_id: &str) -> AppResult<Value> {
+    let meta = read_meta(entry_dir).unwrap_or(Value::Null);
     if let Some(original) = meta.get("original_path").and_then(|v| v.as_str()) {
         if !original.is_empty() {
             crate::files::forget_path(state, Path::new(original));
         }
     }
-    std::fs::remove_dir_all(&entry_dir)?;
+    std::fs::remove_dir_all(entry_dir)?;
     Ok(json!({
         "success": true,
         "id": entry_id,
@@ -358,7 +413,13 @@ pub fn purge_expired(state: &AppState, retention_days: i64) -> AppResult<Vec<Val
             .to_string_lossy()
             .to_string();
         let _ = record_log(state, &id, &meta, "超过保留期自动清理");
-        let _ = purge(state, &id);
+        // The entry is past its retention, so it goes whatever its name
+        // is. One entry that will not delete must not stop the sweep:
+        // the rest are just as expired.
+        match purge_dir(state, &path, &id) {
+            Ok(_) => {}
+            Err(e) => tracing::warn!("回收站条目 {id} 过期但清理失败：{e}"),
+        }
         removed.push(json!({
             "id": id,
             "name": meta.get("name").and_then(|v| v.as_str()).unwrap_or(""),
@@ -444,5 +505,37 @@ mod tests {
         }
         let long = "a".repeat(65);
         assert!(safe_entry_dir(&root, &long).is_err());
+    }
+
+    fn person(username: &str, role: &str) -> AuthUser {
+        AuthUser {
+            id: String::new(),
+            username: username.into(),
+            role: role.into(),
+            scopes: None,
+        }
+    }
+
+    #[test]
+    fn the_bin_shows_each_person_their_own_deletions() {
+        let alice = person("alice", "user");
+        let bob = person("bob", "user");
+        let admin = AuthUser::anonymous_admin();
+
+        // Your own deletion is yours to see and to restore.
+        assert!(owns_entry(&alice, Some("alice")));
+        assert!(!owns_entry(&alice, Some("bob")));
+        assert!(!owns_entry(&bob, Some("alice")));
+        // A username that merely contains another's is a different person.
+        assert!(!owns_entry(&alice, Some("alice2")));
+        assert!(!owns_entry(&alice, Some("al")));
+        // The administrator tends the whole bin, including entries that
+        // predate the bin recording who deleted what.
+        assert!(owns_entry(&admin, Some("alice")));
+        assert!(owns_entry(&admin, Some("bob")));
+        assert!(owns_entry(&admin, None));
+        // An entry with no owner cannot be claimed by anybody else.
+        assert!(!owns_entry(&alice, None));
+        assert!(!owns_entry(&bob, None));
     }
 }

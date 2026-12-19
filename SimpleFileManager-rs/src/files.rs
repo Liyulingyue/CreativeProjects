@@ -566,7 +566,7 @@ pub fn delete_path(
         state.invalidate_size(&target);
         Ok(FileOperation::ok("已彻底删除", None))
     } else {
-        let entry = crate::trash::trash(state, &target)?;
+        let entry = crate::trash::trash(state, user, &target)?;
         forget_path(state, &target);
         state.invalidate_size(&target);
         Ok(FileOperation::ok(

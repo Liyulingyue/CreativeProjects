@@ -330,7 +330,6 @@ fn remove_missing(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-
 pub fn stats(state: &AppState) -> crate::models::IndexStats {
     let (total_files, total_dirs, storage_used) = walk_counts(&state.cfg.storage_root);
     let indexed_files = state
@@ -583,48 +582,74 @@ pub async fn hybrid_search(
         }
     }
 
-    if (mode == "hybrid" || mode == "semantic")
-        && state.current_embedding_config()?.is_some() {
-            if let Ok(vector) = crate::ai::embed_text(state, query).await {
-                let rows: Vec<(String, Vec<u8>, String)> = state.db.call_sync(|conn| {
-                    let mut stmt =
-                        conn.prepare("SELECT file_path, vector, content FROM file_vectors")?;
-                    let rows = stmt
-                        .query_map([], |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, Vec<u8>>(1)?,
-                                row.get::<_, String>(2)?,
-                            ))
-                        })?
-                        .filter_map(Result::ok)
+    // The semantic channel is optional infrastructure. When it is
+    // missing, or when it cannot be reached, the keyword channel still
+    // has something to offer, so "hybrid" carries on with a note rather
+    // than failing -- but "semantic" was the whole request, and
+    // answering it with an empty list would read as "nothing matched".
+    let wants_semantic = mode == "hybrid" || mode == "semantic";
+    let mut semantic_error: Option<String> = None;
+    if wants_semantic {
+        match state.current_embedding_config() {
+            Ok(Some(_)) => match crate::ai::embed_text(state, query).await {
+                Ok(vector) => {
+                    let rows: Vec<(String, Vec<u8>, String)> = state.db.call_sync(|conn| {
+                        let mut stmt =
+                            conn.prepare("SELECT file_path, vector, content FROM file_vectors")?;
+                        let rows = stmt
+                            .query_map([], |row| {
+                                Ok((
+                                    row.get::<_, String>(0)?,
+                                    row.get::<_, Vec<u8>>(1)?,
+                                    row.get::<_, String>(2)?,
+                                ))
+                            })?
+                            .filter_map(Result::ok)
+                            .collect();
+                        Ok(rows)
+                    })?;
+                    let mut scored: Vec<(String, f32, String)> = rows
+                        .into_iter()
+                        .map(|(path, blob, content)| {
+                            let score = cosine(&vector, &blob_to_vector(&blob));
+                            (path, score, content)
+                        })
+                        .filter(|(path, _, _)| {
+                            path_filter.trim().is_empty() || path.starts_with(path_filter)
+                        })
                         .collect();
-                    Ok(rows)
-                })?;
-                let mut scored: Vec<(String, f32, String)> = rows
-                    .into_iter()
-                    .map(|(path, blob, content)| {
-                        let score = cosine(&vector, &blob_to_vector(&blob));
-                        (path, score, content)
-                    })
-                    .filter(|(path, _, _)| {
-                        path_filter.trim().is_empty() || path.starts_with(path_filter)
-                    })
-                    .collect();
-                scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                scored.truncate(top_k * 4);
-                semantic_hits = scored.len();
-                for (rank, (path, score, content)) in scored.into_iter().enumerate() {
-                    semantic_paths.insert(path.clone());
-                    let entry = by_path.entry(path).or_insert((0.0, None, usize::MAX));
-                    entry.0 += score as f64;
-                    if entry.1.is_none() {
-                        entry.1 = Some(content.chars().take(160).collect());
+                    scored
+                        .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    scored.truncate(top_k * 4);
+                    semantic_hits = scored.len();
+                    for (rank, (path, score, content)) in scored.into_iter().enumerate() {
+                        semantic_paths.insert(path.clone());
+                        let entry = by_path.entry(path).or_insert((0.0, None, usize::MAX));
+                        entry.0 += score as f64;
+                        if entry.1.is_none() {
+                            entry.1 = Some(content.chars().take(160).collect());
+                        }
+                        entry.2 = entry.2.min(rank);
                     }
-                    entry.2 = entry.2.min(rank);
                 }
+                // The service is configured but did not answer. The
+                // keyword half of a hybrid search is still worth having;
+                // a semantic-only search has nothing left.
+                Err(e) => semantic_error = Some(e.to_string()),
+            },
+            Ok(None) => {
+                semantic_error = Some("还没有配置向量服务，语义搜索没有运行".into());
             }
+            Err(e) => semantic_error = Some(e.to_string()),
         }
+    }
+    if mode == "semantic" {
+        if let Some(reason) = &semantic_error {
+            return Err(AppError::ServiceUnavailable(format!(
+                "{reason}。可以在「设置 → 模型服务」里添加向量服务，或者改用「混合」/「仅关键词」。"
+            )));
+        }
+    }
 
     let mut ranked: Vec<(String, f64, Option<String>, usize)> = by_path
         .into_iter()
@@ -667,6 +692,9 @@ pub async fn hybrid_search(
         "results": results,
         "keyword_count": keyword_hits,
         "semantic_count": semantic_hits,
+        // Said out loud, so the page can show that the semantic half did
+        // not run instead of a silent "0 路".
+        "semantic_error": semantic_error,
         "query": query,
     }))
 }
@@ -727,4 +755,3 @@ pub fn remove_file(state: &AppState, path: &Path) -> AppResult<()> {
     })?;
     Ok(())
 }
-

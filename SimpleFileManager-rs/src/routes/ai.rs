@@ -3216,11 +3216,11 @@ pub async fn ocr_status(
         "waiting": (total - done - failed).max(0),
         "waiting_paths": [],
         "engine_ready": ready,
-        "engine_error": if ready { "" } else { "未配置 OCR_BASE_URL" },
+        "engine_error": if ready { "" } else { "未配置 OCR 服务" },
         "documents_known": total,
         "recognised": recognised,
         "engine_available": ready,
-        "engine_detail": if ready { &state.cfg.ocr_base_url } else { "未配置 OCR_BASE_URL" },
+        "engine_detail": if ready { &state.cfg.ocr_base_url } else { "未配置 OCR 服务" },
     }))
 }
 
@@ -3282,7 +3282,7 @@ pub async fn ocr_start(
     crate::auth::ensure_admin(&user)?;
     if state.cfg.ocr_base_url.trim().is_empty() {
         return Ok(Json(
-            json!({"started": false, "reason": "OCR_BASE_URL 未配置"}),
+            json!({"started": false, "reason": "未配置 OCR 服务"}),
         ));
     }
     if OCR_RUNNING.swap(true, Ordering::SeqCst) {
