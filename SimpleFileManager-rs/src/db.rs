@@ -164,6 +164,15 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
                 updated_at INTEGER
             );
 
+            CREATE TABLE IF NOT EXISTS service_endpoints (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                ocr_base_url TEXT NOT NULL DEFAULT '',
+                ocr_api_key TEXT NOT NULL DEFAULT '',
+                image_embedding_base_url TEXT NOT NULL DEFAULT ''
+            );
+
+            INSERT OR IGNORE INTO service_endpoints (id) VALUES (1);
+
             CREATE TABLE IF NOT EXISTS chat_sessions (
                 id TEXT PRIMARY KEY,
                 title TEXT DEFAULT '',

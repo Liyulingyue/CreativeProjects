@@ -559,11 +559,9 @@ export function IndexPage() {
                 <div className="text-amber-600">
                   还没有配置 OCR 服务，扫描件认不了。
                   {isAdmin && (
-                    // OCR has no entry on the settings page yet: it is
-                    // read from the environment only. Say the one thing
-                    // that actually works rather than sending people to
-                    // a form that does not exist.
-                    <>需要部署的人在服务端设置 <span className="font-mono">OCR_BASE_URL</span> 后重启服务。</>
+                    // There is a field for it now: settings → model
+                    // services → OCR and image vectors.
+                    <>可以在「设置 → 模型服务 → OCR 与图片向量」里填上地址。</>
                   )}
                 </div>
               )}

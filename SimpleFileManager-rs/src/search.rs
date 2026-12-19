@@ -139,7 +139,7 @@ pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
     // Vectors are best-effort: a search index that still works with
     // keywords is better than a scan that stops because the embedding
     // service is down.
-    if state.current_embedding_config()?.is_some() {
+    if state.index_embedding_config()?.is_some() {
         let abs_for_db = abs.clone();
         state.db.call_sync(move |conn| {
             conn.execute(
@@ -590,8 +590,8 @@ pub async fn hybrid_search(
     let wants_semantic = mode == "hybrid" || mode == "semantic";
     let mut semantic_error: Option<String> = None;
     if wants_semantic {
-        match state.current_embedding_config() {
-            Ok(Some(_)) => match crate::ai::embed_text(state, query).await {
+        match state.search_embedding_config() {
+            Ok(Some(_)) => match crate::ai::embed_query(state, query).await {
                 Ok(vector) => {
                     let rows: Vec<(String, Vec<u8>, String)> = state.db.call_sync(|conn| {
                         let mut stmt =

@@ -81,6 +81,10 @@ pub fn build(state: Arc<AppState>) -> Router {
         // settings
         .route("/api/settings", get(core::settings_get))
         .route("/api/settings", post(core::settings_update))
+        .route(
+            "/api/settings/services",
+            get(core::settings_services).post(core::settings_services_update),
+        )
         .route("/api/settings/index_stats", get(core::settings_index_stats))
         .route(
             "/api/settings/index_skipped",

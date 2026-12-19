@@ -2660,7 +2660,7 @@ pub async fn rag_status(
     Json(json!({
         "indexed_files": indexed,
         "total_chunks": chunks,
-        "embedding_configured": state.current_embedding_config().ok().flatten().is_some(),
+        "embedding_configured": state.index_embedding_config().ok().flatten().is_some(),
         "is_indexing": state.scan.running.load(std::sync::atomic::Ordering::SeqCst),
     }))
 }
@@ -2712,7 +2712,7 @@ fn default_top_k() -> usize {
 }
 
 async fn rag_answer(state: &AppState, question: &str, top_k: usize) -> AppResult<Value> {
-    let query_vector = crate::ai::embed_text(state, question).await?;
+    let query_vector = crate::ai::embed_query(state, question).await?;
     let rows: Vec<(String, Vec<u8>, String)> = state.db.call_sync(|conn| {
         let mut stmt = conn.prepare("SELECT file_path, vector, content FROM file_vectors")?;
         let rows = stmt
@@ -3017,7 +3017,7 @@ pub async fn images_status(
         "finished_at": 0,
         "last_error": "",
         "indexed": indexed,
-        "available": !state.cfg.image_embedding_base_url.trim().is_empty(),
+        "available": !crate::ai::image_embedding_base(&state).is_empty(),
     }))
 }
 
@@ -3027,6 +3027,13 @@ pub async fn images_start(
     Json(req): Json<Value>,
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
+    // Said here, where the click can see it, rather than in the job
+    // that would start and quietly finish having done nothing.
+    if crate::ai::image_embedding_base(&state).is_empty() {
+        return Ok(Json(
+            json!({"started": false, "reason": crate::ai::NO_IMAGE_EMBEDDING}),
+        ));
+    }
     if IMAGE_RUNNING.swap(true, Ordering::SeqCst) {
         return Ok(Json(json!({"started": false, "reason": "already running"})));
     }
@@ -3052,8 +3059,8 @@ async fn run_image_index(state: Arc<AppState>, limit: usize, rebuild: bool) {
             Ok(())
         });
     }
-    if state.cfg.image_embedding_base_url.trim().is_empty() {
-        tracing::warn!("image index requested but IMAGE_EMBEDDING_BASE_URL is empty");
+    if crate::ai::image_embedding_base(&state).is_empty() {
+        tracing::warn!("image index requested but no image-embedding service is configured");
         return;
     }
     let root = state.cfg.storage_root.clone();
@@ -3201,11 +3208,14 @@ pub async fn ocr_status(
             Ok((total, done, failed, pages, chars, recognised))
         })
         .unwrap_or((0, 0, 0, 0, 0, Vec::new()));
-    let ready = !state.cfg.ocr_base_url.trim().is_empty();
+    let ocr_base = crate::ai::ocr_base(&state);
+    let ready = !ocr_base.is_empty();
     Json(json!({
         "enabled": true,
-        "running": false,
-        "paused": false,
+        // Read from the flags the queue itself keeps, so the sheet says
+        // "running" while it is running.
+        "running": OCR_RUNNING.load(Ordering::SeqCst),
+        "paused": OCR_PAUSED.load(Ordering::SeqCst),
         "documents": total,
         "documents_done": done,
         "documents_failed": failed,
@@ -3216,11 +3226,11 @@ pub async fn ocr_status(
         "waiting": (total - done - failed).max(0),
         "waiting_paths": [],
         "engine_ready": ready,
-        "engine_error": if ready { "" } else { "未配置 OCR 服务" },
+        "engine_error": if ready { "" } else { crate::ai::NO_OCR },
         "documents_known": total,
         "recognised": recognised,
         "engine_available": ready,
-        "engine_detail": if ready { &state.cfg.ocr_base_url } else { "未配置 OCR 服务" },
+        "engine_detail": if ready { ocr_base.as_str() } else { crate::ai::NO_OCR },
     }))
 }
 
@@ -3280,9 +3290,9 @@ pub async fn ocr_start(
     Json(req): Json<OcrStartRequest>,
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
-    if state.cfg.ocr_base_url.trim().is_empty() {
+    if crate::ai::ocr_base(&state).is_empty() {
         return Ok(Json(
-            json!({"started": false, "reason": "未配置 OCR 服务"}),
+            json!({"started": false, "reason": crate::ai::NO_OCR}),
         ));
     }
     if OCR_RUNNING.swap(true, Ordering::SeqCst) {

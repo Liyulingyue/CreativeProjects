@@ -138,63 +138,118 @@ impl AppState {
         }
     }
 
-        pub fn retention_days(&self) -> i64 {
+    pub fn retention_days(&self) -> i64 {
         self.settings.get().trash_retention_days
     }
 
-    pub fn current_embedding_config(&self) -> AppResult<Option<EmbeddingConfig>> {
-        let cfg = self.cfg.clone();
-        let provider: Option<(String, String, String, String)> = self.db.call_sync(|conn| {
+    /// The text-embedding provider holding a role, straight from the
+    /// table. `None` when nobody has that role.
+    fn embedding_by_role(&self, column: &str) -> AppResult<Option<EmbeddingConfig>> {
+        self.db.call_sync(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT base_url, model, api_key, dim FROM embedding_providers
-                 WHERE is_index = 1 LIMIT 1",
+                    &format!(
+                        "SELECT base_url, model, api_key FROM embedding_providers
+                         WHERE {column} = 1 LIMIT 1"
+                    ),
                     [],
                     |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                        ))
+                        Ok(EmbeddingConfig {
+                            base_url: row.get(0)?,
+                            model: row.get(1)?,
+                            api_key: row.get(2)?,
+                        })
                     },
                 )
-                .ok()
-                .or_else(|| {
-                    conn.query_row(
-                        "SELECT base_url, model, api_key, dim FROM embedding_providers
-                     WHERE is_search = 1 LIMIT 1",
+                .ok())
+        })
+    }
+
+    fn env_embedding_config(&self) -> Option<EmbeddingConfig> {
+        if self.cfg.embedding_base_url.is_empty() {
+            return None;
+        }
+        Some(EmbeddingConfig {
+            base_url: self.cfg.embedding_base_url.clone(),
+            model: self.cfg.embedding_model.clone(),
+            api_key: self.cfg.embedding_api_key.clone(),
+        })
+    }
+
+    /// The provider that writes vectors into the index. A provider with
+    /// only the Search box ticked still serves this path, so one
+    /// provider is enough for the whole feature; the environment is the
+    /// last resort.
+    pub fn index_embedding_config(&self) -> AppResult<Option<EmbeddingConfig>> {
+        Ok(self
+            .embedding_by_role("is_index")?
+            .or(self.embedding_by_role("is_search")?)
+            .or(self.env_embedding_config()))
+    }
+
+    /// The provider that turns a query into a vector: the Search one
+    /// when there is one, otherwise the same provider the index was
+    /// built with.
+    pub fn search_embedding_config(&self) -> AppResult<Option<EmbeddingConfig>> {
+        Ok(self
+            .embedding_by_role("is_search")?
+            .or(self.embedding_by_role("is_index")?)
+            .or(self.env_embedding_config()))
+    }
+
+    /// Where the OCR and the image-embedding services live, as the
+    /// settings page stored them. An empty field means "not set there".
+    /// Unlike the LLM and text-embedding services, which are lists with
+    /// roles, each of these is one address (and, for OCR, one key).
+    pub fn service_endpoints(&self) -> ServiceEndpoints {
+        self.db
+            .call_sync(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT ocr_base_url, ocr_api_key, image_embedding_base_url
+                         FROM service_endpoints WHERE id = 1",
                         [],
                         |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                                row.get::<_, String>(3)?,
-                            ))
+                            Ok(ServiceEndpoints {
+                                ocr_base_url: row.get(0)?,
+                                ocr_api_key: row.get(1)?,
+                                image_embedding_base_url: row.get(2)?,
+                            })
                         },
                     )
-                    .ok()
-                }))
-        })?;
+                    .ok())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
 
-        if let Some((base_url, model, api_key, _dim)) = provider {
-            // The dimension lives in the provider row and is probed by
-            // the server; it is not needed to make the call.
-            return Ok(Some(EmbeddingConfig {
-                base_url,
-                model,
-                api_key,
-            }));
+    /// OCR address and key as one pair. The page's pair is used when it
+    /// has an address, otherwise the deployment's. The two sources are
+    /// never mixed, so a key written on the page is not sent to an
+    /// address that came from somewhere else.
+    pub fn ocr_config(&self) -> OcrConfig {
+        let stored = self.service_endpoints();
+        if stored.ocr_base_url.trim().is_empty() {
+            OcrConfig {
+                base_url: self.cfg.ocr_base_url.clone(),
+                api_key: self.cfg.ocr_api_key.clone(),
+            }
+        } else {
+            OcrConfig {
+                base_url: stored.ocr_base_url,
+                api_key: stored.ocr_api_key,
+            }
         }
-        if !cfg.embedding_base_url.is_empty() {
-            return Ok(Some(EmbeddingConfig {
-                base_url: cfg.embedding_base_url,
-                model: cfg.embedding_model,
-                api_key: cfg.embedding_api_key,
-            }));
+    }
+
+    pub fn image_embedding_base_url(&self) -> String {
+        let stored = self.service_endpoints().image_embedding_base_url;
+        if stored.trim().is_empty() {
+            self.cfg.image_embedding_base_url.clone()
+        } else {
+            stored
         }
-        Ok(None)
     }
 
     pub fn main_llm_provider(&self) -> AppResult<Option<LlmConfig>> {
@@ -243,4 +298,144 @@ pub struct LlmConfig {
     pub model: String,
     pub api_key: String,
     pub max_tokens: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct ServiceEndpoints {
+    pub ocr_base_url: String,
+    pub ocr_api_key: String,
+    pub image_embedding_base_url: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OcrConfig {
+    pub base_url: String,
+    pub api_key: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state of its own in a fresh directory, so a test never touches
+    /// a real data directory or another test's rows.
+    fn fresh_state(tune: impl FnOnce(&mut Config)) -> Arc<AppState> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("sfm-state-test-{}-{n}", std::process::id()));
+        let mut cfg = Config {
+            storage_root: root.clone(),
+            data_dir: root.join(".simplefilemanager"),
+            bind: String::new(),
+            init_password: String::new(),
+            allow_insecure_no_auth: true,
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            llm_api_key: String::new(),
+            embedding_base_url: String::new(),
+            embedding_model: String::new(),
+            embedding_api_key: String::new(),
+            ocr_base_url: String::new(),
+            ocr_api_key: String::new(),
+            image_embedding_base_url: String::new(),
+            max_chunk_bytes: 0,
+        };
+        tune(&mut cfg);
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        AppState::new(cfg).unwrap()
+    }
+
+    fn add_embedding_provider(state: &AppState, base_url: &str, index: bool, search: bool) {
+        state
+            .db
+            .call_sync(move |conn| {
+                conn.execute(
+                    "INSERT INTO embedding_providers (id, name, base_url, model, api_key, is_index, is_search)
+                     VALUES (?1, ?1, ?2, 'm', '', ?3, ?4)",
+                    rusqlite::params![base_url, base_url, index as i64, search as i64],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn remove_dir(state: Arc<AppState>) {
+        let root = state.cfg.storage_root.clone();
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_search_role_decides_which_provider_answers_a_query() {
+        let state = fresh_state(|_| {});
+        add_embedding_provider(&state, "http://index", true, false);
+        add_embedding_provider(&state, "http://search", false, true);
+        let index = state.index_embedding_config().unwrap().unwrap();
+        let search = state.search_embedding_config().unwrap().unwrap();
+        remove_dir(state);
+        assert_eq!(index.base_url, "http://index");
+        assert_eq!(search.base_url, "http://search");
+    }
+
+    #[test]
+    fn one_provider_with_either_role_serves_both_paths() {
+        for (index, search) in [(true, false), (false, true)] {
+            let state = fresh_state(|_| {});
+            add_embedding_provider(&state, "http://only", index, search);
+            let got = (
+                state.index_embedding_config().unwrap().unwrap().base_url,
+                state.search_embedding_config().unwrap().unwrap().base_url,
+            );
+            remove_dir(state);
+            assert_eq!(got, ("http://only".to_string(), "http://only".to_string()));
+        }
+    }
+
+    #[test]
+    fn without_a_provider_the_environment_is_used_for_both_roles() {
+        let state = fresh_state(|cfg| {
+            cfg.embedding_base_url = "http://env".into();
+            cfg.embedding_model = "env-model".into();
+        });
+        let index = state.index_embedding_config().unwrap().unwrap();
+        let search = state.search_embedding_config().unwrap().unwrap();
+        remove_dir(state);
+        assert_eq!(index.base_url, "http://env");
+        assert_eq!(index.model, "env-model");
+        assert_eq!(search.base_url, "http://env");
+    }
+
+    #[test]
+    fn the_page_beats_the_environment_and_never_borrows_its_key() {
+        let state = fresh_state(|cfg| {
+            cfg.ocr_base_url = "http://env-ocr".into();
+            cfg.ocr_api_key = "env-key".into();
+            cfg.image_embedding_base_url = "http://env-image".into();
+        });
+        let from_env = state.ocr_config();
+        let image_from_env = state.image_embedding_base_url();
+        assert_eq!(from_env.base_url, "http://env-ocr");
+        assert_eq!(from_env.api_key, "env-key");
+        assert_eq!(image_from_env, "http://env-image");
+
+        state
+            .db
+            .call_sync(|conn| {
+                conn.execute(
+                    "UPDATE service_endpoints
+                     SET ocr_base_url = 'http://page-ocr', image_embedding_base_url = 'http://page-image'
+                     WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let from_page = state.ocr_config();
+        let image_from_page = state.image_embedding_base_url();
+        remove_dir(state);
+        assert_eq!(from_page.base_url, "http://page-ocr");
+        // The environment's key stays with the environment's address.
+        assert_eq!(from_page.api_key, "");
+        assert_eq!(image_from_page, "http://page-image");
+    }
 }
