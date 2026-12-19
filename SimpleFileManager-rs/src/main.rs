@@ -8,6 +8,7 @@ mod error;
 mod favorites;
 mod files;
 mod models;
+mod organizer;
 mod permissions;
 mod routes;
 mod sandbox;

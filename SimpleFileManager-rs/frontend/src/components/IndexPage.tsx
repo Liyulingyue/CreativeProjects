@@ -353,7 +353,9 @@ export function IndexPage() {
 
   const handleDeleteFile = async (filePath: string) => {
     try {
-      await authFetch(`/api/rag/files/${encodeURIComponent(filePath)}`, { method: 'DELETE' });
+      // The path goes in the query string: it is a netdisk path with
+      // slashes in it, and a slash cannot survive a path segment.
+      await authFetch(`/api/rag/files?path=${encodeURIComponent(filePath)}`, { method: 'DELETE' });
       setFiles(prev => prev.filter(f => f.file_path !== filePath));
       if (stats) setStats({ ...stats, indexed_count: Math.max(0, stats.indexed_count - 1), vector_count: Math.max(0, stats.vector_count - 1) });
       toast('已删除索引', 'success');

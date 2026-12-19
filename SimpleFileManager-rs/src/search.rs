@@ -699,28 +699,121 @@ pub async fn hybrid_search(
     }))
 }
 
+/// The files that have vectors, and how far along each one is.
+///
+/// The vectors live in the main database and the chunk counts live in
+/// the index database, so the two are joined here rather than in SQL.
+/// The path handed out is the netdisk one: a host path tells the reader
+/// more about the machine than they need to know, and the delete button
+/// wants the same shape back.
 pub fn indexed_files(state: &AppState) -> AppResult<Vec<Value>> {
-    state.db.call_sync(|conn| {
+    let embedded: Vec<(String, i64, String)> = state.db.call_sync(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT file_path, MIN(chunk_idx), COUNT(*), MIN(content)
+            "SELECT file_path, COUNT(*), MIN(content)
              FROM file_vectors GROUP BY file_path ORDER BY file_path",
         )?;
         let rows = stmt
             .query_map([], |row| {
-                let path: String = row.get(0)?;
-                let chunks: i64 = row.get(2)?;
-                let preview: String = row.get(3)?;
-                let snippet: String = preview.chars().take(200).collect();
-                Ok(json!({
-                    "file_path": path,
-                    "chunk_count": chunks,
-                    "content_preview": snippet,
-                }))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
-    })
+    })?;
+
+    // How many chunks each file was split into, whether or not all of
+    // them made it into the vector store.
+    let planned: std::collections::HashMap<String, i64> = state.index_db.call_sync(|conn| {
+        let mut stmt = conn.prepare("SELECT path, chunk_count FROM file_index")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    })?;
+
+    let root = state.cfg.storage_root.clone();
+    Ok(embedded
+        .into_iter()
+        .map(|(abs, chunks, preview)| {
+            let total = planned.get(&abs).copied().unwrap_or(chunks);
+            let percent = if total > 0 {
+                ((chunks * 100) / total).clamp(0, 100)
+            } else {
+                0
+            };
+            json!({
+                "id": sha256_hex(abs.as_bytes()),
+                "file_path": virtual_path(&root, Path::new(&abs)),
+                "chunk_count": chunks,
+                "total_chunks": total,
+                "percent": percent,
+                "content_preview": preview.chars().take(200).collect::<String>(),
+            })
+        })
+        .collect())
+}
+
+/// How much of the index has been turned into vectors.
+///
+/// Three numbers, because they answer three different questions: how
+/// many files the index knows, how many chunks have a vector, and how
+/// many chunks there were to begin with.
+pub struct IndexTotals {
+    pub files: i64,
+    pub vectors: i64,
+    pub chunks: i64,
+}
+
+impl IndexTotals {
+    /// The share of the index that can be searched by meaning.
+    pub fn semantic_percent(&self) -> i64 {
+        if self.chunks <= 0 {
+            0
+        } else {
+            ((self.vectors * 100) / self.chunks).clamp(0, 100)
+        }
+    }
+}
+
+pub fn index_totals(state: &AppState) -> IndexTotals {
+    let vectors = state
+        .db
+        .call_sync(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM file_vectors", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap_or(0);
+    let files = state
+        .db
+        .call_sync(|conn| {
+            conn.query_row("SELECT COUNT(DISTINCT file_path) FROM file_vectors", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap_or(0);
+    let chunks = state
+        .index_db
+        .call_sync(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(chunk_count), 0) FROM file_index",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        })
+        .unwrap_or(0);
+    IndexTotals {
+        files,
+        vectors,
+        chunks,
+    }
 }
 
 pub fn clear(state: &AppState) -> AppResult<()> {

@@ -282,15 +282,18 @@ pub fn is_system_dir(path: &Path) -> bool {
     })
 }
 
-/// Resolve a user-supplied path and refuse anything outside the storage root.
-pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
+/// Join a user-supplied path onto the storage root, or refuse it.
+///
+/// `/docs` is the netdisk's root-relative form. A real host absolute
+/// path under the storage root is still accepted for old clients.
+/// Either way the result has to stay inside the root and out of the
+/// service's own directories.
+fn join_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     if input.contains('\0') {
         return Err(AppError::BadRequest("路径不合法".into()));
     }
     let raw = Path::new(input);
     let root_norm = normalize_lexically(root);
-    // `/docs` is the netdisk's root-relative form. A real host absolute
-    // path under the storage root is still accepted for old clients.
     let host_raw = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
@@ -317,12 +320,29 @@ pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     if is_system_dir(&normalized) {
         return Err(AppError::Forbidden("这是系统目录，不能通过网盘访问".into()));
     }
+    Ok(normalized)
+}
+
+/// Resolve a user-supplied path and refuse anything outside the storage root.
+pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
+    let normalized = join_under_root(root, input)?;
     let resolved = canonicalize_lenient(&normalized)?;
-    let root_canon = root.canonicalize().unwrap_or(root_norm);
+    let root_canon = root.canonicalize().unwrap_or(normalize_lexically(root));
     if !starts_with_path(&resolved, &root_canon) {
         return Err(AppError::Forbidden("路径在存储根目录之外".into()));
     }
     Ok(simplify_path(resolved))
+}
+
+/// The string the index stores for a netdisk path.
+///
+/// The scanner walks the storage root and writes down the paths it finds
+/// verbatim, so a row is found again by rebuilding that same string.
+/// Canonicalising would produce a different string whenever the root
+/// sits behind a symlink, and the delete would quietly match nothing.
+pub fn resolve_index_path(root: &Path, input: &str) -> AppResult<String> {
+    let normalized = join_under_root(root, input)?;
+    Ok(simplify_path(normalized).to_string_lossy().to_string())
 }
 
 /// The path a netdisk user sees: `/` at the storage root, `/docs/a.pdf`
@@ -515,6 +535,28 @@ mod tests {
         let inside = root.join("a.txt");
         std::fs::write(&inside, b"x").unwrap();
         assert!(resolve_under_root(&root, &inside.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn the_index_path_is_the_string_the_scanner_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/readme.txt"), b"x").unwrap();
+        // The scanner walks the root and stores the paths it finds, so
+        // a row is found again by rebuilding that same string -- not by
+        // canonicalising it.
+        let wanted = root.join("docs").join("readme.txt").to_string_lossy().to_string();
+        assert_eq!(resolve_index_path(&root, "/docs/readme.txt").unwrap(), wanted);
+    }
+
+    #[test]
+    fn the_index_path_cannot_leave_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(resolve_index_path(&root, "/../secret").is_err());
+        assert!(resolve_index_path(&root, "/docs/../../secret").is_err());
     }
 
     #[test]

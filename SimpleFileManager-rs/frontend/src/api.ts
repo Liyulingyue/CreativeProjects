@@ -1909,8 +1909,10 @@ export async function fetchShares(): Promise<{ shares: Share[]; count: number }>
 }
 
 export async function purgeShares(ids?: string[]): Promise<number> {
+  // POST, not DELETE: the request carries a body, and a body on DELETE
+  // is dropped by more than one HTTP client.
   const res = await authFetch(`${API_BASE}/shares/purge`, {
-    method: 'DELETE',
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(ids ? { ids } : {}),
   });

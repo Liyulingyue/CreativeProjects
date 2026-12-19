@@ -8,7 +8,6 @@ import {
   type ChatSession,
   type ChatMessage,
 } from '../api';
-import { authFetch } from '../auth';
 
 export function useChatSessions(sessionType: string = 'chat') {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -73,11 +72,10 @@ export function useChatSessions(sessionType: string = 'chat') {
   }, []);
 
   const deleteSession = useCallback(async (id: string) => {
-    await Promise.all([
-      deleteChatSession(id),
-      // also drop the agent's in-memory conversation context, otherwise it leaks
-      authFetch(`/api/agent/sessions/${id}`, { method: 'DELETE' }).catch(() => {}),
-    ]);
+    // Deleting the session rows is the whole job: the agent rebuilds
+    // its context from the database on every turn, so there is no
+    // second copy of the conversation to clean up afterwards.
+    await deleteChatSession(id);
     // The next conversation is chosen outside the state updater: an
     // updater is run during the render, and setting state from inside
     // one is a side effect the render should not have.

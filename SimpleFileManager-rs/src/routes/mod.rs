@@ -180,8 +180,10 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/agent/chat/abort", post(ai::agent_abort))
         .route("/api/chat", post(ai::chat_query))
         .route("/api/rag/status", get(ai::rag_status))
-        .route("/api/rag/indexed_files", get(ai::rag_indexed_files))
-        .route("/api/rag/indexed", delete(ai::rag_delete_file))
+        .route(
+            "/api/rag/files",
+            get(ai::rag_indexed_files).delete(ai::rag_delete_file),
+        )
         .route("/api/rag/clear", delete(ai::rag_clear))
         .route("/api/rag/query", post(ai::rag_query))
         .route("/api/rag/query/stream", post(ai::rag_query_stream))
@@ -207,7 +209,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/digest/{date}", get(ai::digest_get))
         .route("/api/organizer/snapshot", post(ai::organizer_snapshot))
         .route("/api/organizer/latest", get(ai::organizer_latest))
-        .route("/api/organizer/list", get(ai::organizer_list))
+        .route("/api/organizer/snapshots", get(ai::organizer_list))
         .route("/api/organizer/compare", get(ai::organizer_compare))
         .route("/api/organizer/cleanup", delete(ai::organizer_cleanup))
         .route("/api/plans", get(ai::plans_list))

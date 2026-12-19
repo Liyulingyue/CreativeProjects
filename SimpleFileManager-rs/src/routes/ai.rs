@@ -2639,27 +2639,14 @@ pub async fn rag_status(
     State(state): State<Arc<AppState>>,
     Extension(_user): Extension<AuthUser>,
 ) -> Json<Value> {
-    let indexed = state
-        .db
-        .call_sync(|conn| {
-            conn.query_row(
-                "SELECT COUNT(DISTINCT file_path) FROM file_vectors",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-        })
-        .unwrap_or(0);
-    let chunks = state
-        .db
-        .call_sync(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM file_vectors", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        })
-        .unwrap_or(0);
+    let totals = crate::search::index_totals(&state);
     Json(json!({
-        "indexed_files": indexed,
-        "total_chunks": chunks,
+        "indexed_count": totals.files,
+        "vector_count": totals.vectors,
+        "total_chunks": totals.chunks,
+        "semantic_percent": totals.semantic_percent(),
+        // The same numbers under the names an earlier client used.
+        "indexed_files": totals.files,
         "embedding_configured": state.index_embedding_config().ok().flatten().is_some(),
         "is_indexing": state.scan.running.load(std::sync::atomic::Ordering::SeqCst),
     }))
@@ -2687,7 +2674,11 @@ pub async fn rag_delete_file(
     // The index is shared, and the path is any path: this is the
     // administrator's button, the same as clearing the whole index.
     crate::auth::ensure_admin(&user)?;
-    crate::search::remove_file(&state, std::path::Path::new(&q.path))?;
+    // The page hands back the netdisk path it was shown. It still has
+    // to be a path of this netdisk: the index rows are keyed by the
+    // host path, so anything else would quietly match nothing.
+    let key = crate::util::resolve_index_path(&state.cfg.storage_root, &q.path)?;
+    crate::search::remove_file(&state, std::path::Path::new(&key))?;
     Ok(Json(json!({"success": true})))
 }
 
@@ -3736,12 +3727,37 @@ pub async fn digest_get(
 
 // ---- organizer -------------------------------------------------------
 
+/// The key a snapshot is stored under.
+///
+/// Two snapshots taken in the same second would otherwise share a key
+/// and the second would replace the first, so a collision gets a short
+/// suffix.
+fn next_snapshot_key(state: &AppState) -> AppResult<String> {
+    let base = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let taken = state.db.call_sync(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM snapshots WHERE date = ?1",
+            [&base],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    })?;
+    if taken == 0 {
+        return Ok(base);
+    }
+    Ok(format!("{base}:{}", crate::util::random_hex(2)))
+}
+
 pub async fn organizer_snapshot(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    // To the second, not to the day. The page's whole purpose is
+    // "take a snapshot, change some files, take another, compare", and
+    // a key with only the date makes the second snapshot overwrite the
+    // first: that comparison could never be made within one day.
+    let date = next_snapshot_key(&state)?;
     let root = state.cfg.storage_root.clone();
     let entries: Vec<(String, bool, u64, f64)> = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
@@ -3814,99 +3830,83 @@ pub async fn organizer_snapshot(
 
 pub async fn organizer_latest(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
-    let row = state.db.call_sync(|conn| {
+    crate::auth::ensure_admin(&user)?;
+    let row: Option<(String, i64)> = state.db.call_sync(|conn| {
         let row = conn
             .query_row(
                 "SELECT date, created_at FROM snapshots ORDER BY created_at DESC LIMIT 1",
                 [],
-                |row| Ok(json!({"date": row.get::<_, String>(0)?, "created_at": row.get::<_, i64>(1)?})),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .ok();
         Ok(row)
     })?;
-    Ok(Json(
-        row.unwrap_or_else(|| json!({"date": "", "created_at": 0})),
-    ))
-}
-
-pub async fn organizer_list(
-    State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
-) -> AppResult<Json<Value>> {
-    let rows = state.db.call_sync(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT date, created_at FROM snapshots ORDER BY created_at DESC LIMIT 90")?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(json!({"date": row.get::<_, String>(0)?, "created_at": row.get::<_, i64>(1)?}))
-            })?
-            .filter_map(Result::ok)
-            .collect();
-        Ok(rows)
-    })?;
-    Ok(Json(Value::Array(rows)))
+    // A date of "" is a thing the caller has to know how to read, so
+    // the absence of a snapshot is said outright.
+    let Some((date, created_at)) = row else {
+        return Ok(Json(json!({"has_snapshot": false})));
+    };
+    let counts = crate::organizer::counts_by_date(&state)?;
+    let counts = counts.get(&date).copied().unwrap_or_default();
+    Ok(Json(json!({
+        "has_snapshot": true,
+        "date": date,
+        "created_at": created_at,
+        "files": counts.files,
+        "dirs": counts.dirs,
+    })))
 }
 
 #[derive(Deserialize)]
 pub struct CompareQuery {
-    pub from: String,
-    pub to: String,
+    pub date_from: String,
+    pub date_to: String,
 }
 
+/// Compare two snapshots and say what could be done about the difference.
+///
+/// The names of the query parameters are the ones the page sends.
 pub async fn organizer_compare(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     Query(q): Query<CompareQuery>,
 ) -> AppResult<Json<Value>> {
-    let from_date = q.from.clone();
-    let to_date = q.to.clone();
-    let rows: Vec<(String, String, bool, i64, f64)> = state.db.call_sync(move |conn| {
-        let mut stmt = conn.prepare(
-            "SELECT path, date, is_dir, size, modified FROM snapshot_files WHERE date IN (?1, ?2)",
-        )?;
+    crate::auth::ensure_admin(&user)?;
+    let result = crate::organizer::compare(&state, &q.date_from, &q.date_to)?;
+    Ok(Json(serde_json::to_value(result).map_err(AppError::internal)?))
+}
+
+/// The snapshots that have been taken, newest first.
+pub async fn organizer_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
+    let counts = crate::organizer::counts_by_date(&state)?;
+    let rows: Vec<(String, i64)> = state.db.call_sync(|conn| {
+        let mut stmt = conn.prepare("SELECT date, created_at FROM snapshots ORDER BY created_at DESC")?;
         let rows = stmt
-            .query_map(rusqlite::params![from_date, to_date], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)? != 0,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, f64>(4)?,
-                ))
-            })?
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
     })?;
-    let mut from = std::collections::HashMap::new();
-    let mut to = std::collections::HashMap::new();
-    for (path, date, is_dir, size, modified) in rows {
-        if date == q.from {
-            from.insert(path, (is_dir, size, modified));
-        } else {
-            to.insert(path, (is_dir, size, modified));
-        }
-    }
-    let added: Vec<Value> = to
-        .iter()
-        .filter(|(path, _)| !from.contains_key(*path))
-        .map(|(path, (is_dir, size, _))| json!({"path": path, "is_dir": is_dir, "size": size}))
+    let snapshots: Vec<Value> = rows
+        .into_iter()
+        .map(|(date, created_at)| {
+            let counts = counts.get(&date).copied().unwrap_or_default();
+            json!({
+                "date": date,
+                "created_at": created_at,
+                "file_count": counts.total(),
+                "files": counts.files,
+                "dirs": counts.dirs,
+            })
+        })
         .collect();
-    let removed: Vec<Value> = from
-        .iter()
-        .filter(|(path, _)| !to.contains_key(*path))
-        .map(|(path, (is_dir, size, _))| json!({"path": path, "is_dir": is_dir, "size": size}))
-        .collect();
-    Ok(Json(json!({
-        "from": q.from,
-        "to": q.to,
-        "added": added,
-        "removed": removed,
-        "added_count": added.len(),
-        "removed_count": removed.len(),
-    })))
+    Ok(Json(json!({ "snapshots": snapshots })))
 }
 
 pub async fn organizer_cleanup(
@@ -3915,9 +3915,13 @@ pub async fn organizer_cleanup(
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
     let removed = state.db.call_sync(|conn| {
+        // The snapshots are keyed "YYYY-MM-DD HH:MM:SS", so the cutoff
+        // has to carry a time as well: a bare day would sort before
+        // every snapshot taken on that day, and the day itself would
+        // be thrown away with the rest.
         let cutoff = chrono::Local::now()
             .checked_sub_signed(chrono::Duration::days(30))
-            .map(|d| d.format("%Y-%m-%d").to_string())
+            .map(|d| d.format("%Y-%m-%d 00:00:00").to_string())
             .unwrap_or_default();
         conn.execute("DELETE FROM snapshot_files WHERE date < ?1", [&cutoff])?;
         let changed = conn.execute("DELETE FROM snapshots WHERE date < ?1", [&cutoff])?;
@@ -4508,6 +4512,13 @@ pub struct AllToolsRequest {
     pub enabled: bool,
 }
 
+/// The one tool the bulk switch does not touch.
+///
+/// "Show everything" is about letting the model *plan*, not about handing
+/// it a shell. A command runner is switched on by hand, one click, on the
+/// tool's own row, where the reason for it is written down next to it.
+const BULK_TOGGLE_EXCLUDED: [&str; 1] = ["run_command"];
+
 pub async fn skills_tools_all(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
@@ -4515,13 +4526,23 @@ pub async fn skills_tools_all(
 ) -> AppResult<Json<Value>> {
     crate::auth::ensure_admin(&user)?;
     let mut value = load_skills_state(&state);
+    let mut skipped: Vec<String> = Vec::new();
     if let Some(tools) = value.get_mut("tools").and_then(|v| v.as_object_mut()) {
-        for tool in tools.values_mut() {
+        for (name, tool) in tools.iter_mut() {
+            if BULK_TOGGLE_EXCLUDED.contains(&name.as_str()) {
+                skipped.push(name.clone());
+                continue;
+            }
             tool["enabled"] = json!(req.enabled);
         }
     }
     save_skills_state(&state, &value)?;
-    Ok(Json(json!({"all_enabled": req.enabled})))
+    Ok(Json(json!({
+        "all_enabled": req.enabled,
+        // The page says the command runner is not part of the bulk
+        // switch; this says which ones actually were left alone.
+        "skipped": skipped,
+    })))
 }
 
 // ---- skill resources -------------------------------------------------
