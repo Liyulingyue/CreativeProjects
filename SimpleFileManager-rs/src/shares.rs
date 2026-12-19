@@ -216,15 +216,28 @@ pub fn note_visit(state: &AppState, id: &str) {
     });
 }
 
-pub fn note_download(state: &AppState, id: &str) {
+/// Count one download against the share's limit, and say whether it
+/// was allowed.
+///
+/// The check and the count are the same statement on purpose. Reading
+/// the counter in one request and adding to it in the next lets two
+/// downloads started together both pass a limit of one.
+pub fn note_download(state: &AppState, id: &str) -> bool {
     let now = now_secs();
-    let _ = state.db.call_sync(move |conn| {
-        conn.execute(
-            "UPDATE shares SET downloads = downloads + 1, last_access = ?1 WHERE id = ?2",
-            rusqlite::params![now, id],
-        )?;
-        Ok(())
-    });
+    state
+        .db
+        .call_sync(move |conn| {
+            let changed = conn.execute(
+                "UPDATE shares
+                 SET downloads = downloads + 1, last_access = ?1
+                 WHERE id = ?2 AND revoked = 0
+                   AND (expires_at = 0 OR expires_at >= ?1)
+                   AND (max_downloads = 0 OR downloads < max_downloads)",
+                rusqlite::params![now, id],
+            )?;
+            Ok(changed > 0)
+        })
+        .unwrap_or(false)
 }
 
 pub fn hash_password(password: &str) -> String {

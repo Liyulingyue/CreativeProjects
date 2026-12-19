@@ -560,7 +560,7 @@ pub async fn fs_upload_chunk(
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let manager = UploadManager::new(&state);
-    let target = manager.target_path(&q.upload_id)?;
+    let target = manager.target_path(&state, &q.upload_id)?;
     check_access(&state, &user, &target, AccessMode::Write)?;
     Ok(Json(manager.write_chunk(&q.upload_id, q.index, &body)?))
 }
@@ -591,7 +591,7 @@ pub async fn fs_upload_complete(
     Query(q): Query<UploadCompleteQuery>,
 ) -> AppResult<Json<Value>> {
     let manager = UploadManager::new(&state);
-    let target = manager.target_path(&q.upload_id)?;
+    let target = manager.target_path(&state, &q.upload_id)?;
     check_access(&state, &user, &target, AccessMode::Write)?;
     let overwrite = if q.overwrite.is_empty() {
         "never"
@@ -683,34 +683,41 @@ pub async fn fs_trash(
 }
 
 
+// The trash is one bin for the whole netdisk: it does not remember
+// whose file is in it. Letting any account empty or shred it would let
+// one person destroy another's deleted files, so these are the
+// administrator's -- the same line the "clear the index" button draws.
 pub async fn fs_trash_restore(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(entry_id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
-    let _ = user;
+    ensure_admin(&user)?;
     Ok(Json(crate::trash::restore(&state, &entry_id)?))
 }
 
 pub async fn fs_trash_purge(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     axum::extract::Path(entry_id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
     Ok(Json(crate::trash::purge(&state, &entry_id)?))
 }
 
 pub async fn fs_trash_empty(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
     Ok(Json(crate::trash::empty(&state)?))
 }
 
 pub async fn fs_trash_purge_expired(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
     let removed = crate::trash::purge_expired(&state, state.retention_days())?;
     Ok(Json(json!({"removed": removed.len(), "entries": removed})))
 }
@@ -776,7 +783,9 @@ pub async fn fs_version_delete(
 ) -> AppResult<Json<Value>> {
     if let Some((path, _, _)) = crate::versions::get(&state, id)? {
         let target = resolve_under_root(&state.cfg.storage_root, &path)?;
-        check_access(&state, &user, &target, AccessMode::Read)?;
+        // Removing a version destroys a saved copy of the file; a
+        // read-only token must not be able to do that.
+        check_access(&state, &user, &target, AccessMode::Write)?;
     }
     if !crate::versions::delete(&state, id)? {
         return Err(AppError::NotFound("找不到这个版本".into()));
@@ -1322,7 +1331,15 @@ pub async fn share_download(
     if target.is_dir() {
         return Err(AppError::BadRequest("请指定要下载的文件".into()));
     }
-    crate::shares::note_download(&state, &id);
+    // Taking the count is what decides whether this download may go
+    // ahead: a share whose last download was claimed a moment ago is
+    // spent, even if the lookup above still showed one remaining.
+    if !crate::shares::note_download(&state, &id) {
+        // "Not found" rather than "gone": to a visitor without an
+        // account, a spent share and a share that never existed are
+        // the same thing, and the answer should not tell them which.
+        return Err(AppError::NotFound("这个分享已失效".into()));
+    }
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     crate::files::public_file_response(&target, range).await
 }

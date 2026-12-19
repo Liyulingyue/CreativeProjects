@@ -186,8 +186,43 @@ pub fn listing(state: &AppState, retention_days: i64) -> TrashListing {
     }
 }
 
+/// Where one trash entry lives, for an id that came in from a request.
+///
+/// The id is a path segment: joined unchecked, `..` turns into the
+/// storage root itself, and purge would then remove_dir_all the whole
+/// netdisk. Only the shape the service itself generates is accepted.
+fn entry_dir(state: &AppState, entry_id: &str) -> AppResult<PathBuf> {
+    let root = trash_root(state);
+    let dir = safe_entry_dir(&root, entry_id)?;
+    // Belt and braces: the shape check already keeps this inside, but a
+    // symlink planted inside the trash should not be able to lead out.
+    let root_canon = root.canonicalize().unwrap_or(root.clone());
+    let dir_canon = dir.canonicalize().unwrap_or(dir.clone());
+    if !dir_canon.starts_with(&root_canon) {
+        return Err(AppError::Forbidden("回收站条目在回收站之外".into()));
+    }
+    Ok(dir)
+}
+
+/// `root/entry_id` for an id that came in from a request.
+///
+/// The id is one path segment of a URL. Joined unchecked, `..` names
+/// the storage root itself, and purge would then remove_dir_all the
+/// whole netdisk. Only the shape the service writes is accepted.
+fn safe_entry_dir(root: &Path, entry_id: &str) -> AppResult<PathBuf> {
+    let well_formed = !entry_id.is_empty()
+        && entry_id.len() <= 64
+        && entry_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !well_formed {
+        return Err(AppError::BadRequest("回收站条目 id 不合法".into()));
+    }
+    Ok(root.join(entry_id))
+}
+
 pub fn restore(state: &AppState, entry_id: &str) -> AppResult<Value> {
-    let entry_dir = trash_root(state).join(entry_id);
+    let entry_dir = entry_dir(state, entry_id)?;
     if !entry_dir.exists() {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
     }
@@ -209,8 +244,13 @@ pub fn restore(state: &AppState, entry_id: &str) -> AppResult<Value> {
         .map(PathBuf::from);
     let mut dest = match original {
         Some(path) => {
+            // Both sides canonicalised, or the comparison is between
+            // two spellings of one directory: on Windows a canonical
+            // path carries the `\\?\` prefix and never starts with the
+            // plain form of its own root, so every restore was refused.
+            let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
             let path = path.canonicalize().unwrap_or(path);
-            if !path.starts_with(root) {
+            if !path.starts_with(&root_canon) {
                 return Err(AppError::BadRequest("原路径不在存储根目录内".into()));
             }
             path
@@ -259,7 +299,7 @@ pub fn restore(state: &AppState, entry_id: &str) -> AppResult<Value> {
 }
 
 pub fn purge(state: &AppState, entry_id: &str) -> AppResult<Value> {
-    let entry_dir = trash_root(state).join(entry_id);
+    let entry_dir = entry_dir(state, entry_id)?;
     if !entry_dir.exists() {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
     }
@@ -366,4 +406,43 @@ pub fn log(state: &AppState) -> AppResult<Vec<crate::models::TrashLogEntry>> {
             .collect();
         Ok(rows)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trash_id_cannot_name_anything_but_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".trash");
+        std::fs::create_dir_all(&root).unwrap();
+
+        // The service's own ids pass, and stay inside the trash.
+        let ok = safe_entry_dir(&root, "20260101-120000-abc123").unwrap();
+        assert!(ok.starts_with(&root));
+
+        // `..` joined to the trash root is the storage root: purging it
+        // would delete every file in the netdisk.
+        for bad in [
+            "..",
+            "../..",
+            ".",
+            "",
+            "a/b",
+            r"a\b",
+            "/etc",
+            r"C:\Windows",
+            "ok%2F..%2F..",
+            "with space",
+            "with.dot",
+        ] {
+            assert!(
+                safe_entry_dir(&root, bad).is_err(),
+                "should refuse {bad:?}"
+            );
+        }
+        let long = "a".repeat(65);
+        assert!(safe_entry_dir(&root, &long).is_err());
+    }
 }
