@@ -83,6 +83,28 @@ fn start_background(state: Arc<state::AppState>) {
             }
         });
     }
+
+    // Expired session tokens are left behind in the table: one row per
+    // login, and nothing ever removes them. They are worth nothing to
+    // anybody once they expire, so they go. The same holds for the
+    // long-lived API tokens whose validity has run out.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                let now = util::now_secs();
+                let _ = state.db.call_sync(|conn| {
+                    conn.execute("DELETE FROM tokens WHERE expires < ?1", [now as f64])?;
+                    conn.execute(
+                        "DELETE FROM api_tokens WHERE expires_at > 0 AND expires_at < ?1",
+                        [now],
+                    )?;
+                    Ok(())
+                });
+            }
+        });
+    }
 }
 
 async fn shutdown_signal() {

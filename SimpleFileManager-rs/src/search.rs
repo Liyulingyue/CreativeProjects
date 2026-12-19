@@ -68,16 +68,6 @@ pub fn is_indexable(path: &Path) -> bool {
     is_text_extension(&ext) || crate::doc_extract::is_document(path)
 }
 
-fn is_system_dir(path: &Path) -> bool {
-    path.components().any(|c| {
-        let part = c.as_os_str().to_string_lossy();
-        matches!(
-            part.as_ref(),
-            ".simplefilemanager" | ".trash" | ".uploads" | ".versions"
-        )
-    })
-}
-
 pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
     if !path.is_file() || is_system_dir(path) || !is_indexable(path) {
         return Ok(false);

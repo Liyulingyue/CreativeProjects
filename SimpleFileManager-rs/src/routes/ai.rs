@@ -594,11 +594,39 @@ pub async fn chat_sessions_create(
     }))
 }
 
+/// Whether `session_id` is a conversation that belongs to `user`.
+///
+/// Messages are keyed by the session only. Every route that adds,
+/// renames or removes them therefore has to check the session's owner
+/// first, or anybody who learns a session id -- they are not secret --
+/// can write into or wipe somebody else's conversation.
+fn own_session(state: &AppState, user: &AuthUser, session_id: &str) -> AppResult<bool> {
+    let owner = user.username.clone();
+    let session_id = session_id.to_string();
+    state.db.call_sync(move |conn| {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM chat_sessions WHERE id = ?1 AND owner = ?2",
+            rusqlite::params![session_id, owner],
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    })
+}
+
+fn require_own_session(state: &AppState, user: &AuthUser, session_id: &str) -> AppResult<()> {
+    if own_session(state, user, session_id)? {
+        Ok(())
+    } else {
+        Err(AppError::NotFound("找不到这个对话".into()))
+    }
+}
+
 pub async fn chat_sessions_delete(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
+    require_own_session(&state, &user, &id)?;
     let owner = user.username.clone();
     state.db.call_sync(move |conn| {
         conn.execute("DELETE FROM chat_messages WHERE session_id = ?1", [&id])?;
@@ -618,10 +646,11 @@ pub struct TitleRequest {
 
 pub async fn chat_sessions_title(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<TitleRequest>,
 ) -> AppResult<Json<Value>> {
+    require_own_session(&state, &user, &id)?;
     state.db.call_sync(move |conn| {
         conn.execute(
             "UPDATE chat_sessions SET title = ?1 WHERE id = ?2",
@@ -657,9 +686,10 @@ pub struct MessageRequest {
 
 pub async fn chat_messages_add(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     Json(req): Json<MessageRequest>,
 ) -> AppResult<Json<ChatMessage>> {
+    require_own_session(&state, &user, &req.session_id)?;
     let id = random_hex(16);
     let now = now_millis();
     let activity = if req.activity.is_null() {
@@ -1662,12 +1692,25 @@ fn import_zip_skill(state: &AppState, data: &[u8], requested_id: &str) -> AppRes
         let Some(name) = safe_skill_rel(file.name()) else {
             return Err(AppError::BadRequest("ZIP 中包含不安全的路径".into()));
         };
-        let mut buffer = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut buffer)?;
-        total += buffer.len();
-        if total > 50 * 1024 * 1024 {
+        // A compressed entry can say anything about its size, and the
+        // true size is only known once it has been decompressed. Read
+        // with a hard cap on top of the remaining budget so a 1 MB
+        // archive cannot make the service materialise a gigabyte before
+        // the check below ever runs.
+        const SKILL_PACK_LIMIT: usize = 50 * 1024 * 1024;
+        let remaining = SKILL_PACK_LIMIT.saturating_sub(total);
+        if file.size() as usize > remaining {
             return Err(AppError::PayloadTooLarge("技能包超过 50 MB".into()));
         }
+        let mut buffer = Vec::new();
+        let read = std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut file, remaining as u64 + 1),
+            &mut buffer,
+        )?;
+        if read > remaining {
+            return Err(AppError::PayloadTooLarge("技能包超过 50 MB".into()));
+        }
+        total += buffer.len();
         entries.push((name, buffer));
         if entries.len() > 200 {
             return Err(AppError::BadRequest("技能包文件数超过 200".into()));
@@ -2299,17 +2342,50 @@ fn remove_cancel_flag(session_id: &str) {
     cancel_flags().lock().unwrap().remove(session_id);
 }
 
+/// How long a stream may stay open with no frame before a keep-alive
+/// line is sent. Proxies and browsers close an idle connection after
+/// about a minute; a model that is thinking for longer than that must
+/// not come back to a dead socket.
+const SSE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The longest one agent turn may take, whatever happens upstream.
+/// Each step allows the model a few minutes, so this is deliberately
+/// generous; it exists so a stuck upstream cannot hold a task forever.
+const SSE_MAX_LIFETIME: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 fn sse_response_stream(rx: tokio::sync::mpsc::UnboundedReceiver<Bytes>) -> Response {
-    let stream = stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|bytes| (Ok::<Bytes, std::io::Error>(bytes), rx))
-    });
+    let started = std::time::Instant::now();
+    let stream = stream::unfold(
+        (rx, started),
+        |(mut rx, started)| async move {
+            if started.elapsed() > SSE_MAX_LIFETIME {
+                // Stop producing: the body ends, and the task feeding the
+                // channel sees `tx.is_closed()` on its next send.
+                return None;
+            }
+            match tokio::time::timeout(SSE_KEEPALIVE, rx.recv()).await {
+                // The receiver is gone: the turn is over.
+                Ok(None) => None,
+                Ok(Some(bytes)) => Some((Ok::<Bytes, std::io::Error>(bytes), (rx, started))),
+                // A comment line: the browser ignores it, and it keeps
+                // the connection from being reaped while the model is
+                // still thinking. from_static is a borrowed slice, so
+                // building it here each time costs nothing.
+                Err(_) => Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b": keep-alive\n\n")),
+                    (rx, started),
+                )),
+            }
+        },
+    );
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-cache")
+        // Disable proxy buffering, or the frames queue up in the proxy
+        // and the keep-alive is the only thing that gets through.
         .header(header::CONNECTION, "keep-alive")
+        .header("X-Accel-Buffering", "no")
         .body(Body::from_stream(stream))
         .unwrap()
 }
@@ -2605,9 +2681,12 @@ pub struct RagDeleteQuery {
 
 pub async fn rag_delete_file(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     Query(q): Query<RagDeleteQuery>,
 ) -> AppResult<Json<Value>> {
+    // The index is shared, and the path is any path: this is the
+    // administrator's button, the same as clearing the whole index.
+    crate::auth::ensure_admin(&user)?;
     crate::search::remove_file(&state, std::path::Path::new(&q.path))?;
     Ok(Json(json!({"success": true})))
 }
@@ -3058,14 +3137,20 @@ async fn run_image_index(state: Arc<AppState>, limit: usize, rebuild: bool) {
     tracing::info!("image index finished: {done} pictures");
 }
 
-pub async fn images_pause(Extension(_user): Extension<AuthUser>) -> Json<Value> {
+pub async fn images_pause(
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
     IMAGE_PAUSED.store(true, Ordering::SeqCst);
-    Json(json!({"running": IMAGE_RUNNING.load(Ordering::SeqCst), "paused": true}))
+    Ok(Json(json!({"running": IMAGE_RUNNING.load(Ordering::SeqCst), "paused": true})))
 }
 
-pub async fn images_resume(Extension(_user): Extension<AuthUser>) -> Json<Value> {
+pub async fn images_resume(
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
     IMAGE_PAUSED.store(false, Ordering::SeqCst);
-    Json(json!({"running": IMAGE_RUNNING.load(Ordering::SeqCst), "paused": false}))
+    Ok(Json(json!({"running": IMAGE_RUNNING.load(Ordering::SeqCst), "paused": false})))
 }
 
 // ---- ocr -------------------------------------------------------------
@@ -3432,20 +3517,27 @@ async fn run_ocr_queue(state: Arc<AppState>, limit: usize) {
     tracing::info!("OCR queue finished: {done} documents");
 }
 
-pub async fn ocr_pause(Extension(_user): Extension<AuthUser>) -> Json<Value> {
+pub async fn ocr_pause(
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
     OCR_PAUSED.store(true, Ordering::SeqCst);
-    Json(json!({"running": OCR_RUNNING.load(Ordering::SeqCst), "paused": true}))
+    Ok(Json(json!({"running": OCR_RUNNING.load(Ordering::SeqCst), "paused": true})))
 }
 
-pub async fn ocr_resume(Extension(_user): Extension<AuthUser>) -> Json<Value> {
+pub async fn ocr_resume(
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
     OCR_PAUSED.store(false, Ordering::SeqCst);
-    Json(json!({"running": OCR_RUNNING.load(Ordering::SeqCst), "paused": false}))
+    Ok(Json(json!({"running": OCR_RUNNING.load(Ordering::SeqCst), "paused": false})))
 }
 
-pub async fn ocr_stop(Extension(_user): Extension<AuthUser>) -> Json<Value> {
+pub async fn ocr_stop(Extension(user): Extension<AuthUser>) -> AppResult<Json<Value>> {
+    crate::auth::ensure_admin(&user)?;
     OCR_PAUSED.store(true, Ordering::SeqCst);
     OCR_RUNNING.store(false, Ordering::SeqCst);
-    Json(json!({"running": false}))
+    Ok(Json(json!({"running": false})))
 }
 
 #[derive(Deserialize)]
@@ -3928,21 +4020,39 @@ fn get_plan(state: &AppState, id: &str) -> AppResult<Option<AgentPlan>> {
     })
 }
 
+/// One plan, for the person who owns it.
+///
+/// The list route filters by owner; the single-plan routes did not, so
+/// knowing a plan id was enough to read somebody else's plan, delete
+/// it, approve it, or -- the part that matters -- execute it. The
+/// actions run with the caller's permissions, and one of the action
+/// types is a shell command, so "approve and execute someone else's
+/// plan" is a way to run a command that nobody approved. The
+/// administrator is not restricted, as everywhere else in the service.
+fn own_plan(state: &AppState, user: &AuthUser, id: &str) -> AppResult<AgentPlan> {
+    let plan = get_plan(state, id)?
+        .ok_or_else(|| AppError::NotFound("找不到这个计划".into()))?;
+    if !user.is_admin() && plan.owner != user.username {
+        // Not found, not forbidden: the id is not theirs to know about.
+        return Err(AppError::NotFound("找不到这个计划".into()));
+    }
+    Ok(plan)
+}
+
 pub async fn plans_get(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<AgentPlan>> {
-    Ok(Json(get_plan(&state, &id)?.ok_or_else(|| {
-        AppError::NotFound("找不到这个计划".into())
-    })?))
+    Ok(Json(own_plan(&state, &user, &id)?))
 }
 
 pub async fn plans_log(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
+    own_plan(&state, &user, &id)?;
     let rows: Vec<Value> = state.db.call_sync(move |conn| {
         let mut stmt = conn.prepare(
             "SELECT id, plan_id, action_index, action_type, ok, message, created_at
@@ -3970,7 +4080,13 @@ pub async fn plans_log(
     Ok(Json(json!({"log": rows})))
 }
 
-fn set_plan_status(state: &AppState, id: &str, status: &str) -> AppResult<AgentPlan> {
+fn set_plan_status(
+    state: &AppState,
+    user: &AuthUser,
+    id: &str,
+    status: &str,
+) -> AppResult<AgentPlan> {
+    own_plan(state, user, id)?;
     let id_for_db = id.to_string();
     let status_for_db = status.to_string();
     let now = now_secs();
@@ -3994,25 +4110,26 @@ fn set_plan_status(state: &AppState, id: &str, status: &str) -> AppResult<AgentP
 
 pub async fn plans_approve(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<AgentPlan>> {
-    Ok(Json(set_plan_status(&state, &id, "approved")?))
+    Ok(Json(set_plan_status(&state, &user, &id, "approved")?))
 }
 
 pub async fn plans_reject(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<AgentPlan>> {
-    Ok(Json(set_plan_status(&state, &id, "rejected")?))
+    Ok(Json(set_plan_status(&state, &user, &id, "rejected")?))
 }
 
 pub async fn plans_delete(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
+    own_plan(&state, &user, &id)?;
     state.db.call_sync(move |conn| {
         conn.execute("DELETE FROM plans WHERE id = ?1", [&id])?;
         conn.execute("DELETE FROM execution_log WHERE plan_id = ?1", [&id])?;
@@ -4026,7 +4143,7 @@ pub async fn plans_execute(
     Extension(user): Extension<AuthUser>,
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<AgentPlan>> {
-    let plan = get_plan(&state, &id)?.ok_or_else(|| AppError::NotFound("找不到这个计划".into()))?;
+    let plan = own_plan(&state, &user, &id)?;
     if plan.status != "approved" && plan.status != "pending" {
         return Err(AppError::BadRequest("这个计划现在不能执行".into()));
     }
@@ -4117,7 +4234,7 @@ pub async fn plans_execute(
         })?;
     }
     let status = if all_ok { "executed" } else { "failed" };
-    Ok(Json(set_plan_status(&state, &id, status)?))
+    Ok(Json(set_plan_status(&state, &user, &id, status)?))
 }
 
 // ---- skills ----------------------------------------------------------

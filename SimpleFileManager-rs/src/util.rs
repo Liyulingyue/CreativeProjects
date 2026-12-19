@@ -267,6 +267,21 @@ fn simplify_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// The service's own directories live inside the storage root: the
+/// database and secrets, the trash, the version history and the upload
+/// scratch space. They are part of the machine, not of the netdisk, and
+/// must not be reachable through the netdisk interface -- not even for
+/// the administrator, whose account is stored in one of them.
+pub fn is_system_dir(path: &Path) -> bool {
+    path.components().any(|c| {
+        let part = c.as_os_str().to_string_lossy();
+        matches!(
+            part.as_ref(),
+            ".simplefilemanager" | ".trash" | ".uploads" | ".versions"
+        )
+    })
+}
+
 /// Resolve a user-supplied path and refuse anything outside the storage root.
 pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     if input.contains('\0') {
@@ -294,6 +309,13 @@ pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     let normalized = normalize_lexically(&joined);
     if !starts_with_path(&normalized, &root_norm) {
         return Err(AppError::Forbidden("路径在存储根目录之外".into()));
+    }
+    // The service's own directories are inside the storage root but
+    // they are not part of the netdisk: downloading app.db through the
+    // file API would hand out the password hashes and the signing
+    // secret of the whole installation.
+    if is_system_dir(&normalized) {
+        return Err(AppError::Forbidden("这是系统目录，不能通过网盘访问".into()));
     }
     let resolved = canonicalize_lenient(&normalized)?;
     let root_canon = root.canonicalize().unwrap_or(root_norm);
@@ -493,6 +515,30 @@ mod tests {
         let inside = root.join("a.txt");
         std::fs::write(&inside, b"x").unwrap();
         assert!(resolve_under_root(&root, &inside.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn the_services_own_files_are_not_part_of_the_netdisk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join(".simplefilemanager")).unwrap();
+        std::fs::write(root.join(".simplefilemanager/app.db"), b"users").unwrap();
+        std::fs::create_dir_all(root.join(".trash/entry")).unwrap();
+        std::fs::write(root.join(".trash/entry/meta.json"), b"{}").unwrap();
+        std::fs::create_dir_all(root.join(".uploads")).unwrap();
+        std::fs::write(root.join("docs.txt"), b"hello").unwrap();
+
+        // app.db holds every password hash in the installation; letting
+        // it through the file API hands them to whoever asks.
+        assert!(resolve_under_root(&root, "/.simplefilemanager/app.db").is_err());
+        assert!(resolve_under_root(&root, "/.trash/entry/meta.json").is_err());
+        assert!(resolve_under_root(&root, "/.uploads/abc/part").is_err());
+        assert!(resolve_under_root(&root, "/.versions/x").is_err());
+        // Reached by the host path rather than the virtual one.
+        let host = root.join(".simplefilemanager").join("app.db");
+        assert!(resolve_under_root(&root, &host.to_string_lossy()).is_err());
+        // A file with a similar name is still an ordinary file.
+        assert!(resolve_under_root(&root, "/docs.txt").is_ok());
     }
 
     #[test]
