@@ -113,7 +113,15 @@ export function OrganizerPage() {
                         </div>
                       </div>
                       {idx < snapshots.length - 1 && (
-                        <button onClick={() => handleCompare(snap.date, snapshots[idx + 1].date)}
+                        // The list runs newest first, so the row below is
+                        // the older snapshot. "from" has to be the older
+                        // one: the server reads a file that is in the
+                        // later snapshot but not the earlier one as an
+                        // addition, and the other way round as a
+                        // deletion. Passing them the other way round
+                        // turned every deleted file into a suggestion
+                        // to move it somewhere.
+                        <button onClick={() => handleCompare(snapshots[idx + 1].date, snap.date)}
                           className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs hover:bg-slate-200 transition-colors">对比变化</button>
                       )}
                     </div>
@@ -124,7 +132,7 @@ export function OrganizerPage() {
 
             {compareResult && (
               <div className="bg-white rounded-lg border border-slate-200 p-5">
-                <div className="text-base font-semibold text-slate-700 mb-4">变化分析: {formatDate(compareResult.date_to)} vs {formatDate(compareResult.date_from)}</div>
+                <div className="text-base font-semibold text-slate-700 mb-4">变化分析: {formatDate(compareResult.date_from)} → {formatDate(compareResult.date_to)}</div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
                   <div className="bg-green-50 rounded-lg p-3 text-center"><div className="text-xl font-bold text-green-600">{compareResult.added_files.length}</div><div className="text-xs text-slate-500">新增文件</div></div>
                   <div className="bg-blue-50 rounded-lg p-3 text-center"><div className="text-xl font-bold text-blue-600">{compareResult.added_dirs.length}</div><div className="text-xs text-slate-500">新增目录</div></div>

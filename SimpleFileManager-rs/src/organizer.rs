@@ -334,6 +334,89 @@ pub fn counts_by_date(state: &AppState) -> AppResult<HashMap<String, SnapshotCou
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// A state of its own in a fresh directory, so a test never touches
+    /// a real data directory or another test's rows.
+    fn fresh_state() -> std::sync::Arc<crate::state::AppState> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!(
+            "sfm-organizer-test-{}-{n}",
+            std::process::id()
+        ));
+        let cfg = Config {
+            storage_root: root.clone(),
+            data_dir: root.join(".simplefilemanager"),
+            bind: String::new(),
+            init_password: String::new(),
+            allow_insecure_no_auth: true,
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            llm_api_key: String::new(),
+            embedding_base_url: String::new(),
+            embedding_model: String::new(),
+            embedding_api_key: String::new(),
+            ocr_base_url: String::new(),
+            ocr_api_key: String::new(),
+            image_embedding_base_url: String::new(),
+            max_chunk_bytes: 0,
+        };
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        crate::state::AppState::new(cfg).unwrap()
+    }
+
+    fn snapshot(state: &crate::state::AppState, date: &str, files: &[&str]) {
+        let date = date.to_string();
+        let rows: Vec<(String, String, i64, i64, f64)> = files
+            .iter()
+            .map(|p| (p.to_string(), date.clone(), 0, 0, 0.0))
+            .collect();
+        state.db.call_sync(move |conn| {
+            conn.execute(
+                "INSERT INTO snapshots (date, root_path, created_at, truncated) VALUES (?1, '', 0, 0)",
+                [&date],
+            )?;
+            for (path, date, is_dir, size, modified) in &rows {
+                conn.execute(
+                    "INSERT INTO snapshot_files (date, path, is_dir, size, modified)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![date, path, is_dir, size, modified],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The direction of the comparison is the whole point of it: a file
+    /// that appeared between the two snapshots is an addition, and one
+    /// that went away is a deletion. Reading them the other way round
+    /// turned every deleted file into a suggestion to move it.
+    #[test]
+    fn a_file_that_appeared_is_an_addition_and_one_that_vanished_is_a_deletion() {
+        let state = fresh_state();
+        snapshot(&state, "2026-01-01 10:00:00", &["kept.txt", "gone.txt"]);
+        snapshot(&state, "2026-01-01 11:00:00", &["kept.txt", "new.txt"]);
+
+        let result = compare(&state, "2026-01-01 10:00:00", "2026-01-01 11:00:00").unwrap();
+        let added: Vec<&str> = result.added_files.iter().map(|f| f.path.as_str()).collect();
+        let deleted: Vec<&str> = result.deleted_files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(added, vec!["/new.txt"]);
+        assert_eq!(deleted, vec!["/gone.txt"]);
+
+        // And the suggestion is about the file that is really there.
+        let kinds: Vec<&str> = result.suggestions.iter().map(|s| s.kind.as_str()).collect();
+        assert!(kinds.contains(&"move"));
+        assert!(
+            result
+                .suggestions
+                .iter()
+                .all(|s| s.source_path.as_deref() != Some("/gone.txt")),
+            "建议里出现了一个已经被删掉的文件"
+        );
+    }
 
     fn change(path: &str) -> FileChange {
         FileChange {
