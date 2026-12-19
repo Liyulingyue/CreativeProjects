@@ -21,7 +21,7 @@ pub async fn embed_texts(state: &AppState, texts: &[String]) -> AppResult<Vec<Ve
     }
     let Some(cfg) = state.current_embedding_config()? else {
         return Err(AppError::ServiceUnavailable(
-            "还没有配置 embedding 服务（EMBEDDING_BASE_URL 或 embedding providers）".into(),
+            "还没有配置向量服务：可以在「设置 → 模型服务」里添加一个".into(),
         ));
     };
     let url = endpoint(&cfg.base_url, "/embeddings");
@@ -383,7 +383,7 @@ pub async fn ocr_image(state: &AppState, image: &[u8]) -> AppResult<String> {
     let base = state.cfg.ocr_base_url.trim();
     if base.is_empty() {
         return Err(AppError::ServiceUnavailable(
-            "还没有配置外部 OCR 服务（OCR_BASE_URL）".into(),
+            "还没有配置 OCR 服务".into(),
         ));
     }
     let url = format!("{}/ocr", base.trim_end_matches('/'));
@@ -421,7 +421,7 @@ pub async fn embed_image(state: &AppState, image: &[u8]) -> AppResult<Vec<f32>> 
     let base = state.cfg.image_embedding_base_url.trim();
     if base.is_empty() {
         return Err(AppError::ServiceUnavailable(
-            "还没有配置图片 embedding 服务（IMAGE_EMBEDDING_BASE_URL）".into(),
+            "还没有配置图片向量服务：以文搜图需要一个图片 embedding 服务，由部署的人在服务端设置 IMAGE_EMBEDDING_BASE_URL 后重启".into(),
         ));
     }
     let marker = image_marker(state).await?;
@@ -493,7 +493,7 @@ pub async fn embed_image_text(state: &AppState, text: &str) -> AppResult<Vec<f32
     let base = state.cfg.image_embedding_base_url.trim();
     if base.is_empty() {
         return Err(AppError::ServiceUnavailable(
-            "还没有配置图片 embedding 服务（IMAGE_EMBEDDING_BASE_URL）".into(),
+            "还没有配置图片向量服务：以文搜图需要一个图片 embedding 服务，由部署的人在服务端设置 IMAGE_EMBEDDING_BASE_URL 后重启".into(),
         ));
     }
     let url = format!("{}/v1/embeddings", base.trim_end_matches('/'));

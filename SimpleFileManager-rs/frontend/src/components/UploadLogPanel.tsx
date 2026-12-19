@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { fetchCurrentUser } from '../api';
 import { Icon } from './ui/Icon';
 
 interface UploadEntry {
@@ -62,6 +63,14 @@ export function UploadLogPanel() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // The log is one list for the whole netdisk; clearing it is the
+  // administrator's, and the server says so. Hide the button rather
+  // than offer one that can only fail.
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  useEffect(() => {
+    fetchCurrentUser().then(u => setIsAdmin(u.is_admin)).catch(() => setIsAdmin(false));
+  }, []);
 
   const load = useCallback(async (limit = PAGE_SIZE) => {
     try {
@@ -119,11 +128,13 @@ export function UploadLogPanel() {
             <Icon name="refresh" size={13} />
             刷新
           </button>
-          <button onClick={clearAll} disabled={busy || total === 0}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-red-500 text-xs hover:bg-red-50 transition-colors disabled:opacity-40">
-            <Icon name="trash" size={13} />
-            清空
-          </button>
+          {isAdmin && (
+            <button onClick={clearAll} disabled={busy || total === 0}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-red-500 text-xs hover:bg-red-50 transition-colors disabled:opacity-40">
+              <Icon name="trash" size={13} />
+              清空
+            </button>
+          )}
         </div>
       )}
 

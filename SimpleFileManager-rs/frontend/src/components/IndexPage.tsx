@@ -557,7 +557,14 @@ export function IndexPage() {
             <div className="px-4 py-3 text-xs text-slate-600 space-y-1.5">
               {!ocr.engine_ready && (
                 <div className="text-amber-600">
-                  服务端没有装 OCR 依赖，扫描件认不了：{ocr.engine_error || '缺少 rapidocr-onnxruntime'}
+                  还没有配置 OCR 服务，扫描件认不了。
+                  {isAdmin && (
+                    // OCR has no entry on the settings page yet: it is
+                    // read from the environment only. Say the one thing
+                    // that actually works rather than sending people to
+                    // a form that does not exist.
+                    <>需要部署的人在服务端设置 <span className="font-mono">OCR_BASE_URL</span> 后重启服务。</>
+                  )}
                 </div>
               )}
               {ocr.running && (

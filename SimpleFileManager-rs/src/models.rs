@@ -350,6 +350,10 @@ pub struct AgentPlan {
 #[derive(Debug, Clone, Serialize)]
 pub struct TrashEntry {
     pub id: String,
+    /// Who put this in the bin. Entries from before the bin recorded
+    /// this have none, and are treated as the administrator's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub name: String,
     pub original_path: String,
     pub rel_path: String,

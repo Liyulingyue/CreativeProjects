@@ -147,8 +147,10 @@ export function TrashPage() {
         ) : (
           <span>删除的文件会一直保留，直到你手动清空。</span>
         )}
-        {isAdmin && (
-          <span className="text-slate-400">可在「设置」里调整保留天数。</span>
+        {isAdmin ? (
+          <span className="text-slate-400">这里能看到所有人删的东西，可在「设置」里调整保留天数。</span>
+        ) : (
+          <span className="text-slate-400">这里只显示你自己删除的文件。</span>
         )}
       </div>
 
@@ -176,6 +178,11 @@ export function TrashPage() {
                     {entry.rel_path || '（原路径未知）'} · {entry.deleted_at_human}
                     {entry.size > 0 && ` · ${formatSize(entry.size)}`}
                   </div>
+                  {/* Only the administrator sees other people's
+                      deletions, so only they need to be told whose it is. */}
+                  {isAdmin && entry.owner && (
+                    <div className="text-[11px] text-slate-400 mt-0.5">{entry.owner} 删除的</div>
+                  )}
                   {entry.expires_in_days !== null && entry.expires_in_days !== undefined && (
                     <div className={`text-[11px] mt-0.5 ${entry.expires_in_days <= 1 ? 'text-amber-600' : 'text-slate-400'}`}>
                       {entry.expires_in_days <= 1 ? '今天将被自动清理' : `还有 ${entry.expires_in_days} 天自动清理`}
