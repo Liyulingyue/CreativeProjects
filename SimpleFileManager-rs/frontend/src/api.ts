@@ -1840,7 +1840,7 @@ export async function setToolExecutable(
   return res.json();
 }
 
-export async function toggleAllTools(enabled: boolean): Promise<{ all_enabled: boolean }> {
+export async function toggleAllTools(enabled: boolean): Promise<{ all_enabled: boolean; skipped?: string[] }> {
   const res = await authFetch(`${API_BASE}/skills/tools/all`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },

@@ -7,6 +7,7 @@ import type { AgentToolDefinition, AgentToolDisplay } from '../api';
 import type { SkillsState, ToolState } from '../types';
 import { Icon } from './ui/Icon';
 import { SkillsPanel } from './SkillsPanel';
+import { useToast } from './ui/Toast';
 
 type Tone = 'read' | 'approval' | 'safe' | 'low' | 'medium' | 'high';
 
@@ -160,6 +161,7 @@ const DANGER_LABEL: Record<ToolState['danger'], string> = {
 };
 
 export function AgentToolsPage() {
+  const { toast } = useToast();
   const [tools, setTools] = useState<AgentToolDisplay[] | null>(null);
   const [definitions, setDefinitions] = useState<AgentToolDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -206,8 +208,14 @@ export function AgentToolsPage() {
   const onToggleAll = async (enabled: boolean) => {
     setBusyKey('all');
     try {
-      await toggleAllTools(enabled);
+      const answer = await toggleAllTools(enabled);
       await refreshSkills();
+      // The command runner is not part of the bulk switch, and the
+      // page says so. Saying it again when it happens is what makes
+      // the promise worth something.
+      if (answer.skipped && answer.skipped.length > 0) {
+        toast(`「执行命令」没有跟着一起改，需要单独开启`, 'info');
+      }
     } finally {
       setBusyKey(null);
     }

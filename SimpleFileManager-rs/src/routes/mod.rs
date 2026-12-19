@@ -144,7 +144,12 @@ pub fn build(state: Arc<AppState>) -> Router {
         // ai / providers / chat / rag / images / ocr / plans / digest / organizer / skills
         .route("/api/providers", get(ai::providers_list))
         .route("/api/providers", post(ai::providers_create))
-        .route("/api/providers/{id}", post(ai::providers_update))
+        // Both verbs, because both are in use: a partial update is a
+        // PATCH, and the page that edits a provider says so.
+        .route(
+            "/api/providers/{id}",
+            post(ai::providers_update).patch(ai::providers_update),
+        )
         .route("/api/providers/{id}", delete(ai::providers_delete))
         .route("/api/providers/{id}/set_main", post(ai::providers_set_main))
         .route(
@@ -157,7 +162,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/embedding_providers/{id}",
-            post(ai::embedding_providers_update),
+            post(ai::embedding_providers_update).patch(ai::embedding_providers_update),
         )
         .route(
             "/api/embedding_providers/{id}",
@@ -171,7 +176,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/chat_history/sessions/{id}/title",
-            post(ai::chat_sessions_title),
+            post(ai::chat_sessions_title).put(ai::chat_sessions_title),
         )
         .route("/api/chat_history/messages", post(ai::chat_messages_add))
         .route("/api/agent/tools", get(ai::agent_tools))
