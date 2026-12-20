@@ -173,11 +173,3 @@ export http_proxy="http://192.168.3.6:7890"; export https_proxy="http://192.168.
 # 测试
 curl -I https://raw.githubusercontent.com
 ```
-
----
-
-如果需要，我可以：
-- 把你选择的那套配置写入 `~/.profile` 或 `/etc/environment`；
-- 或者为某个服务（systemd）创建 drop-in 文件。 
-
-（你后续想把配置放到何处，可以告诉我，我来为你写好。）
