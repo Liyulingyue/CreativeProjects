@@ -49,6 +49,7 @@
 - **分类/分割/嵌入/手势 Node**：`Classifier`（MobileNetV3，ImageNet 1000 类）、`Segmenter`（U2Net，前景掩码）、`Embedder`（MobileNetV3 倒数第二层，576 维嵌入 + 余弦相似度）、`GestureRecognizer`（基于手部关键点的几何分类，无模型）
 - **OCR 流水线**：`OcrDet` 检文本行 → 裁剪 → `OcrRec` 识别，形成完整 OCR
 - **图像增强算子**：`Blur` / `Sharpener` / `Vignetting` / `Bloom`（纯 CPU，无需模型）
+- **音频 Node**：`AudioClassifier`（YAMNet，521 类）、`AudioEmbedder`（YAMNet，1024 维），输入为 16kHz 单声道 f32 波形
 - 自动下载：从 ModelScope 按需下载、缓存模型
 - 图像预处理：resize / resize_to_fit / normalize / color_convert / 图像增强
 - 数据源：摄像头（`xcap`）、图片
@@ -194,7 +195,7 @@
 
 ## 阶段四：跨模态（决策项，按需立项）
 
-> **状态：部分启动。** 文本嵌入（Text Embedder）已立项并完成，作为跨模态的首个落地项；音频与文本其余任务待推进。
+> **状态：大部分完成。** 文本（嵌入、分类、NER，另有摘要与语言识别）和音频（分类、嵌入）均已落地；语音识别（ASR）未做，模态定位仍待明确。
 
 **目标**：在视觉对标完成的基础上，决定是否向音频、文本模态扩展。
 
@@ -207,10 +208,14 @@
 ### 若定位为全模态，则需立项：
 
 1. **音频（Audio）**
-   - Audio Classifier（音频分类）
-   - Speech Recognizer / ASR（语音识别）
-   - Audio Embedder（音频嵌入）
+   - **Audio Classifier（音频分类）✅**
+     - YAMNet（521 类），提供 `AudioClassifier` Node，示例见 `examples/audio.rs`。
+   - Speech Recognizer / ASR（语音识别）：未做
+   - **Audio Embedder（音频嵌入）✅**
+     - YAMNet（1024 维），提供 `AudioEmbedder` Node。
    - 需新增音频数据源、音频预处理（mel / fbank）、音频模型与音频 Node。
+     音频模型与 Node 已就位，输入为 16kHz 单声道的 f32 波形；目前没有专门的音频数据源，
+     示例里是手工读取原始 PCM 文件。
 
 2. **文本（Text）**
    - **Text Classifier（文本分类）✅**
@@ -227,8 +232,8 @@
 
 ### 完成标准（若立项）
 
-- 选定模态的各任务有可运行 example。✅（Text Embedder 已有示例）
-- 音频/文本 Node 可接入 Node/Frame 框架，与视觉任务在同一框架内组合。✅（TextEmbedder 实现 Node）
+- 选定模态的各任务有可运行 example。✅（文本与音频均有示例）
+- 音频/文本 Node 可接入 Node/Frame 框架，与视觉任务在同一框架内组合。✅（`TextEmbedder`、`AudioClassifier`、`AudioEmbedder` 均实现 Node）
 
 ---
 
@@ -290,7 +295,7 @@
 | 阶段一 | ✅ 已完成 | Face 改用人脸检测器；Hand 采用两段式 WholeBody→Hand 精修；RTMDet 多类化（COCO 80 类、阈值可配置）；新增 `Detector` 抽象与 `HandPipeline`；新增 face_pipeline / hand_pipeline 示例 |
 | 阶段二 | ✅ 已完成 | 新增 `Classifier`(MobileNetV3)、`Segmenter`(U2Net)、`GestureRecognizer`(关键点几何分类) 三类 Node 及示例；模型经 torchvision/DAMO 预训练权重导出 ONNX |
 | 阶段三 | ✅ 完成（MediaPipe 对齐部分） | 图像嵌入（CLIP）、人脸风格化（AnimeGANv2）、动物关键点（RTMPose-Animal）均已完成，对齐 MediaPipe；3D 手部/检测细化为非 MediaPipe 进阶项，hf-mirror 无可用模型待资源 |
-| 阶段四 | ⚠️ 部分启动 | 文本嵌入、文本分类、NER 三项已完成（文本模态齐备）；音频（谱图预处理复杂、无现成 ONNX）待推进，模态定位待明确 |
+| 阶段四 | ✅ 大部分完成 | 文本模态齐备（嵌入、分类、NER，另有摘要与语言识别）；音频分类与音频嵌入（YAMNet）已完成；语音识别（ASR）未做，模态定位待明确 |
 | 阶段五 | ⚠️ 部分完成 | wasm32 目标可成功构建、wasm 包与 demo 脚手架就绪；浏览器内实际推理受 `ort` wasm 运行时后端（stub/Unimplemented）限制待后端可用 |
 
 > 本文件随项目推进持续更新。每个阶段完成后，更新"当前状态"与"进度跟踪"两节。

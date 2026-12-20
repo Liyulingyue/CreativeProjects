@@ -48,10 +48,10 @@ source ~/.profile
 
 ## 系统级（所有用户 / 服务）
 
-- 将环境变量写入 `/etc/environment`（需要 sudo）：
+- 将环境变量追加到 `/etc/environment`（需要 sudo）。用 `-a` 追加，直接 `tee` 会覆盖文件里已有的内容；重复执行会追加多份，执行前先看一眼文件：
 
 ```bash
-sudo tee /etc/environment >/dev/null <<EOF
+sudo tee -a /etc/environment >/dev/null <<EOF
 http_proxy="http://192.168.3.6:7890"
 https_proxy="http://192.168.3.6:7890"
 ALL_PROXY="socks5://192.168.3.6:7890"
@@ -150,7 +150,7 @@ sudo apt update
 ```bash
 # 仅当前 shell
 unset http_proxy https_proxy ALL_PROXY
-# 删除 ~/.profile 中的行并重新登录或 source
+# 删除 ~/.profile 和 /etc/environment 里追加的行，然后重新登录
 # apt 的配置：sudo rm /etc/apt/apt.conf.d/95proxies
 ```
 

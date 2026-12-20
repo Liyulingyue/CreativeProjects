@@ -13,8 +13,8 @@
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/your-repo/EnglishLearnHelper.git
-cd EnglishLearnHelper
+git clone https://github.com/Liyulingyue/CreativeProjects.git
+cd CreativeProjects/EnglishLearnHelper
 ```
 
 ### 2. 获取单词数据

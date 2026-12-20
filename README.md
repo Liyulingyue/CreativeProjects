@@ -223,22 +223,19 @@ PaddleOCR-VL 的 llama.cpp 版：把多模态模型拆成「视觉编码器 + �
 #### **QAGeneration**
 🔗 [`./QAGeneration/`](./QAGeneration/)
 
-QA 对生成脚本：把文本切块后调用 OpenAI 兼容接口生成问答对，可以约束问句和答案的长度区间与分布，结果输出为 JSONL。基于 `openaijsonwrapper`。（暂无 README）
-
+QA 对生成脚本：把文本切块后调用 OpenAI 兼容接口生成问答对，可以约束问句和答案的长度区间与分布，结果输出为 JSONL。基于 `openaijsonwrapper`。
 ---
 
 #### **DeepEvalTest**
 🔗 [`./DeepEvalTest/`](./DeepEvalTest/)
 
-用 DeepEval 做大模型评测的试验脚本：以 GEval 为指标，模型通过环境变量指向任意 OpenAI 兼容接口。（暂无 README）
-
+用 DeepEval 做大模型评测的试验脚本：以 GEval 为指标，模型通过环境变量指向任意 OpenAI 兼容接口。
 ---
 
 #### **RagasTest**
 🔗 [`./RagasTest/`](./RagasTest/)
 
-用 Ragas 做 RAG 评测的试验脚本，涉及 Faithfulness、AnswerRelevancy 和 ContextPrecision。（暂无 README）
-
+用 Ragas 做 RAG 评测的试验脚本，涉及 Faithfulness、AnswerRelevancy 和 ContextPrecision。
 ---
 
 ### 📷 视觉与语音
@@ -272,15 +269,13 @@ V-Stage：语音录制 → ASR 识别 → 填充输入框。Rust + WebView2 桌�
 #### **CameraMentor**
 🔗 [`./CameraMentor/`](./CameraMentor/)
 
-摄像头画面实时分析的网页应用（React 18 + Vite 5 的 PWA）：调用摄像头按设定帧率抓帧，发给可配置的分析接口（multipart 或 base64 JSON），再把返回的检测框叠画在画面上，同时显示延迟和返回信息；没有后端时可用 mock 模式。（暂无 README）
-
+摄像头画面实时分析的网页应用（React 18 + Vite 5 的 PWA）：调用摄像头按设定帧率抓帧，发给可配置的分析接口（multipart 或 base64 JSON），再把返回的检测框叠画在画面上，同时显示延迟和返回信息；没有后端时可用 mock 模式。
 ---
 
 #### **TTSTools**
 🔗 [`./TTSTools/`](./TTSTools/)
 
-把 Rust Book 的 Markdown 源文件转成可收听 MP3 的脚本：去掉 Markdown 噪音、切分成适合 TTS 的片段，代码块先经「代码朗读器」把 Rust 语法和运算符翻成可发音的词，再用 edge-tts 合成并按章节拼接。（暂无 README）
-
+把 Rust Book 的 Markdown 源文件转成可收听 MP3 的脚本：去掉 Markdown 噪音、切分成适合 TTS 的片段，代码块先经「代码朗读器」把 Rust 语法和运算符翻成可发音的词，再用 edge-tts 合成并按章节拼接。
 ---
 
 ### 🖥️ 桌面与移动应用
@@ -327,8 +322,7 @@ AIWallpaper PRO：用 Rust 开发的智能桌面动态壁纸引擎，根据创�
 #### **WatchAccMeasurer**
 🔗 [`./WatchAccMeasurer/`](./WatchAccMeasurer/)
 
-HarmonyOS 手表上的加速度计测量小工具：订阅加速计传感器，实时显示 X / Y / Z 三轴数值，并按数值大小变色。（暂无 README）
-
+HarmonyOS 手表上的加速度计测量小工具：订阅加速计传感器，实时显示 X / Y / Z 三轴数值，并按数值大小变色。
 ---
 
 ### 🌐 Web 应用
@@ -372,7 +366,7 @@ Leader's Pseudo IMBT：类 IMBT 领导特性调研与分析工具。用 Python �
 #### **OhMyDashboard**
 🔗 [`./OhMyDashboard/`](./OhMyDashboard/)
 
-服务器监控面板。（暂无顶层 README，进度见 `ROADMAP.md`）
+服务器监控面板。功能和运行方式见 [README.md](./OhMyDashboard/README.md)，进度和待办见 `ROADMAP.md`。
 
 **已完成：**
 - 系统资源监控（CPU / 内存 / 磁盘）

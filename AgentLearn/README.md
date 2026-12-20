@@ -15,7 +15,6 @@
 - `MiniCoderMCP/` — MCP stdio 服务与 agent 客户端实现（tool-calling 示例）。
 - `MiniCoderPlus/` — 扩展功能、前端与集成示例。
 - `MiniRAG/` — 检索增强生成（RAG）小型示例。
-- 其余子项目：图像识别、OCR、部署示例等，按目录说明使用。
 
 ## 快速开始
 在 Windows PowerShell 中（跨平台稍有差异）：
