@@ -53,6 +53,9 @@ profile sfm-rs flags=(attach_disconnected,mediate_deleted) {
   # temporary filesystems inside the user namespace it just created.  The
   # kernel still enforces the real limit: the container has no capability
   # in the namespace it was given, so it cannot change that mount table.
+  # It cannot be narrowed further: bubblewrap's first step is
+  # "mount --make-rslave /", and AppArmor 4.0 has no token for MS_SLAVE,
+  # so any rule that denies mount outright breaks the sandbox.
   mount,
   # pivot_root is how the sandbox replaces its root directory.
   pivot_root,
@@ -72,7 +75,7 @@ profile sfm-rs flags=(attach_disconnected,mediate_deleted) {
   deny /sys/fs/cg[^r]*/** wklx,
   deny /sys/firmware/** rwklx,
   deny /sys/devices/virtual/powercap/** rwklx,
-  deny /sys/kernel/security/** wklx,
+  deny /sys/kernel/security/** rwklx,
 
   # Host (privileged) processes may send signals to container processes.
   signal (receive) peer=unconfined,
