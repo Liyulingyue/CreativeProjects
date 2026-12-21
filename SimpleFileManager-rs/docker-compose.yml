@@ -41,6 +41,19 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+      # The command runner needs to build a sandbox of its own, which
+      # means creating a user namespace.  Docker's own seccomp profile
+      # forbids that, so a copy with the namespace calls opened up is
+      # used instead.  Everything else stays as docker has it.
+      - seccomp:./docker/seccomp-sfm.json
+      # Likewise for AppArmor: docker's profile has no "userns" rule, so
+      # a copy with that permission (and pivot_root) is used.  Load it
+      # once with:
+      #   sudo apparmor_parser -r docker/apparmor/sfm-rs
+      - apparmor:sfm-rs
+      # Docker masks parts of /proc, and a masked /proc cannot be
+      # replaced by a fresh one inside the sandbox.
+      - systempaths=unconfined
     # Run as the person who owns the data, so the files inside the
     # mounted folder stay theirs and not root's.
     user: "${SFM_UID:-1000}:${SFM_GID:-1000}"
