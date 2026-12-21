@@ -131,11 +131,39 @@ cd frontend && npm run dev
 ```bash
 cp .env.example .env
 # 编辑 .env，至少设置 INIT_PASSWORD
+
+# Agent 的「执行命令」工具要自己建一个 bubblewrap 沙箱，
+# 这需要创建用户命名空间。docker 自带的 seccomp 和 AppArmor
+# 都不允许，所以先装一次我们自己的 AppArmor profile。
+# 装到 /etc/apparmor.d/ 里，机器重启时 apparmor 会自己加载它：
+sudo cp docker/apparmor/sfm-rs /etc/apparmor.d/sfm-rs
+sudo apparmor_parser -r /etc/apparmor.d/sfm-rs
+
 docker compose up -d --build
 # http://localhost:8080
 ```
 
 数据在 `./data`，程序数据在 `./data/.simplefilemanager/`。
+
+**两个 profile 是改过的，不是原样的 docker 默认值**：
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `docker/seccomp-sfm.json` | 放开了 `clone(CLONE_NEWUSER)`、`unshare`、`mount`、`pivot_root` | bubblewrap 靠用户命名空间搭沙箱；docker 默认只在有 `CAP_SYS_ADMIN` 时才放行，而这里恰好把所有 capability 都丢了 |
+| `docker/apparmor/sfm-rs` | 加了 `userns`、`mount`、`pivot_root` | 同上。Ubuntu 24.04 的 `kernel.apparmor_restrict_unprivileged_userns=1` 会直接拒绝受限进程建用户命名空间 |
+
+其余部分原样保留 docker 的规则：`/proc` 不可写、`/proc/kcore` 读不了、
+`/sys/firmware` 写不了。容器本身仍然是**非 root、所有 capability 都丢弃、
+不能提权**。
+
+compose 里还有一条 `systempaths=unconfined`：docker 会给 `/proc` 盖上一层
+屏蔽（`/proc/kcore`、`/proc/sys` 等），而 bubblewrap 要在沙箱里挂一个
+干净的 `/proc`，被盖过的地方就挂不上。这条放开的是**容器这一层**的屏蔽，
+容器内的写入限制由上面的 AppArmor profile 继续管着（实测容器内写
+`/proc/sys/kernel/panic` 仍然是 Permission denied）。
+
+> `docker compose` 需要 v2。机器上若只有老的 `docker-compose`（1.x），
+> 它和新版 Docker API 不兼容，会报 `KeyError: 'ContainerConfig'`。
 
 ### systemd 常驻（裸机部署）
 
