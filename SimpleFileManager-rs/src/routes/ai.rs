@@ -2675,10 +2675,10 @@ pub async fn rag_delete_file(
     // administrator's button, the same as clearing the whole index.
     crate::auth::ensure_admin(&user)?;
     // The page hands back the netdisk path it was shown. It still has
-    // to be a path of this netdisk: the index rows are keyed by the
-    // host path, so anything else would quietly match nothing.
-    let key = crate::util::resolve_index_path(&state.cfg.storage_root, &q.path)?;
-    crate::search::remove_file(&state, std::path::Path::new(&key))?;
+    // to be a path of this netdisk: the index rows are filed under a
+    // key, so anything else would quietly match nothing.
+    let target = crate::util::resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    crate::search::remove_file(&state, &target)?;
     Ok(Json(json!({"success": true})))
 }
 
@@ -3046,6 +3046,13 @@ async fn run_image_index(state: Arc<AppState>, limit: usize, rebuild: bool) {
     if rebuild {
         let _ = state.db.call_sync(|conn| {
             conn.execute("DELETE FROM image_vectors", [])?;
+            Ok(())
+        });
+        // The content hashes live in the index database, not next to
+        // the vectors: they are what says "this picture is already
+        // done", and without them every scan embeds every picture
+        // again.
+        let _ = state.index_db.call_sync(|conn| {
             conn.execute("DELETE FROM image_index", [])?;
             Ok(())
         });
@@ -3085,7 +3092,7 @@ async fn run_image_index(state: Arc<AppState>, limit: usize, rebuild: bool) {
             Err(_) => continue,
         };
         let known: Option<String> = state
-            .db
+            .index_db
             .call_sync({
                 let rel = rel.clone();
                 move |conn| {
@@ -3112,16 +3119,25 @@ async fn run_image_index(state: Arc<AppState>, limit: usize, rebuild: bool) {
                 let blob = vector_blob(&vector);
                 let rel_for_db = rel.clone();
                 let digest_for_db = digest.clone();
+                let rel_for_index = rel.clone();
+                let digest_for_index = digest.clone();
                 let _ = state.db.call_sync(move |conn| {
                     conn.execute(
                         "INSERT OR REPLACE INTO image_vectors (id, file_path, content_hash, vector, updated_at)
                          VALUES (?1, ?1, ?2, ?3, ?4)",
                         rusqlite::params![rel_for_db, digest_for_db, blob, now_secs()],
                     )?;
+                    Ok(())
+                });
+                // The hash of what was embedded goes into the index
+                // database: it is what the next scan compares against
+                // to decide that this picture does not have to be
+                // embedded again.
+                let _ = state.index_db.call_sync(move |conn| {
                     conn.execute(
                         "INSERT OR REPLACE INTO image_index (path, content_hash, indexed_at)
                          VALUES (?1, ?2, ?3)",
-                        rusqlite::params![rel_for_db, digest_for_db, now_secs()],
+                        rusqlite::params![rel_for_index, digest_for_index, now_secs()],
                     )?;
                     Ok(())
                 });
@@ -3237,12 +3253,16 @@ pub async fn ocr_document(
 ) -> AppResult<Json<Value>> {
     let target = crate::util::resolve_under_root(&state.cfg.storage_root, &q.path)?;
     crate::permissions::check_access(&state, &user, &target, crate::permissions::AccessMode::Read)?;
-    let abs = target.to_string_lossy().to_string();
+    // The recognised text is filed under the key: recognising a
+    // document costs money, and the answer must still be here after
+    // the data moves to another machine.
+    let key = crate::util::file_key(&state.cfg.storage_root, &target);
+    let key_for_db = key.clone();
     let row = state.db.call_sync(move |conn| {
         let row = conn
             .query_row(
                 "SELECT path, status, pages, chars, text, updated_at FROM ocr_text WHERE path = ?1",
-                [abs],
+                [key_for_db],
                 |row| {
                     Ok(json!({
                         "path": row.get::<_, String>(0)?,
@@ -3259,7 +3279,7 @@ pub async fn ocr_document(
     })?;
     Ok(Json(row.unwrap_or_else(|| {
         json!({
-            "path": target.to_string_lossy(),
+            "path": crate::util::virtual_from_key(&key),
             "status": "missing",
             "pages": 0,
             "chars": 0,
@@ -3437,16 +3457,19 @@ async fn run_ocr_queue(state: Arc<AppState>, limit: usize) {
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
         let size = meta.len() as i64;
-        let abs = path.to_string_lossy().to_string();
+        // The recognised text is filed under the key: recognising a
+        // document costs money, and the answer has to still be here
+        // after the data moves to another machine.
+        let key = crate::util::file_key(&state.cfg.storage_root, path);
         let known: Option<(f64, i64, String)> = state
             .db
             .call_sync({
-                let abs = abs.clone();
+                let key = key.clone();
                 move |conn| {
                     let row = conn
                         .query_row(
                             "SELECT mtime, size, status FROM ocr_text WHERE path = ?1",
-                            [abs],
+                            [key],
                             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                         )
                         .ok();
@@ -3477,7 +3500,7 @@ async fn run_ocr_queue(state: Arc<AppState>, limit: usize) {
             Ok((text, pages)) => {
                 let chars = text.chars().count() as i64;
                 let page_count = pages.len() as i64;
-                let abs_for_db = abs.clone();
+                let abs_for_db = key.clone();
                 let pages_for_db = pages.clone();
                 let _ = state.db.call_sync(move |conn| {
                     conn.execute(
@@ -3500,7 +3523,7 @@ async fn run_ocr_queue(state: Arc<AppState>, limit: usize) {
                 done += 1;
             }
             Err(e) => {
-                let abs_for_db = abs.clone();
+                let abs_for_db = key.clone();
                 let message = e.to_string();
                 let _ = state.db.call_sync(move |conn| {
                     conn.execute(
@@ -3562,7 +3585,8 @@ pub async fn ocr_recognise(
     let data = std::fs::read(&target)?;
     match crate::ai::ocr_image(&state, &data).await {
         Ok(text) => {
-            let abs = target.to_string_lossy().to_string();
+            // Filed under the key, like every other recognised document.
+            let key = crate::util::file_key(&state.cfg.storage_root, &target);
             let chars = text.chars().count() as i64;
             let now = now_secs();
             state.db.call_sync(move |conn| {
@@ -3571,7 +3595,7 @@ pub async fn ocr_recognise(
                      VALUES (?1, 0, 0, 1, ?2, ?3, 'done', ?4)
                      ON CONFLICT(path) DO UPDATE SET chars = excluded.chars, text = excluded.text,
                      status = 'done', updated_at = excluded.updated_at",
-                    rusqlite::params![abs, chars, text, now],
+                    rusqlite::params![key, chars, text, now],
                 )?;
                 Ok(())
             })?;

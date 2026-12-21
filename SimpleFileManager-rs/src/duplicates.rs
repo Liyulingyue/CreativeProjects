@@ -100,7 +100,8 @@ pub fn scan(state: &AppState, user: &AuthUser) -> AppResult<usize> {
             Ok(meta) => meta,
             Err(_) => continue,
         };
-        let abs = path.to_string_lossy().to_string();
+        let key = crate::util::file_key(&state.cfg.storage_root, &path);
+        let key = key.clone();
         let mtime = meta
             .modified()
             .ok()
@@ -113,7 +114,7 @@ pub fn scan(state: &AppState, user: &AuthUser) -> AppResult<usize> {
                 "INSERT INTO file_index (path, mtime, size, content_hash, indexed_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash",
-                rusqlite::params![abs, mtime, size, digest, crate::util::now_secs()],
+                rusqlite::params![key, mtime, size, digest, crate::util::now_secs()],
             )?;
             Ok(())
         })?;

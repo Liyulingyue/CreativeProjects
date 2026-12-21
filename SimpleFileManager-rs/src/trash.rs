@@ -44,12 +44,16 @@ pub fn trash(state: &AppState, user: &AuthUser, target: &Path) -> AppResult<Valu
         }
     })?;
     let size = dir_size(&dest);
+    // The bin remembers where the file came from as a key, not as a
+    // host path: a restore has to work on the machine the bin was
+    // copied to, not the one it was emptied on.
+    let rel_path = relative_to_root(&state.cfg.storage_root, target).unwrap_or_default();
     let meta = json!({
         "id": id,
         "owner": user.username,
         "name": name,
-        "original_path": target.to_string_lossy(),
-        "rel_path": relative_to_root(&state.cfg.storage_root, target).unwrap_or_default(),
+        "original_path": rel_path,
+        "rel_path": rel_path,
         "deleted_at": now_secs(),
         "deleted_at_human": format_epoch_human(now_secs()),
         "is_dir": was_dir,
@@ -143,7 +147,10 @@ pub fn list(state: &AppState, user: &AuthUser, retention_days: i64) -> Vec<Trash
         let original_path = if original_path.is_empty() {
             original_path
         } else {
-            virtual_path(&state.cfg.storage_root, Path::new(&original_path))
+            // A key from the bin; an entry written before the move
+            // still carries a host path, and that one is already
+            // relative to nothing -- so it is shown as it was stored.
+            crate::util::virtual_from_key(&original_path)
         };
         let rel_path = meta
             .get("rel_path")
@@ -286,9 +293,13 @@ pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<V
         .get("original_path")
         .and_then(|v| v.as_str())
         .filter(|p| !p.is_empty())
-        .map(PathBuf::from);
+        .map(str::to_string);
     let mut dest = match original {
-        Some(path) => {
+        Some(key) => {
+            // The key is resolved against the root this installation
+            // runs on, so a bin that was copied to another machine
+            // still puts the file back where it came from.
+            let path = crate::util::key_to_path(root, &key);
             // Both sides canonicalised, or the comparison is between
             // two spellings of one directory: on Windows a canonical
             // path carries the `\\?\` prefix and never starts with the

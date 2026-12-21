@@ -96,6 +96,10 @@ pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
         return Ok(false);
     }
     let abs = path.to_string_lossy().to_string();
+    // The index is filed under the key, not the host path: a data
+    // directory copied to another machine keeps its vectors, and
+    // re-embedding every file costs money.
+    let rel = file_key(&state.cfg.storage_root, path);
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -110,28 +114,28 @@ pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
     let size = meta.len() as i64;
     let chunk_count = chunks.len() as i64;
 
-    let abs_for_db = abs.clone();
+    let rel_for_db = rel.clone();
     let name_for_db = name.clone();
     let chunks_for_db = chunks.clone();
     state.search_db.call_sync(move |conn| {
-        conn.execute("DELETE FROM fts_files WHERE path = ?1", [&abs_for_db])?;
+        conn.execute("DELETE FROM fts_files WHERE path = ?1", [&rel_for_db])?;
         for (idx, chunk) in chunks_for_db.iter().enumerate() {
             conn.execute(
                 "INSERT INTO fts_files (path, name, content, chunk_idx) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![abs_for_db, name_for_db, chunk, idx as i64],
+                rusqlite::params![rel_for_db, name_for_db, chunk, idx as i64],
             )?;
         }
         Ok(())
     })?;
 
-    let abs_for_db = abs.clone();
+    let rel_for_db = rel.clone();
     state.index_db.call_sync(move |conn| {
         conn.execute(
             "INSERT INTO file_index (path, mtime, size, indexed_at, chunk_count)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size,
              indexed_at = excluded.indexed_at, chunk_count = excluded.chunk_count, skip_reason = NULL",
-            rusqlite::params![abs_for_db, mtime, size, now_secs(), chunk_count],
+            rusqlite::params![rel_for_db, mtime, size, now_secs(), chunk_count],
         )?;
         Ok(())
     })?;
@@ -140,18 +144,18 @@ pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
     // keywords is better than a scan that stops because the embedding
     // service is down.
     if state.index_embedding_config()?.is_some() {
-        let abs_for_db = abs.clone();
+        let rel_for_db = rel.clone();
         state.db.call_sync(move |conn| {
             conn.execute(
                 "DELETE FROM file_vectors WHERE file_path = ?1",
-                [&abs_for_db],
+                [&rel_for_db],
             )?;
             Ok(())
         })?;
         for (batch_no, batch) in chunks.chunks(12).enumerate() {
             match crate::ai::embed_texts(state, batch).await {
                 Ok(vectors) => {
-                    let abs_for_db = abs.clone();
+                    let rel_for_db = rel.clone();
                     let batch_owned: Vec<String> = batch.to_vec();
                     let base_index = batch_no * 12;
                     state.db.call_sync(move |conn| {
@@ -159,17 +163,13 @@ pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
                             batch_owned.iter().zip(vectors.iter()).enumerate()
                         {
                             let idx = base_index + offset;
-                            let id = format!(
-                                "{}#{}",
-                                sha256_hex(abs_for_db.as_bytes()),
-                                idx
-                            );
+                            let id = format!("{}#{}", sha256_hex(rel_for_db.as_bytes()), idx);
                             conn.execute(
                                 "INSERT OR REPLACE INTO file_vectors (id, file_path, chunk_idx, content, vector)
                                  VALUES (?1, ?2, ?3, ?4, ?5)",
                                 rusqlite::params![
                                     id,
-                                    abs_for_db,
+                                    rel_for_db,
                                     idx as i64,
                                     chunk,
                                     vector_to_blob(vector)
@@ -228,6 +228,7 @@ async fn scan_inner(state: &AppState) -> AppResult<usize> {
             Err(_) => continue,
         };
         let abs = path.to_string_lossy().to_string();
+        let rel = file_key(&state.cfg.storage_root, path);
         let mtime = meta
             .modified()
             .ok()
@@ -239,7 +240,7 @@ async fn scan_inner(state: &AppState) -> AppResult<usize> {
             let row = conn
                 .query_row(
                     "SELECT mtime, size FROM file_index WHERE path = ?1",
-                    [&abs],
+                    [&rel],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .ok();
@@ -312,7 +313,9 @@ fn remove_missing(state: &AppState) -> AppResult<()> {
         Ok(rows)
     })?;
     for path in known {
-        if !Path::new(&path).exists() {
+        // The key is resolved against the current root: the file is
+        // here or it is not, whatever machine the index was built on.
+        if !key_to_path(&state.cfg.storage_root, &path).exists() {
             let _ = state.index_db.call_sync(|conn| {
                 conn.execute("DELETE FROM file_index WHERE path = ?1", [&path])?;
                 Ok(())
@@ -491,6 +494,17 @@ pub fn search_filenames(
     })
 }
 
+/// Is a filed key inside the scope a search was limited to?
+///
+/// The scope is a folder: everything under it, and nothing beside it.
+/// "docs" matches "docs/a.md" but not "docs-old/a.md".
+fn in_scope(key: &str, scope: &str) -> bool {
+    if scope.is_empty() {
+        return true;
+    }
+    key == scope || key.starts_with(&format!("{scope}/"))
+}
+
 pub async fn hybrid_search(
     state: &AppState,
     user: &AuthUser,
@@ -504,6 +518,14 @@ pub async fn hybrid_search(
         return Ok(json!({"items": [], "total": 0, "query": query}));
     }
     let top_k = top_k.clamp(1, 50);
+    // The scope is given as a netdisk path ("/docs") and the index is
+    // filed under keys ("docs/a.md"), so the scope is turned into the
+    // same shape before anything is compared.
+    let scope = path_filter
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .to_string();
     let mut by_path: std::collections::HashMap<String, (f64, Option<String>, usize)> =
         std::collections::HashMap::new();
     let mut keyword_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -515,7 +537,7 @@ pub async fn hybrid_search(
         let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
         let rows: Vec<(String, f64, String)> = state.search_db.call_sync({
             let fts_query = fts_query.clone();
-            let path_filter = path_filter.to_string();
+            let scope = scope.clone();
             move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT path, bm25(fts_files) AS score,
@@ -532,9 +554,7 @@ pub async fn hybrid_search(
                         ))
                     })?
                     .filter_map(Result::ok)
-                    .filter(|(path, _, _)| {
-                        path_filter.trim().is_empty() || path.starts_with(&path_filter)
-                    })
+                    .filter(|(path, _, _)| in_scope(path, &scope))
                     .collect();
                 Ok(rows)
             }
@@ -556,7 +576,7 @@ pub async fn hybrid_search(
         // substring scan rather than telling the user nothing was found.
         if by_path.is_empty() {
             let like = format!("%{}%", query);
-            let path_filter = path_filter.to_string();
+            let scope = scope.clone();
             let rows: Vec<(String, String)> = state.search_db.call_sync(move |conn| {
                 let mut stmt = conn.prepare(
                     "SELECT path, content FROM fts_files
@@ -567,9 +587,7 @@ pub async fn hybrid_search(
                         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                     })?
                     .filter_map(Result::ok)
-                    .filter(|(path, _)| {
-                        path_filter.trim().is_empty() || path.starts_with(&path_filter)
-                    })
+                    .filter(|(path, _)| in_scope(path, &scope))
                     .collect();
                 Ok(rows)
             })?;
@@ -614,9 +632,7 @@ pub async fn hybrid_search(
                             let score = cosine(&vector, &blob_to_vector(&blob));
                             (path, score, content)
                         })
-                        .filter(|(path, _, _)| {
-                            path_filter.trim().is_empty() || path.starts_with(path_filter)
-                        })
+                        .filter(|(path, _, _)| in_scope(path, &scope))
                         .collect();
                     scored
                         .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -664,11 +680,13 @@ pub async fn hybrid_search(
 
     let mut results = Vec::new();
     for (path, score, snippet, _) in ranked {
-        let target = Path::new(&path);
-        if !target.exists() || !can_access(state, user, target, AccessMode::Read) {
+        // The index holds a key; the file is found by resolving it
+        // against the root this installation is running on.
+        let target = key_to_path(&state.cfg.storage_root, &path);
+        if !target.exists() || !can_access(state, user, &target, AccessMode::Read) {
             continue;
         }
-        if let Ok(node) = crate::files::file_node(state, target) {
+        if let Ok(node) = crate::files::file_node(state, &target) {
             let preview = snippet.unwrap_or_default();
             let mut sources = Vec::new();
             if keyword_paths.contains(&path) {
@@ -738,19 +756,18 @@ pub fn indexed_files(state: &AppState) -> AppResult<Vec<Value>> {
         Ok(rows)
     })?;
 
-    let root = state.cfg.storage_root.clone();
     Ok(embedded
         .into_iter()
-        .map(|(abs, chunks, preview)| {
-            let total = planned.get(&abs).copied().unwrap_or(chunks);
+        .map(|(key, chunks, preview)| {
+            let total = planned.get(&key).copied().unwrap_or(chunks);
             let percent = if total > 0 {
                 ((chunks * 100) / total).clamp(0, 100)
             } else {
                 0
             };
             json!({
-                "id": sha256_hex(abs.as_bytes()),
-                "file_path": virtual_path(&root, Path::new(&abs)),
+                "id": sha256_hex(key.as_bytes()),
+                "file_path": virtual_from_key(&key),
                 "chunk_count": chunks,
                 "total_chunks": total,
                 "percent": percent,
@@ -833,17 +850,17 @@ pub fn clear(state: &AppState) -> AppResult<()> {
 }
 
 pub fn remove_file(state: &AppState, path: &Path) -> AppResult<()> {
-    let abs = path.to_string_lossy().to_string();
+    let key = file_key(&state.cfg.storage_root, path);
     state.search_db.call_sync(|conn| {
-        conn.execute("DELETE FROM fts_files WHERE path = ?1", [&abs])?;
+        conn.execute("DELETE FROM fts_files WHERE path = ?1", [&key])?;
         Ok(())
     })?;
     state.index_db.call_sync(|conn| {
-        conn.execute("DELETE FROM file_index WHERE path = ?1", [&abs])?;
+        conn.execute("DELETE FROM file_index WHERE path = ?1", [&key])?;
         Ok(())
     })?;
     state.db.call_sync(|conn| {
-        conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [&abs])?;
+        conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [&key])?;
         Ok(())
     })?;
     Ok(())

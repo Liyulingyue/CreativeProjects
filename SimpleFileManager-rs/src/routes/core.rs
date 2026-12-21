@@ -1016,11 +1016,7 @@ pub async fn shares_list(
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
-    let mut shares = crate::shares::list(&state)?;
-    for share in &mut shares {
-        share.path =
-            crate::util::virtual_path(&state.cfg.storage_root, std::path::Path::new(&share.path));
-    }
+    let shares = crate::shares::list(&state)?;
     Ok(Json(json!({"shares": shares, "count": shares.len()})))
 }
 
@@ -1056,9 +1052,9 @@ pub async fn shares_create(
     } else {
         0
     };
-    let mut share = crate::shares::create(
+    let share = crate::shares::create(
         &state,
-        &target.to_string_lossy(),
+        &crate::util::file_key(&state.cfg.storage_root, &target),
         target.is_dir(),
         size,
         &name,
@@ -1066,7 +1062,6 @@ pub async fn shares_create(
         &req.password,
         req.max_downloads,
     )?;
-    share.path = crate::util::virtual_path(&state.cfg.storage_root, &target);
     Ok(Json(share))
 }
 
@@ -1154,7 +1149,9 @@ fn resolve_share(state: &AppState, id: &str) -> AppResult<(crate::shares::ShareR
     if share.used_up() {
         return Err(AppError::NotFound("这个链接的下载次数已用完".into()));
     }
-    let target = PathBuf::from(&share.path);
+    // The share holds the key, not the host path: a link that outlives
+    // the machine it was made on is the whole point of a share.
+    let target = crate::util::key_to_path(&state.cfg.storage_root, &share.path);
     if !target.exists() {
         return Err(AppError::NotFound("文件已被删除".into()));
     }

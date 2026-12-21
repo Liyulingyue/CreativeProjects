@@ -280,6 +280,42 @@ curl -X POST http://localhost:8080/api/auth/tokens   -H "Authorization: Bearer $
 
 旧 Python 版的数据文件（`users.db`、`shares.db`、`versions.db`、`chat_history.db`、`file_index.db`、`search.db`、`ocr.db` 等）**不会自动导入**。如果要迁移现有部署，建议先只迁移用户文件（它们本来就是普通文件），账号/共享/版本历史用一次性脚本导入；向量需要按新 schema 重建。
 
+数据库里记的路径都是**相对存储根目录的键**（`文档/报告/a.md`），不是主机上的绝对路径。
+一个键在任何一台机器上都指着同一个文件，所以整个 `<STORAGE_PATH>` 打包带走，到哪儿解都还是同一份数据 ——
+共享链接照样能用，版本历史还在，向量不用重新算。
+
+---
+
+## 打包与迁移
+
+整个网盘就是一个目录。要搬家，打包这个目录就行：
+
+```bash
+# 停服务，避免打包到写了一半的数据库
+sudo systemctl stop sfm-rs
+
+# 打包
+tar -czf sfm-data-$(date +%F).tar.gz -C /srv/sfm /srv/sfm/data
+
+# 在新机器上解开
+mkdir -p /srv/sfm/data && tar -xzf sfm-data-2026-12-21.tar.gz -C /srv/sfm/data --strip-components=1
+
+# 把 STORAGE_PATH 指过去，然后启动
+sudo systemctl start sfm-rs
+```
+
+`~/.config/sfm-rs.env` 里的 `STORAGE_PATH` 是**部署级**配置，不在打包范围内 —— 新机器上改这一行就行，
+其余的（模型服务地址、key、设置、账号、共享、版本、索引、向量、回收站）全在目录里跟着走。
+
+两个坑：
+
+- **`.simplefilemanager/` 里是 SQLite 数据库。** 服务运行时它们是 WAL 模式，正在写的数据还在 `-wal` 文件里，
+  所以一定要**先停服务再打包**。直接 `cp` 一个还在跑着的目录，拷出来的数据库可能少最后一笔。
+- **版本历史的 blob 在 `.versions/blobs/`**，是按内容哈希存的，不是按文件名。删了它，版本记录还在，内容没了。
+
+搬过去以后第一次启动时，服务会把旧版本写下的绝对路径改写成键（只改还在指向存储根目录的那些行），
+所以从旧版本升级过来的数据也能直接搬。
+
 ---
 
 ## 安全

@@ -98,7 +98,7 @@ impl AppState {
         std::fs::create_dir_all(cfg.thumbnails_dir())?;
         std::fs::create_dir_all(cfg.uploads_dir())?;
 
-        Ok(Arc::new(Self {
+        let state = Arc::new(Self {
             cfg,
             db,
             search_db,
@@ -108,7 +108,16 @@ impl AppState {
             http,
             dir_sizes: Mutex::new(HashMap::new()),
             scan: ScanState::default(),
-        }))
+        });
+
+        // Rows that were written under a host path are rewritten once,
+        // so that a data directory copied to another machine still
+        // knows where its shares, its history and its vectors are.
+        if let Err(e) = crate::migrate::rewrite_paths(&state) {
+            tracing::warn!("没能把旧的绝对路径改成相对路径：{e}");
+        }
+
+        Ok(state)
     }
 
     pub fn dir_size(&self, path: &Path) -> u64 {

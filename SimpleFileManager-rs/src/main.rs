@@ -7,6 +7,9 @@ mod duplicates;
 mod error;
 mod favorites;
 mod files;
+mod migrate;
+#[cfg(test)]
+mod migrate_tests;
 mod models;
 mod organizer;
 mod permissions;

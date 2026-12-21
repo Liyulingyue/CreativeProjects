@@ -334,15 +334,39 @@ pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     Ok(simplify_path(resolved))
 }
 
-/// The string the index stores for a netdisk path.
+/// The key a file is filed under in the databases.
 ///
-/// The scanner walks the storage root and writes down the paths it finds
-/// verbatim, so a row is found again by rebuilding that same string.
-/// Canonicalising would produce a different string whenever the root
-/// sits behind a symlink, and the delete would quietly match nothing.
-pub fn resolve_index_path(root: &Path, input: &str) -> AppResult<String> {
-    let normalized = join_under_root(root, input)?;
-    Ok(simplify_path(normalized).to_string_lossy().to_string())
+/// It is the path relative to the storage root: "文档/报告/a.md", with
+/// "/" between the parts and no leading slash. A key means the same
+/// file on every machine, so a data directory copied to another host
+/// still knows where its files are. A host path does not: it names a
+/// place, and the place changes when the data moves.
+pub fn file_key(root: &Path, path: &Path) -> String {
+    relative_to_root(root, path).unwrap_or_default()
+}
+
+/// The file a key refers to.
+///
+/// The key came out of the database, so it is not trusted: a key that
+/// tries to climb out of the root is refused rather than obeyed.
+pub fn key_to_path(root: &Path, key: &str) -> PathBuf {
+    let joined = root.join(key.trim_start_matches(['/', '\\']));
+    let normalized = normalize_lexically(&joined);
+    if starts_with_path(&normalized, &normalize_lexically(root)) {
+        normalized
+    } else {
+        root.to_path_buf()
+    }
+}
+
+/// The path a netdisk user sees, built from a stored key.
+pub fn virtual_from_key(key: &str) -> String {
+    let trimmed = key.trim_start_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{trimmed}")
+    }
 }
 
 /// The path a netdisk user sees: `/` at the storage root, `/docs/a.pdf`
@@ -538,25 +562,23 @@ mod tests {
     }
 
     #[test]
-    fn the_index_path_is_the_string_the_scanner_writes() {
+    fn a_key_is_the_path_relative_to_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("docs")).unwrap();
         std::fs::write(root.join("docs/readme.txt"), b"x").unwrap();
-        // The scanner walks the root and stores the paths it finds, so
-        // a row is found again by rebuilding that same string -- not by
-        // canonicalising it.
-        let wanted = root.join("docs").join("readme.txt").to_string_lossy().to_string();
-        assert_eq!(resolve_index_path(&root, "/docs/readme.txt").unwrap(), wanted);
+        // A key names the same file on every machine, so a data
+        // directory copied elsewhere still knows where its files are.
+        assert_eq!(file_key(&root, &root.join("docs").join("readme.txt")), "docs/readme.txt");
     }
 
     #[test]
-    fn the_index_path_cannot_leave_the_root() {
+    fn a_key_cannot_leave_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir_all(&root).unwrap();
-        assert!(resolve_index_path(&root, "/../secret").is_err());
-        assert!(resolve_index_path(&root, "/docs/../../secret").is_err());
+        let escaped = key_to_path(&root, "../secret");
+        assert!(escaped.starts_with(&root), "键不能把路径带出存储根目录");
     }
 
     #[test]
