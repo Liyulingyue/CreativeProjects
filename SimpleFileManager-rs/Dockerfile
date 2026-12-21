@@ -15,7 +15,7 @@ RUN cargo build --release
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates poppler-utils curl \
+    && apt-get install -y --no-install-recommends ca-certificates poppler-utils curl bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
