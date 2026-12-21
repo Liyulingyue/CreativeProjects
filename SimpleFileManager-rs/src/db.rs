@@ -77,6 +77,15 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
             );
             CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(username);
 
+            -- How many times in a row a name got the password wrong, and
+            -- until when it is locked out.
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                username TEXT PRIMARY KEY,
+                failures INTEGER NOT NULL DEFAULT 0,
+                locked_until REAL NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS api_tokens (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,

@@ -921,7 +921,7 @@ pub async fn users_set_password(
     Json(req): Json<SetPasswordRequest>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
-    if !state.auth.set_password(&user_id, &req.password)? {
+    if !state.auth.admin_set_password(&user_id, &req.password)? {
         return Err(AppError::NotFound("用户不存在".into()));
     }
     Ok(Json(json!({"success": true})))

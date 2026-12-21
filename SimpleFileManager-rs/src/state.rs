@@ -117,6 +117,14 @@ impl AppState {
             tracing::warn!("没能把旧的绝对路径改成相对路径：{e}");
         }
 
+        // Session tokens that have run out are of no use to anybody, but
+        // they would otherwise sit in the table forever.
+        match state.auth.purge_expired_tokens() {
+            Ok(n) if n > 0 => tracing::info!("清掉了 {n} 个过期的登录凭证"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("清理过期的登录凭证失败：{e}"),
+        }
+
         Ok(state)
     }
 
