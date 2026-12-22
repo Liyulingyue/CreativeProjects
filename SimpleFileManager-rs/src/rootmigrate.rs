@@ -112,6 +112,14 @@ fn resolved(path: &Path) -> PathBuf {
 pub fn copy_tree(src: &Path, dst: &Path, skip: Option<&Path>) -> Result<CopyStats> {
     let mut stats = CopyStats::default();
     copy_dir(src, dst, skip, &mut stats)?;
+    // The destination itself has to look like the source.  The service
+    // runs as the owner of the files, and it has to be able to write
+    // into the root it was given -- a root that belongs to root and
+    // can only be read is no use to it.
+    if let Ok(meta) = fs::metadata(src) {
+        let _ = fs::set_permissions(dst, meta.permissions());
+        keep_owner(dst, &meta);
+    }
     Ok(stats)
 }
 
