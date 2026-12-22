@@ -14,7 +14,7 @@
 //! the databases are relative to the root, so nothing has to be
 //! rewritten: a copied data directory still knows where its files are.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -116,16 +116,19 @@ pub fn copy_tree(src: &Path, dst: &Path, skip: Option<&Path>) -> Result<CopyStat
 }
 
 fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
+    fs::create_dir_all(dst).with_context(|| format!("建不了目录 {}", dst.display()))?;
+    let entries = fs::read_dir(src).with_context(|| format!("读不了目录 {}", src.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("读不了目录 {}", src.display()))?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        let meta = fs::symlink_metadata(&from)?;
+        let meta = fs::symlink_metadata(&from)
+            .with_context(|| format!("读不了 {}", from.display()))?;
         if meta.file_type().is_symlink() {
             let link = fs::read_link(&from)?;
             let _ = fs::remove_file(&to);
-            make_symlink(&link, &to)?;
+            make_symlink(&link, &to)
+                .with_context(|| format!("建不了链接 {}", to.display()))?;
         } else if meta.is_dir() {
             if let Some(skipped) = skip {
                 if resolved(&from) == resolved(skipped) {
@@ -138,7 +141,9 @@ fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) 
             keep_permissions(&to, &meta)?;
             keep_owner(&to, &meta);
         } else if meta.is_file() {
-            fs::copy(&from, &to)?;
+            fs::copy(&from, &to).with_context(|| {
+                format!("复制不了 {} 到 {}", from.display(), to.display())
+            })?;
             // fs::copy carries the permissions over, and a read-only
             // file cannot be opened for writing -- which is how the
             // times are set.  So it is made writable for a moment, and
@@ -195,7 +200,7 @@ fn keep_permissions(path: &Path, meta: &fs::Metadata) -> Result<()> {
 /// right owner, and the attempt does nothing.
 #[cfg(unix)]
 fn keep_owner(path: &Path, meta: &fs::Metadata) {
-    use std::os::unix::fs::chown;
+    use std::os::unix::fs::{chown, MetadataExt};
     let _ = chown(path, meta.uid(), meta.gid());
 }
 
@@ -414,6 +419,18 @@ pub fn run(argv: &[String]) -> Result<()> {
         };
 
     let mut problems: Vec<String> = Vec::new();
+    if !current_storage.exists() {
+        problems.push(format!(
+            "当前的存储根不存在：{}",
+            current_storage.display()
+        ));
+    }
+    if !current_manager.exists() {
+        problems.push(format!(
+            "当前的管理目录不存在：{}",
+            current_manager.display()
+        ));
+    }
     if resolved(&to) == resolved(&current_storage) {
         problems.push("目标就是当前的存储根".into());
     }
@@ -647,8 +664,45 @@ fn default_env_file() -> PathBuf {
             return PathBuf::from(explicit.trim());
         }
     }
+    // The command has to be run with sudo, because it stops the
+    // service.  Under sudo the home directory is root's, and the
+    // configuration file belongs to the user the service runs as, so
+    // it is looked for in that user's home.
+    if let Ok(user) = std::env::var("SUDO_USER") {
+        let user = user.trim();
+        if !user.is_empty() && user != "root" {
+            if let Some(home) = home_of(user) {
+                let candidate = home.join(".config/sfm-rs.env");
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+        }
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     Path::new(&home).join(".config/sfm-rs.env")
+}
+
+/// The home directory of a user, from the passwd file.
+fn home_of(user: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in text.lines() {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        if name != user {
+            continue;
+        }
+        // name:password:uid:gid:gecos:home:shell
+        for _ in 0..5 {
+            fields.next()?;
+        }
+        let home = fields.next()?;
+        if home.is_empty() {
+            return None;
+        }
+        return Some(PathBuf::from(home));
+    }
+    None
 }
 
 /// The path a service uses, from its own environment first and from the
