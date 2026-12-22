@@ -457,18 +457,15 @@ pub async fn fs_upload(
     {
         // The raw header is read rather than the parser's idea of the
         // filename: the parser does not know the RFC 5987 form, and a
-        // file sent that way used to disappear without a word.
+        // file sent that way used to disappear without a word. The
+        // header is read as bytes because a name that is not ASCII
+        // arrives as bytes, and a browser sends it that way.
         let filename = match field.headers().get(header::CONTENT_DISPOSITION) {
-            Some(value) => {
-                let raw = value
-                    .to_str()
-                    .map_err(|_| AppError::BadRequest("Content-Disposition 头不是合法的文本".into()))?;
-                match multipart_filename(raw) {
-                    Ok(Some(name)) => Some(name),
-                    Ok(None) => None,
-                    Err(e) => return Err(AppError::BadRequest(format!("文件名不合法：{e}"))),
-                }
-            }
+            Some(value) => match multipart_filename(value.as_bytes()) {
+                Ok(Some(name)) => Some(name),
+                Ok(None) => None,
+                Err(e) => return Err(AppError::BadRequest(format!("文件名不合法：{e}"))),
+            },
             None => field.file_name().map(|s| s.to_string()),
         };
         let Some(filename) = filename else {
