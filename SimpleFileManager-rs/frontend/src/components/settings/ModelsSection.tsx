@@ -3,18 +3,19 @@ import type { AppSettings } from '../../types';
 import { useProviders } from '../../hooks/useProviders';
 import { useEmbeddingProviders } from '../../hooks/useEmbeddingProviders';
 import { Icon } from '../ui/Icon';
-import { Advanced, Card, Field, InstantNote, inputClass, ProbeBadge, type ProbeResult } from './shared';
+import { Advanced, Card, Field, InstantNote, inputClass, ProbeBadge, ProbeDetail, type ProbeResult } from './shared';
 import {
   AddEmbeddingProviderForm,
   AddProviderForm,
   EmbeddingProviderRow,
   ProviderRow,
 } from './Providers';
+import { ServiceRows } from './Services';
 
 interface Props {
   settings: AppSettings;
   set: (patch: Partial<AppSettings>) => void;
-  probes: Record<string, ProbeResult> | null;
+  probes: Record<string, ProbeResult | null> | null;
   isTesting: boolean;
   onTest: () => void;
 }
@@ -36,6 +37,27 @@ export function ModelsSection({ settings, set, probes, isTesting, onTest }: Prop
           {isTesting ? '测试中...' : '测试连接'}
         </button>
       </div>
+
+      {probes && (
+        // What the test found, said plainly. A badge alone leaves the
+        // reader guessing which service is unhappy and why.
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 space-y-1">
+          <div className="text-xs font-medium text-slate-500">测试结果</div>
+          {(['llm', 'embedding', 'embedding_search', 'ocr', 'image_embedding'] as const)
+            .filter(name => probes[name])
+            .map(name => (
+              <div key={name} className="flex items-start gap-2">
+                <span className="text-xs text-slate-400 w-32 flex-shrink-0 pt-0.5">
+                  {{ llm: 'LLM', embedding: '向量(Index)', embedding_search: '向量(Search)', ocr: 'OCR', image_embedding: '图片向量' }[name]}
+                </span>
+                <ProbeDetail result={probes[name]} />
+              </div>
+            ))}
+          {!(['llm', 'embedding', 'embedding_search', 'ocr', 'image_embedding'] as const).some(name => probes[name]) && (
+            <div className="text-xs text-slate-400">还没有配置任何服务。</div>
+          )}
+        </div>
+      )}
 
       <Card
         icon="bot" tone="text-indigo-500"
@@ -140,6 +162,25 @@ export function ModelsSection({ settings, set, probes, isTesting, onTest }: Prop
             <InstantNote>这里的改动保存后立刻生效，不用点顶部的「保存设置」。</InstantNote>
           </div>
         )}
+      </Card>
+
+      <Card
+        icon="camera" tone="text-teal-500"
+        title="OCR 与图片向量"
+        action={
+          <div className="flex items-center gap-1.5">
+            {probes?.ocr ? <ProbeBadge result={probes.ocr} /> : null}
+            {probes?.image_embedding ? <ProbeBadge result={probes.image_embedding} /> : null}
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-slate-400">
+            这两个服务各只有一个地址，不是可以并列添加的 provider，所以各占一行。
+            留空就沿用部署时设置的环境变量。
+          </p>
+          <ServiceRows onChanged={onTest} />
+        </div>
       </Card>
 
       <Advanced title="回复长度上限" hint="一般不用改">

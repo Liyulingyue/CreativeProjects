@@ -859,6 +859,13 @@ export interface ServiceProbe {
   latency_ms?: number;
 }
 
+/**
+ * A probe for a service that has no address is null: there is nothing
+ * to test, and a red badge would say "broken" about something that was
+ * never switched on.
+ */
+export type ServiceProbes = Record<string, ServiceProbe | null>;
+
 export interface ServiceHealth {
   ok: boolean;
   detail?: string | null;
@@ -872,9 +879,50 @@ export async function fetchServiceHealth(): Promise<Record<string, ServiceHealth
   return res.json();
 }
 
-export async function testConnections(): Promise<Record<string, ServiceProbe>> {
+/**
+ * Ask every configured service to do the one thing this program asks of
+ * it. A green badge then means "a chat will get an answer", not "an
+ * address was typed".
+ */
+export async function testConnections(): Promise<ServiceProbes> {
   const res = await authFetch(`${API_BASE}/settings/test_connection`, { method: 'POST' });
   if (!res.ok) throw await apiError(res, '测试连接失败');
+  return res.json();
+}
+
+/**
+ * The addresses of the OCR and the image-embedding service. Each is one
+ * address (and, for OCR, one key), so they are not a list of providers
+ * but a single row each.
+ */
+export interface ServiceEndpoints {
+  ocr_base_url: string;
+  ocr_api_key: string;
+  image_embedding_base_url: string;
+  /** The addresses the deployment supplies, shown as the fallback. */
+  ocr_env_url: string;
+  image_embedding_env_url: string;
+}
+
+export async function fetchServiceEndpoints(): Promise<ServiceEndpoints> {
+  const res = await authFetch(`${API_BASE}/settings/services`);
+  if (!res.ok) throw await apiError(res, '读取服务地址失败');
+  return res.json();
+}
+
+export async function updateServiceEndpoints(
+  patch: Partial<Pick<ServiceEndpoints, 'ocr_base_url' | 'ocr_api_key' | 'image_embedding_base_url'>>,
+): Promise<ServiceEndpoints> {
+  const res = await authFetch(`${API_BASE}/settings/services`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    let detail = '保存服务地址失败';
+    try { const body = await res.json(); if (typeof body?.detail === 'string') detail = body.detail; } catch { /* keep default */ }
+    throw new Error(detail);
+  }
   return res.json();
 }
 
@@ -1222,6 +1270,8 @@ export interface ImageIndexStatus {
   finished_at: number;
   last_error: string;
   indexed: number;
+  /** False when no image-embedding service is configured. */
+  available?: boolean;
 }
 
 export async function fetchImageIndexStatus(): Promise<ImageIndexStatus> {
@@ -1790,7 +1840,7 @@ export async function setToolExecutable(
   return res.json();
 }
 
-export async function toggleAllTools(enabled: boolean): Promise<{ all_enabled: boolean }> {
+export async function toggleAllTools(enabled: boolean): Promise<{ all_enabled: boolean; skipped?: string[] }> {
   const res = await authFetch(`${API_BASE}/skills/tools/all`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -1859,8 +1909,10 @@ export async function fetchShares(): Promise<{ shares: Share[]; count: number }>
 }
 
 export async function purgeShares(ids?: string[]): Promise<number> {
+  // POST, not DELETE: the request carries a body, and a body on DELETE
+  // is dropped by more than one HTTP client.
   const res = await authFetch(`${API_BASE}/shares/purge`, {
-    method: 'DELETE',
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(ids ? { ids } : {}),
   });

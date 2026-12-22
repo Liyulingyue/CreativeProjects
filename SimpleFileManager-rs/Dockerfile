@@ -1,3 +1,14 @@
+# The build base and the runtime base must agree on glibc.  A binary linked
+# against a newer libc than the runtime image provides dies at startup with
+# "version `GLIBC_2.39' not found", and it is not obvious from the Dockerfile
+# which of the two moved.  DEBIAN_VERSION pins both to the same release, and
+# the runtime stage below re-checks the finished binary against the libc it
+# actually ships with.
+#
+# This ARG has to sit before the first FROM, otherwise it is scoped to the
+# stage that follows it and the FROM lines below see an empty value.
+ARG DEBIAN_VERSION=bookworm
+
 # Build the React app first, then embed its dist/ into the Rust binary.
 FROM node:20-alpine AS web
 WORKDIR /web
@@ -6,17 +17,39 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM rust:1.92-bookworm AS build
+FROM rust:1.92-${DEBIAN_VERSION} AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY --from=web /web/dist ./frontend/dist
 RUN cargo build --release
+# Record the newest glibc symbol this binary actually asks for.
+RUN set -eu; \
+    syms="$(objdump -T target/release/sfm-rs | grep -o 'GLIBC_[0-9.]*' | sort -u -V | tail -1)"; \
+    if [ -z "$syms" ]; then \
+        echo "no dynamic glibc symbols found, nothing to check" >&2; \
+        printf '0.0\n' > /build-glibc.txt; \
+    else \
+        printf '%s\n' "${syms#GLIBC_}" > /build-glibc.txt; \
+    fi; \
+    echo "the binary needs glibc ${syms:-none}"
 
-FROM debian:bookworm-slim
+FROM debian:${DEBIAN_VERSION}-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates poppler-utils curl \
+    && apt-get install -y --no-install-recommends ca-certificates poppler-utils curl bubblewrap \
     && rm -rf /var/lib/apt/lists/*
+
+# Refuse to ship a binary that needs a newer glibc than this image provides.
+COPY --from=build /build-glibc.txt /tmp/build-glibc.txt
+RUN set -eu; \
+    need="$(cat /tmp/build-glibc.txt)"; \
+    have="$(ldd --version | head -1 | grep -oE '[0-9]+\.[0-9]+$')"; \
+    if [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -1)" != "$need" ]; then \
+        echo "glibc mismatch: the binary needs GLIBC_${need} but this image only provides ${have}" >&2; \
+        exit 1; \
+    fi; \
+    echo "glibc ok: the binary needs ${need}, this image provides ${have}"; \
+    rm -f /tmp/build-glibc.txt
 
 WORKDIR /app
 COPY --from=build /app/target/release/sfm-rs /usr/local/bin/sfm-rs

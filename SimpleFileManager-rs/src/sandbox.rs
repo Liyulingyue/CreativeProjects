@@ -175,8 +175,14 @@ pub async fn run_command(
     // must come after the storage bind so it hides the manager dir.
     args.shrink_to_fit();
 
+    // bubblewrap becomes pid 1 inside the sandbox's own pid namespace, so
+    // its environment is readable from there as /proc/1/environ.  It would
+    // otherwise inherit the server's environment, which holds the API keys.
+    // The command inside the sandbox gets its environment from --setenv,
+    // so nothing is lost by starting bwrap with nothing at all.
     let child = Command::new("bwrap")
         .args(&args)
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -251,5 +257,37 @@ mod tests {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .contains("hidden"));
+    }
+
+    /// The sandbox must not be able to read the server's own environment.
+    ///
+    /// bubblewrap becomes pid 1 inside the sandbox, so whatever environment
+    /// it starts with is readable at /proc/1/environ.  That environment
+    /// holds the API keys, so it has to start out empty.
+    #[tokio::test]
+    async fn the_sandbox_cannot_read_the_servers_environment() {
+        // A key only this test knows about.
+        std::env::set_var("SFM_TEST_SECRET", "s3cret-value");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let data = root.join(".simplefilemanager");
+        std::fs::create_dir_all(&data).unwrap();
+
+        let out = run_command(
+            &root,
+            &data,
+            "cat /proc/1/environ | tr '\\0' '\\n' | grep -c SFM_TEST_SECRET || true",
+            "",
+            10,
+        )
+        .await
+        .expect("sandbox should run");
+        assert_eq!(out.get("exit_code").and_then(|v| v.as_i64()), Some(0));
+        assert_eq!(
+            out.get("stdout").and_then(|v| v.as_str()).unwrap_or("").trim(),
+            "0",
+            "the sandbox could read the server's environment"
+        );
+        std::env::remove_var("SFM_TEST_SECRET");
     }
 }

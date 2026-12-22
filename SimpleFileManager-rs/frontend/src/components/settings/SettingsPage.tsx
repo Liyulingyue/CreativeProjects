@@ -23,7 +23,7 @@ export function SettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [hasPassword, setHasPassword] = useState(false);
-  const [probes, setProbes] = useState<Record<string, ProbeResult> | null>(null);
+  const [probes, setProbes] = useState<Record<string, ProbeResult | null> | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [tab, setTab] = useState<TabId>('models');
   // The service's own settings are the administrator's business. When

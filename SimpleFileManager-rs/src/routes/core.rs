@@ -4,7 +4,7 @@ use crate::files::UploadManager;
 use crate::models::AuthUser;
 use crate::models::*;
 use crate::permissions::{check_access, AccessMode};
-use crate::state::AppState;
+use crate::state::{AppState, ServiceEndpoints};
 use crate::util::*;
 use axum::body::Bytes;
 use axum::extract::{Extension, Multipart, Query, State};
@@ -921,7 +921,7 @@ pub async fn users_set_password(
     Json(req): Json<SetPasswordRequest>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
-    if !state.auth.set_password(&user_id, &req.password)? {
+    if !state.auth.admin_set_password(&user_id, &req.password)? {
         return Err(AppError::NotFound("用户不存在".into()));
     }
     Ok(Json(json!({"success": true})))
@@ -1016,11 +1016,7 @@ pub async fn shares_list(
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
-    let mut shares = crate::shares::list(&state)?;
-    for share in &mut shares {
-        share.path =
-            crate::util::virtual_path(&state.cfg.storage_root, std::path::Path::new(&share.path));
-    }
+    let shares = crate::shares::list(&state)?;
     Ok(Json(json!({"shares": shares, "count": shares.len()})))
 }
 
@@ -1056,9 +1052,9 @@ pub async fn shares_create(
     } else {
         0
     };
-    let mut share = crate::shares::create(
+    let share = crate::shares::create(
         &state,
-        &target.to_string_lossy(),
+        &crate::util::file_key(&state.cfg.storage_root, &target),
         target.is_dir(),
         size,
         &name,
@@ -1066,7 +1062,6 @@ pub async fn shares_create(
         &req.password,
         req.max_downloads,
     )?;
-    share.path = crate::util::virtual_path(&state.cfg.storage_root, &target);
     Ok(Json(share))
 }
 
@@ -1154,7 +1149,9 @@ fn resolve_share(state: &AppState, id: &str) -> AppResult<(crate::shares::ShareR
     if share.used_up() {
         return Err(AppError::NotFound("这个链接的下载次数已用完".into()));
     }
-    let target = PathBuf::from(&share.path);
+    // The share holds the key, not the host path: a link that outlives
+    // the machine it was made on is the whole point of a share.
+    let target = crate::util::key_to_path(&state.cfg.storage_root, &share.path);
     if !target.exists() {
         return Err(AppError::NotFound("文件已被删除".into()));
     }
@@ -1356,6 +1353,84 @@ pub async fn settings_update(
     Ok(Json(state.settings.update(updates)?))
 }
 
+/// The OCR and image-embedding addresses as the page stored them, plus
+/// what the environment supplies for any that were left empty.
+pub async fn settings_services(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let stored = state.service_endpoints();
+    Ok(Json(json!({
+        "ocr_base_url": stored.ocr_base_url,
+        "ocr_api_key": stored.ocr_api_key,
+        "image_embedding_base_url": stored.image_embedding_base_url,
+        "ocr_env_url": state.cfg.ocr_base_url.trim(),
+        "image_embedding_env_url": state.cfg.image_embedding_base_url.trim(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ServicesUpdate {
+    pub ocr_base_url: Option<String>,
+    pub ocr_api_key: Option<String>,
+    pub image_embedding_base_url: Option<String>,
+}
+
+/// An address has to look like one. It is the administrator typing it,
+/// and this is where a missing `http://` gets caught rather than at
+/// index time.
+fn service_address(incoming: Option<String>, current: String) -> AppResult<String> {
+    let value = incoming.map_or(current, |v| v.trim().to_string());
+    let looks_like_an_address =
+        value.is_empty() || value.starts_with("http://") || value.starts_with("https://");
+    if !looks_like_an_address {
+        return Err(AppError::BadRequest(
+            "服务地址要以 http:// 或 https:// 开头".into(),
+        ));
+    }
+    Ok(value)
+}
+
+pub async fn settings_services_update(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(patch): Json<ServicesUpdate>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let current = state.service_endpoints();
+    // A field the request leaves out stays as it is; an empty one clears.
+    let next = ServiceEndpoints {
+        ocr_base_url: service_address(patch.ocr_base_url, current.ocr_base_url)?,
+        ocr_api_key: patch
+            .ocr_api_key
+            .map_or(current.ocr_api_key, |k| k.trim().to_string()),
+        image_embedding_base_url: service_address(
+            patch.image_embedding_base_url,
+            current.image_embedding_base_url,
+        )?,
+    };
+    let row = next.clone();
+    state.db.call_sync(move |conn| {
+        conn.execute(
+            "UPDATE service_endpoints
+             SET ocr_base_url = ?1, ocr_api_key = ?2, image_embedding_base_url = ?3
+             WHERE id = 1",
+            [
+                row.ocr_base_url.as_str(),
+                row.ocr_api_key.as_str(),
+                row.image_embedding_base_url.as_str(),
+            ],
+        )?;
+        Ok(())
+    })?;
+    Ok(Json(json!({
+        "ocr_base_url": next.ocr_base_url,
+        "ocr_api_key": next.ocr_api_key,
+        "image_embedding_base_url": next.image_embedding_base_url,
+    })))
+}
+
 pub async fn settings_index_stats(
     State(state): State<Arc<AppState>>,
     Extension(_user): Extension<AuthUser>,
@@ -1432,16 +1507,33 @@ pub async fn settings_auto_index_run(
 
 pub async fn settings_service_health(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> Json<Value> {
-    Json(crate::ai::service_health(&state))
+    let mut health = crate::ai::service_health(&state);
+    // Where the services live is the administrator's business. Everybody
+    // else gets the plain yes-and-no the status lights are drawn from.
+    if !user.is_admin() {
+        for name in ["llm", "embedding", "ocr", "image_embedding"] {
+            if let Some(entry) = health.get_mut(name) {
+                entry["detail"] = if entry["ok"] == json!(true) {
+                    json!("已配置")
+                } else {
+                    json!("未配置")
+                };
+            }
+        }
+    }
+    Json(health)
 }
 
 pub async fn settings_test_connection(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
-) -> Json<Value> {
-    Json(crate::ai::service_health(&state))
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    // A probe sends a real request to each service, and the addresses
+    // and keys involved are the administrator's.
+    ensure_admin(&user)?;
+    Ok(Json(crate::ai::probe_services(&state).await))
 }
 
 // ---- search ----------------------------------------------------------

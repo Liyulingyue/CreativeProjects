@@ -481,12 +481,7 @@ fn follow_move(state: &AppState, old: &Path, new: &Path) {
         conn.execute(
             "UPDATE versions SET path = ?1 || SUBSTR(path, ?2)
              WHERE path = ?3 OR path LIKE ?4",
-            rusqlite::params![
-                new.to_string_lossy(),
-                old.to_string_lossy().len() + 1,
-                old.to_string_lossy(),
-                format!("{}/%", old.to_string_lossy())
-            ],
+            rusqlite::params![new_rel, old_rel.len() + 1, old_rel, format!("{old_rel}/%")],
         )?;
         Ok(())
     });
@@ -494,22 +489,12 @@ fn follow_move(state: &AppState, old: &Path, new: &Path) {
         conn.execute(
             "UPDATE shares SET path = ?1 || SUBSTR(path, ?2)
              WHERE path = ?3 OR path LIKE ?4",
-            rusqlite::params![
-                new.to_string_lossy(),
-                old.to_string_lossy().len() + 1,
-                old.to_string_lossy(),
-                format!("{}/%", old.to_string_lossy())
-            ],
+            rusqlite::params![new_rel, old_rel.len() + 1, old_rel, format!("{old_rel}/%")],
         )?;
         conn.execute(
             "UPDATE file_vectors SET file_path = ?1 || SUBSTR(file_path, ?2)
              WHERE file_path = ?3 OR file_path LIKE ?4",
-            rusqlite::params![
-                new.to_string_lossy(),
-                old.to_string_lossy().len() + 1,
-                old.to_string_lossy(),
-                format!("{}/%", old.to_string_lossy())
-            ],
+            rusqlite::params![new_rel, old_rel.len() + 1, old_rel, format!("{old_rel}/%")],
         )?;
         conn.execute(
             "UPDATE image_vectors SET file_path = ?1 || SUBSTR(file_path, ?2)
@@ -522,12 +507,7 @@ fn follow_move(state: &AppState, old: &Path, new: &Path) {
         conn.execute(
             "UPDATE fts_files SET path = ?1 || SUBSTR(path, ?2)
              WHERE path = ?3 OR path LIKE ?4",
-            rusqlite::params![
-                new.to_string_lossy(),
-                old.to_string_lossy().len() + 1,
-                old.to_string_lossy(),
-                format!("{}/%", old.to_string_lossy())
-            ],
+            rusqlite::params![new_rel, old_rel.len() + 1, old_rel, format!("{old_rel}/%")],
         )?;
         Ok(())
     });
@@ -535,12 +515,7 @@ fn follow_move(state: &AppState, old: &Path, new: &Path) {
         conn.execute(
             "UPDATE file_index SET path = ?1 || SUBSTR(path, ?2)
              WHERE path = ?3 OR path LIKE ?4",
-            rusqlite::params![
-                new.to_string_lossy(),
-                old.to_string_lossy().len() + 1,
-                old.to_string_lossy(),
-                format!("{}/%", old.to_string_lossy())
-            ],
+            rusqlite::params![new_rel, old_rel.len() + 1, old_rel, format!("{old_rel}/%")],
         )?;
         Ok(())
     });
@@ -583,18 +558,17 @@ pub fn delete_path(
 }
 
 pub fn forget_path(state: &AppState, path: &Path) {
-    let abs = path.to_string_lossy().to_string();
     let rel = relative_to_root(&state.cfg.storage_root, path).unwrap_or_default();
     let _ = state.index_db.call_sync(|conn| {
-        conn.execute("DELETE FROM file_index WHERE path = ?1", [&abs])?;
+        conn.execute("DELETE FROM file_index WHERE path = ?1", [&rel])?;
         Ok(())
     });
     let _ = state.search_db.call_sync(|conn| {
-        conn.execute("DELETE FROM fts_files WHERE path = ?1", [&abs])?;
+        conn.execute("DELETE FROM fts_files WHERE path = ?1", [&rel])?;
         Ok(())
     });
     let _ = state.db.call_sync(|conn| {
-        conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [&abs])?;
+        conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [&rel])?;
         conn.execute("DELETE FROM image_vectors WHERE file_path = ?1", [&rel])?;
         conn.execute(
             "DELETE FROM favorites WHERE path = ?1 OR path LIKE ?2",

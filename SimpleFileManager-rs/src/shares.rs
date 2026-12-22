@@ -43,7 +43,7 @@ impl ShareRecord {
     pub fn to_public(&self) -> Share {
         Share {
             id: self.id.clone(),
-            path: self.path.clone(),
+            path: crate::util::virtual_from_key(&self.path),
             is_dir: self.is_dir,
             size: self.size,
             name: self.name.clone(),
@@ -103,6 +103,8 @@ pub fn create(
         Some(hash_password(password))
     };
     let id_for_db = id.clone();
+    // The share stores the key, not the host path: a link that outlives
+    // the machine it was made on is the whole point of a share.
     let path = path.to_string();
     let name = name.to_string();
     let hash_for_db = password_hash.clone();

@@ -7,6 +7,19 @@ SERVICE_NAME="opencode"
 PORT=4096
 HOSTNAME="0.0.0.0"
 
+# 允许哪些来源跨域调用。
+# ocode-pwa 这个前端是纯静态的，它在浏览器里直接调本机的 opencode API，
+# 属于跨域。opencode 默认不发 access-control-allow-origin，浏览器会拦。
+# 所以要把前端的来源列进白名单。多个来源用空格分开。
+PWA_PORT=16082
+CORS_ORIGINS="${CORS_ORIGINS:-http://localhost:$PWA_PORT}"
+
+# 加上本机的局域网 IP，浏览器是用哪个地址打开的就算哪个
+LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+if [ -n "$LOCAL_IP" ]; then
+    CORS_ORIGINS="$CORS_ORIGINS http://$LOCAL_IP:$PWA_PORT"
+fi
+
 echo "正在检测 opencode 路径..."
 OPENCODE_PATH=$(which opencode)
 
@@ -34,6 +47,11 @@ if [ -n "$SERVER_PASSWORD" ]; then
 fi
 
 # 生成服务定义
+CORS_FLAGS=""
+for origin in $CORS_ORIGINS; do
+    CORS_FLAGS="$CORS_FLAGS --cors $origin"
+done
+
 SERVICE_CONTENT="[Unit]
 Description=OpenCode Server Service
 After=network.target
@@ -42,7 +60,7 @@ After=network.target
 Type=simple
 User=$CURRENT_USER
 WorkingDirectory=$WORK_DIR
-ExecStart=$OPENCODE_PATH serve --hostname $HOSTNAME --port $PORT
+ExecStart=$OPENCODE_PATH serve --hostname $HOSTNAME --port $PORT$CORS_FLAGS
 Restart=on-failure
 RestartSec=5s
 ${ENVIRONMENT_CONFIG}[Install]

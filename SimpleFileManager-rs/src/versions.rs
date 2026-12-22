@@ -38,7 +38,9 @@ pub fn snapshot(state: &AppState, path: &Path, note: &str) -> AppResult<Option<V
     }
     let size = meta.len() as i64;
     let created_at = now_secs();
-    let path_string = path.to_string_lossy().to_string();
+    // The history is filed under the key, not the host path: the
+    // versions of a file have to still be there after the data moves.
+    let path_string = file_key(&state.cfg.storage_root, path);
     let id = state.db.call_sync(|conn| {
         conn.execute(
             "INSERT INTO versions (path, blob, size, created_at, note) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -49,7 +51,7 @@ pub fn snapshot(state: &AppState, path: &Path, note: &str) -> AppResult<Option<V
     prune(state, &path_string)?;
     Ok(Some(json!({
         "id": id,
-        "path": path_string,
+        "path": virtual_from_key(&path_string),
         "size": size,
         "created_at": created_at,
         "note": note,
@@ -116,7 +118,7 @@ fn collect_blobs(state: &AppState) {
 }
 
 pub fn list(state: &AppState, path: &Path) -> AppResult<Vec<VersionEntry>> {
-    let path_string = path.to_string_lossy().to_string();
+    let path_string = file_key(&state.cfg.storage_root, path);
     state.db.call_sync(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, path, size, created_at, note FROM versions
@@ -128,7 +130,7 @@ pub fn list(state: &AppState, path: &Path) -> AppResult<Vec<VersionEntry>> {
                 let path: String = row.get(1)?;
                 Ok(VersionEntry {
                     id: row.get(0)?,
-                    path: virtual_path(&state.cfg.storage_root, std::path::Path::new(&path)),
+                    path: virtual_from_key(&path),
                     size: row.get(2)?,
                     created_at,
                     note: row.get(4)?,
@@ -164,7 +166,9 @@ pub fn restore(state: &AppState, id: i64, target: Option<&Path>) -> AppResult<Va
     }
     let path = match target {
         Some(path) => path.to_path_buf(),
-        None => PathBuf::from(&stored_path),
+        // The stored path is a key; the file it names is found by
+        // resolving it against the root this installation runs on.
+        None => key_to_path(&state.cfg.storage_root, &stored_path),
     };
     if path.exists() {
         snapshot(state, &path, "还原前的内容")?;
@@ -198,7 +202,7 @@ pub fn delete(state: &AppState, id: i64) -> AppResult<bool> {
 }
 
 pub fn forget(state: &AppState, path: &Path) {
-    let target = path.to_string_lossy().to_string();
+    let target = file_key(&state.cfg.storage_root, path);
     let _ = state.db.call_sync(|conn| {
         conn.execute(
             "DELETE FROM versions WHERE path = ?1 OR path LIKE ?2",

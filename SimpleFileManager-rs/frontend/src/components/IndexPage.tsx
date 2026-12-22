@@ -353,7 +353,9 @@ export function IndexPage() {
 
   const handleDeleteFile = async (filePath: string) => {
     try {
-      await authFetch(`/api/rag/files/${encodeURIComponent(filePath)}`, { method: 'DELETE' });
+      // The path goes in the query string: it is a netdisk path with
+      // slashes in it, and a slash cannot survive a path segment.
+      await authFetch(`/api/rag/files?path=${encodeURIComponent(filePath)}`, { method: 'DELETE' });
       setFiles(prev => prev.filter(f => f.file_path !== filePath));
       if (stats) setStats({ ...stats, indexed_count: Math.max(0, stats.indexed_count - 1), vector_count: Math.max(0, stats.vector_count - 1) });
       toast('已删除索引', 'success');
@@ -559,11 +561,9 @@ export function IndexPage() {
                 <div className="text-amber-600">
                   还没有配置 OCR 服务，扫描件认不了。
                   {isAdmin && (
-                    // OCR has no entry on the settings page yet: it is
-                    // read from the environment only. Say the one thing
-                    // that actually works rather than sending people to
-                    // a form that does not exist.
-                    <>需要部署的人在服务端设置 <span className="font-mono">OCR_BASE_URL</span> 后重启服务。</>
+                    // There is a field for it now: settings → model
+                    // services → OCR and image vectors.
+                    <>可以在「设置 → 模型服务 → OCR 与图片向量」里填上地址。</>
                   )}
                 </div>
               )}

@@ -81,6 +81,10 @@ pub fn build(state: Arc<AppState>) -> Router {
         // settings
         .route("/api/settings", get(core::settings_get))
         .route("/api/settings", post(core::settings_update))
+        .route(
+            "/api/settings/services",
+            get(core::settings_services).post(core::settings_services_update),
+        )
         .route("/api/settings/index_stats", get(core::settings_index_stats))
         .route(
             "/api/settings/index_skipped",
@@ -140,7 +144,12 @@ pub fn build(state: Arc<AppState>) -> Router {
         // ai / providers / chat / rag / images / ocr / plans / digest / organizer / skills
         .route("/api/providers", get(ai::providers_list))
         .route("/api/providers", post(ai::providers_create))
-        .route("/api/providers/{id}", post(ai::providers_update))
+        // Both verbs, because both are in use: a partial update is a
+        // PATCH, and the page that edits a provider says so.
+        .route(
+            "/api/providers/{id}",
+            post(ai::providers_update).patch(ai::providers_update),
+        )
         .route("/api/providers/{id}", delete(ai::providers_delete))
         .route("/api/providers/{id}/set_main", post(ai::providers_set_main))
         .route(
@@ -153,7 +162,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/embedding_providers/{id}",
-            post(ai::embedding_providers_update),
+            post(ai::embedding_providers_update).patch(ai::embedding_providers_update),
         )
         .route(
             "/api/embedding_providers/{id}",
@@ -167,7 +176,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/chat_history/sessions/{id}/title",
-            post(ai::chat_sessions_title),
+            post(ai::chat_sessions_title).put(ai::chat_sessions_title),
         )
         .route("/api/chat_history/messages", post(ai::chat_messages_add))
         .route("/api/agent/tools", get(ai::agent_tools))
@@ -176,8 +185,10 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/agent/chat/abort", post(ai::agent_abort))
         .route("/api/chat", post(ai::chat_query))
         .route("/api/rag/status", get(ai::rag_status))
-        .route("/api/rag/indexed_files", get(ai::rag_indexed_files))
-        .route("/api/rag/indexed", delete(ai::rag_delete_file))
+        .route(
+            "/api/rag/files",
+            get(ai::rag_indexed_files).delete(ai::rag_delete_file),
+        )
         .route("/api/rag/clear", delete(ai::rag_clear))
         .route("/api/rag/query", post(ai::rag_query))
         .route("/api/rag/query/stream", post(ai::rag_query_stream))
@@ -203,7 +214,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/digest/{date}", get(ai::digest_get))
         .route("/api/organizer/snapshot", post(ai::organizer_snapshot))
         .route("/api/organizer/latest", get(ai::organizer_latest))
-        .route("/api/organizer/list", get(ai::organizer_list))
+        .route("/api/organizer/snapshots", get(ai::organizer_list))
         .route("/api/organizer/compare", get(ai::organizer_compare))
         .route("/api/organizer/cleanup", delete(ai::organizer_cleanup))
         .route("/api/plans", get(ai::plans_list))

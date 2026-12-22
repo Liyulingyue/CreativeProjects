@@ -293,6 +293,12 @@ export function ImageSearchPanel() {
             <Icon name="image" size={40} className="mx-auto text-slate-300 mb-4" />
             <div className="text-base">用文字描述你要找的图片</div>
             <div className="text-sm mt-2">图片检索用的是能同时理解文字和画面的模型，图片需要先建索引</div>
+            {status && status.available === false && (
+              <div className="text-sm mt-2 text-amber-600">
+                还没有配置图片向量服务，搜图用不了。
+                {isAdmin && <>可以在「设置 → 模型服务 → OCR 与图片向量」里填上地址。</>}
+              </div>
+            )}
           </div>
         )}
 

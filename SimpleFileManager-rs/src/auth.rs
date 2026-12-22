@@ -14,8 +14,13 @@ use std::sync::Arc;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const ADMIN_USERNAME: &str = "admin";
-const TOKEN_TTL_SECS: i64 = 7 * 24 * 3600;
+const TOKEN_TTL_SECS: i64 = 2 * 24 * 3600;
 const PBKDF2_ROUNDS: u32 = 100_000;
+
+/// How many wrong passwords in a row lock a name out.
+const LOGIN_MAX_FAILURES: i64 = 5;
+/// How long the lockout lasts.
+const LOGIN_LOCK_SECS: i64 = 5 * 60;
 
 #[derive(Clone)]
 pub struct AuthService {
@@ -146,12 +151,85 @@ impl AuthService {
         })
     }
 
+    /// How many seconds the name is still locked out for.  Zero means it
+    /// may try again.
+    fn login_lock_remaining(&self, username: &str) -> AppResult<i64> {
+        let now = now_secs() as f64;
+        let username = username.to_string();
+        let remaining = self.db.call_sync(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT locked_until FROM login_attempts WHERE username = ?1",
+                    [&username],
+                    |row| row.get::<_, f64>(0),
+                )
+                .ok();
+            Ok(row.map(|until| until - now).unwrap_or(0.0))
+        })?;
+        Ok(remaining.max(0.0).ceil() as i64)
+    }
+
+    /// One more wrong password.  Once there have been enough of them in a
+    /// row, the name is locked out for a while.
+    fn record_login_failure(&self, username: &str) -> AppResult<()> {
+        let now = now_secs() as f64;
+        let username = username.to_string();
+        self.db.call_sync(move |conn| {
+            let failures: i64 = conn
+                .query_row(
+                    "SELECT failures FROM login_attempts WHERE username = ?1",
+                    [&username],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            let failures = failures + 1;
+            if failures >= LOGIN_MAX_FAILURES {
+                // Start the lockout, and start counting again afterwards.
+                conn.execute(
+                    "INSERT INTO login_attempts (username, failures, locked_until, updated_at)
+                     VALUES (?1, 0, ?2, ?3)
+                     ON CONFLICT(username) DO UPDATE SET
+                       failures = 0, locked_until = ?2, updated_at = ?3",
+                    rusqlite::params![username, now + LOGIN_LOCK_SECS as f64, now],
+                )?;
+            } else {
+                conn.execute(
+                    "INSERT INTO login_attempts (username, failures, locked_until, updated_at)
+                     VALUES (?1, ?2, 0, ?3)
+                     ON CONFLICT(username) DO UPDATE SET
+                       failures = ?2, updated_at = ?3",
+                    rusqlite::params![username, failures, now],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn clear_login_failures(&self, username: &str) -> AppResult<()> {
+        let username = username.to_string();
+        self.db.call_sync(move |conn| {
+            conn.execute("DELETE FROM login_attempts WHERE username = ?1", [&username])?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     pub fn verify_login(&self, username: &str, password: &str) -> AppResult<Option<UserInfo>> {
         let username = if username.trim().is_empty() {
             ADMIN_USERNAME
         } else {
             username.trim()
         };
+
+        // A name that failed too often is not even worth hashing against.
+        let locked = self.login_lock_remaining(username)?;
+        if locked > 0 {
+            return Err(AppError::TooManyRequests(format!(
+                "密码错误次数过多，请 {locked} 秒后再试"
+            )));
+        }
+
         let found = self.db.call_sync(|conn| {
             let row = conn
                 .query_row(
@@ -179,6 +257,7 @@ impl AuthService {
                 return Err(AppError::Forbidden("这个账号已经停用".into()));
             }
             if constant_time_eq(hash.as_bytes(), hash_password(password, &salt).as_bytes()) {
+                self.clear_login_failures(&username)?;
                 return Ok(Some(UserInfo {
                     id,
                     username,
@@ -187,6 +266,7 @@ impl AuthService {
                     created_at,
                 }));
             }
+            self.record_login_failure(&username)?;
             return Ok(None);
         }
 
@@ -199,6 +279,10 @@ impl AuthService {
             let user = self.create_user(ADMIN_USERNAME, password, "admin")?;
             return Ok(Some(user));
         }
+
+        // A name that does not exist still counts towards the lockout, so
+        // that guessing usernames gets no advantage.
+        self.record_login_failure(username)?;
         Ok(None)
     }
 
@@ -459,13 +543,41 @@ impl AuthService {
         }
         let salt = random_hex(16);
         let digest = hash_password(password, &salt);
-        self.db.call_sync(|conn| {
+        let user_id = user_id.to_string();
+        self.db.call_sync(move |conn| {
             let changed = conn.execute(
                 "UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3",
                 rusqlite::params![digest, salt, user_id],
             )?;
             Ok(changed > 0)
         })
+    }
+
+    /// Drop every session token of a name.
+    ///
+    /// A password that has been changed should not leave the old sessions
+    /// alive: whoever holds an old token would keep it for the rest of its
+    /// lifetime.
+    fn revoke_all_tokens(&self, username: &str) -> AppResult<usize> {
+        let username = username.to_string();
+        let removed = self.db.call_sync(move |conn| {
+            let removed = conn.execute("DELETE FROM tokens WHERE username = ?1", [&username])?;
+            Ok(removed)
+        })?;
+        Ok(removed)
+    }
+
+    /// Remove the session tokens that have run out.
+    ///
+    /// The table only ever grows otherwise: every login adds a row and
+    /// nothing takes them away.
+    pub fn purge_expired_tokens(&self) -> AppResult<usize> {
+        let now = now_secs() as f64;
+        let removed = self.db.call_sync(move |conn| {
+            let removed = conn.execute("DELETE FROM tokens WHERE expires < ?1", [now])?;
+            Ok(removed)
+        })?;
+        Ok(removed)
     }
 
     pub fn change_password(&self, user: &AuthUser, old: &str, new: &str) -> AppResult<String> {
@@ -487,6 +599,9 @@ impl AuthService {
             return Err(AppError::Unauthorized("旧密码错误".into()));
         }
         self.set_password(&user.id, new)?;
+        // The old sessions go with the old password.
+        self.revoke_all_tokens(&username)?;
+        self.clear_login_failures(&username)?;
         self.issue_token(&username)
     }
 
@@ -530,6 +645,19 @@ impl AuthService {
                 .ok();
             Ok(row)
         })
+    }
+
+    /// An administrator resetting somebody's password ends that person's
+    /// sessions as well.
+    pub fn admin_set_password(&self, user_id: &str, password: &str) -> AppResult<bool> {
+        let changed = self.set_password(user_id, password)?;
+        if changed {
+            if let Some(user) = self.get_user(user_id)? {
+                self.revoke_all_tokens(&user.username)?;
+                self.clear_login_failures(&user.username)?;
+            }
+        }
+        Ok(changed)
     }
 
     pub fn set_disabled(&self, user_id: &str, disabled: bool) -> AppResult<bool> {
@@ -788,6 +916,114 @@ pub fn ensure_admin(user: &AuthUser) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A throwaway service on a throwaway database.
+    ///
+    /// No initial password: the bootstrap would otherwise create the
+    /// administrator before the test gets a chance to.
+    fn test_service() -> (AuthService, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("app.db")).unwrap();
+        crate::db::init_schema(&db, &db, &db).unwrap();
+        let auth = AuthService::new(db, String::new(), true).unwrap();
+        (auth, dir)
+    }
+
+    fn auth_user(user: &UserInfo) -> AuthUser {
+        AuthUser {
+            id: user.id.clone(),
+            username: user.username.clone(),
+            role: user.role.clone(),
+            scopes: None,
+        }
+    }
+
+    #[test]
+    fn a_session_token_lasts_two_days() {
+        let (auth, _dir) = test_service();
+        auth.create_user("admin", "password123", "admin").unwrap();
+        let token = auth.issue_token("admin").unwrap();
+        let (expires, created): (f64, f64) = auth
+            .db
+            .call_sync(|conn| {
+                Ok(conn.query_row(
+                    "SELECT expires, created_at FROM tokens WHERE token = ?1",
+                    [&token],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((expires - created) as i64, 2 * 24 * 3600);
+    }
+
+    #[test]
+    fn changing_the_password_ends_the_old_sessions() {
+        let (auth, _dir) = test_service();
+        auth.create_user("admin", "password123", "admin").unwrap();
+        let old = auth.issue_token("admin").unwrap();
+        assert!(auth.user_for_token(&old).unwrap().is_some());
+
+        let user = auth.verify_login("admin", "password123").unwrap().unwrap();
+        let user = auth_user(&user);
+        auth.change_password(&user, "password123", "newpassword")
+            .unwrap();
+
+        assert!(
+            auth.user_for_token(&old).unwrap().is_none(),
+            "the old session is still alive after a password change"
+        );
+        // The new session works.
+        let new = auth.issue_token("admin").unwrap();
+        assert!(auth.user_for_token(&new).unwrap().is_some());
+    }
+
+    #[test]
+    fn too_many_wrong_passwords_lock_the_name_out() {
+        let (auth, _dir) = test_service();
+        auth.create_user("admin", "password123", "admin").unwrap();
+
+        for _ in 0..LOGIN_MAX_FAILURES {
+            assert!(auth.verify_login("admin", "wrong").unwrap().is_none());
+        }
+        // Now it is locked, even with the right password.
+        let locked = auth.verify_login("admin", "password123");
+        assert!(
+            matches!(locked, Err(AppError::TooManyRequests(_))),
+            "expected a lockout, got {locked:?}"
+        );
+    }
+
+    #[test]
+    fn a_successful_login_clears_the_failure_count() {
+        let (auth, _dir) = test_service();
+        auth.create_user("admin", "password123", "admin").unwrap();
+        for _ in 0..(LOGIN_MAX_FAILURES - 1) {
+            assert!(auth.verify_login("admin", "wrong").unwrap().is_none());
+        }
+        assert!(auth.verify_login("admin", "password123").unwrap().is_some());
+        // The count is back to zero, so the next wrong one does not lock.
+        assert!(auth.verify_login("admin", "wrong").unwrap().is_none());
+        assert!(auth.verify_login("admin", "password123").unwrap().is_some());
+    }
+
+    #[test]
+    fn expired_tokens_are_purged() {
+        let (auth, _dir) = test_service();
+        auth.create_user("admin", "password123", "admin").unwrap();
+        let token = auth.issue_token("admin").unwrap();
+        // Make it look expired.
+        auth.db
+            .call_sync(|conn| {
+                conn.execute(
+                    "UPDATE tokens SET expires = 1 WHERE token = ?1",
+                    [&token],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(auth.purge_expired_tokens().unwrap(), 1);
+        assert!(auth.user_for_token(&token).unwrap().is_none());
+    }
 
     #[test]
     fn password_hash_is_deterministic_and_salted() {

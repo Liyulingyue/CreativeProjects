@@ -1,7 +1,7 @@
 use crate::error::AppResult;
 use crate::models::{AuthUser, UploadLogEntry};
 use crate::state::AppState;
-use crate::util::{now_secs, virtual_path};
+use crate::util::now_secs;
 use std::path::Path;
 
 pub fn record(state: &AppState, user: Option<&AuthUser>, path: &Path, size: u64) {
@@ -14,7 +14,7 @@ pub fn record(state: &AppState, user: Option<&AuthUser>, path: &Path, size: u64)
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_string();
-    let rel = crate::util::relative_to_root(&state.cfg.storage_root, path).unwrap_or_default();
+    let rel = crate::util::file_key(&state.cfg.storage_root, path);
     let rel_dir = Path::new(&rel)
         .parent()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -27,7 +27,7 @@ pub fn record(state: &AppState, user: Option<&AuthUser>, path: &Path, size: u64)
                 now_secs() as f64,
                 user_id,
                 username,
-                path.to_string_lossy(),
+                rel,
                 name,
                 size as i64,
                 rel_dir
@@ -59,7 +59,7 @@ pub fn list(state: &AppState, limit: i64) -> AppResult<Vec<UploadLogEntry>> {
             .filter_map(Result::ok)
             .collect();
         for entry in &mut rows {
-            entry.path = virtual_path(&state.cfg.storage_root, Path::new(&entry.path));
+            entry.path = crate::util::virtual_from_key(&entry.path);
         }
         Ok(rows)
     })

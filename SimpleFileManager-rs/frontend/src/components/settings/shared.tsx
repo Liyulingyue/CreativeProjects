@@ -76,6 +76,20 @@ export function ProbeBadge({ result }: { result: ProbeResult }) {
 }
 
 /**
+ * The result of a probe, shown in full. A red badge says something is
+ * wrong; this says what, which is what the reader needs in order to fix
+ * it.
+ */
+export function ProbeDetail({ result }: { result: ProbeResult | null }) {
+  if (!result) return null;
+  return (
+    <div className={`text-xs leading-relaxed break-all ${result.ok ? 'text-slate-400' : 'text-red-600'}`}>
+      {result.detail || (result.ok ? '正常' : '异常')}
+    </div>
+  );
+}
+
+/**
  * A collapsed block for the knobs nobody touches every day. The
  * details/summary pair is used instead of a JS toggle so the block
  * keeps its state through a page reload without another piece of

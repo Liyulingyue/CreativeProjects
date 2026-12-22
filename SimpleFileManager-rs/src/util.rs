@@ -282,15 +282,18 @@ pub fn is_system_dir(path: &Path) -> bool {
     })
 }
 
-/// Resolve a user-supplied path and refuse anything outside the storage root.
-pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
+/// Join a user-supplied path onto the storage root, or refuse it.
+///
+/// `/docs` is the netdisk's root-relative form. A real host absolute
+/// path under the storage root is still accepted for old clients.
+/// Either way the result has to stay inside the root and out of the
+/// service's own directories.
+fn join_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     if input.contains('\0') {
         return Err(AppError::BadRequest("路径不合法".into()));
     }
     let raw = Path::new(input);
     let root_norm = normalize_lexically(root);
-    // `/docs` is the netdisk's root-relative form. A real host absolute
-    // path under the storage root is still accepted for old clients.
     let host_raw = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
@@ -317,12 +320,53 @@ pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
     if is_system_dir(&normalized) {
         return Err(AppError::Forbidden("这是系统目录，不能通过网盘访问".into()));
     }
+    Ok(normalized)
+}
+
+/// Resolve a user-supplied path and refuse anything outside the storage root.
+pub fn resolve_under_root(root: &Path, input: &str) -> AppResult<PathBuf> {
+    let normalized = join_under_root(root, input)?;
     let resolved = canonicalize_lenient(&normalized)?;
-    let root_canon = root.canonicalize().unwrap_or(root_norm);
+    let root_canon = root.canonicalize().unwrap_or(normalize_lexically(root));
     if !starts_with_path(&resolved, &root_canon) {
         return Err(AppError::Forbidden("路径在存储根目录之外".into()));
     }
     Ok(simplify_path(resolved))
+}
+
+/// The key a file is filed under in the databases.
+///
+/// It is the path relative to the storage root: "文档/报告/a.md", with
+/// "/" between the parts and no leading slash. A key means the same
+/// file on every machine, so a data directory copied to another host
+/// still knows where its files are. A host path does not: it names a
+/// place, and the place changes when the data moves.
+pub fn file_key(root: &Path, path: &Path) -> String {
+    relative_to_root(root, path).unwrap_or_default()
+}
+
+/// The file a key refers to.
+///
+/// The key came out of the database, so it is not trusted: a key that
+/// tries to climb out of the root is refused rather than obeyed.
+pub fn key_to_path(root: &Path, key: &str) -> PathBuf {
+    let joined = root.join(key.trim_start_matches(['/', '\\']));
+    let normalized = normalize_lexically(&joined);
+    if starts_with_path(&normalized, &normalize_lexically(root)) {
+        normalized
+    } else {
+        root.to_path_buf()
+    }
+}
+
+/// The path a netdisk user sees, built from a stored key.
+pub fn virtual_from_key(key: &str) -> String {
+    let trimmed = key.trim_start_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{trimmed}")
+    }
 }
 
 /// The path a netdisk user sees: `/` at the storage root, `/docs/a.pdf`
@@ -515,6 +559,26 @@ mod tests {
         let inside = root.join("a.txt");
         std::fs::write(&inside, b"x").unwrap();
         assert!(resolve_under_root(&root, &inside.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn a_key_is_the_path_relative_to_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/readme.txt"), b"x").unwrap();
+        // A key names the same file on every machine, so a data
+        // directory copied elsewhere still knows where its files are.
+        assert_eq!(file_key(&root, &root.join("docs").join("readme.txt")), "docs/readme.txt");
+    }
+
+    #[test]
+    fn a_key_cannot_leave_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let escaped = key_to_path(&root, "../secret");
+        assert!(escaped.starts_with(&root), "键不能把路径带出存储根目录");
     }
 
     #[test]

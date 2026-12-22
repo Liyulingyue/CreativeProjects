@@ -1,0 +1,99 @@
+# AppArmor profile for the sfm-rs container.
+#
+# This is docker's own "docker-default" profile with three changes, each one
+# needed by the sandboxed command runner:
+#
+#   1. "userns" is granted.  Ubuntu 24.04 sets
+#      kernel.apparmor_restrict_unprivileged_userns=1, and without this
+#      permission a confined process may not create a user namespace at all.
+#      bubblewrap builds its sandbox out of one.
+#   2. "mount" is allowed.  bubblewrap mounts /proc, /dev and the temporary
+#      filesystems inside that new user namespace.  The denial below is
+#      replaced by a rule that only forbids mounts that would change the
+#      container's own mount table.
+#   3. The path rules are kept exactly as docker has them: writing to /proc,
+#      to /sys/firmware and to the powercap area stays forbidden.
+#
+# Load it with:
+#   sudo apparmor_parser -r docker/apparmor/sfm-rs
+# and use it with:
+#   security_opt:
+#     - apparmor=sfm-rs
+
+abi <abi/3.0>,
+include <tunables/global>
+
+profile sfm-rs flags=(attach_disconnected,mediate_deleted) {
+  network,
+  # Disallow obsolete socket families removed from the Linux kernel.
+  # AF_DECnet has no AppArmor family name, so it cannot be denied here.
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  # Disallow AF_ALG (Linux kernel crypto API); see https://copy.fail/
+  deny network alg,
+  # Disallow AF_VSOCK to prevent host/guest communication.
+  deny network vsock,
+  capability,
+  file,
+  umount,
+
+  # Creating a user namespace is what the sandbox is made of.
+  userns,
+
+  # Mounting is allowed, because the sandbox mounts /proc, /dev and its
+  # temporary filesystems inside the user namespace it just created.  The
+  # kernel still enforces the real limit: the container has no capability
+  # in the namespace it was given, so it cannot change that mount table.
+  # It cannot be narrowed further: bubblewrap's first step is
+  # "mount --make-rslave /", and AppArmor 4.0 has no token for MS_SLAVE,
+  # so any rule that denies mount outright breaks the sandbox.
+  mount,
+  # pivot_root is how the sandbox replaces its root directory.
+  pivot_root,
+
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # Host (privileged) processes may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes (for "docker stop").
+  signal (receive) peer=runc,
+  # crun may send signals to container processes (for "docker stop").
+  signal (receive) peer=crun,
+  # dockerd may send signals to container processes (for "docker kill").
+  signal (receive) peer=unconfined,
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer=sfm-rs,
+  # With kernel.apparmor_restrict_unprivileged_unconfined=1, an unprivileged
+  # profile change is converted to stacking, producing a stacked label such
+  # as "<name>//&unconfined".
+  # Allow signals to peers with this stacked label as well.
+  signal (send,receive) peer=sfm-rs//&unconfined,
+  # allow processes within the container to trace each other, provided all other LSM and yama settings allow it.
+  ptrace (trace,tracedby,read,readby) peer=sfm-rs,
+  # Same stacked-label peer as the signal rule above.
+  ptrace (trace,tracedby,read,readby) peer=sfm-rs//&unconfined,
+}
