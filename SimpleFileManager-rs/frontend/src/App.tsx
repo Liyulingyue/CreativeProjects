@@ -18,6 +18,7 @@ const DuplicatesPage = lazy(() => import('./components/DuplicatesPage').then(m =
 const UploadLogPage = lazy(() => import('./components/UploadLogPage').then(m => ({ default: m.UploadLogPage })));
 const FavoritesPage = lazy(() => import('./components/FavoritesPage').then(m => ({ default: m.FavoritesPage })));
 const SettingsPage = lazy(() => import('./components/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const QuickConnectPage = lazy(() => import('./components/QuickConnectPage').then(m => ({ default: m.QuickConnectPage })));
 const SharesPage = lazy(() => import('./components/SharesPage').then(m => ({ default: m.SharesPage })));
 const PublicSharePage = lazy(() => import('./components/PublicSharePage').then(m => ({ default: m.PublicSharePage })));
 import { LoginPage } from './components/LoginPage';
@@ -68,6 +69,11 @@ const MORE_ITEMS = [
 ];
 
 const SETTINGS_ITEM = { to: '/settings', label: '设置', icon: 'settings' as const };
+// The netdisk is also an HTTP interface: an agent, a script or a cron
+// job can read and write the same files with a key instead of a
+// password. This page hands out that key and the instructions that go
+// with it.
+const QUICK_CONNECT_ITEM = { to: '/quick-connect', label: '快速接入', icon: 'zap' as const };
 
 function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -244,6 +250,7 @@ function App() {
                 entry, which meant it slid down every time the group
                 below it was opened. */}
             {renderNavItem(SETTINGS_ITEM)}
+            {renderNavItem(QUICK_CONNECT_ITEM)}
 
             <div className="my-2 border-t border-slate-100" />
 
@@ -335,6 +342,7 @@ function App() {
                   <Route path="/favorites" element={<FavoritesPage />} />
                   <Route path="/shares" element={<SharesPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
+                  <Route path="/quick-connect" element={<QuickConnectPage />} />
                   {/* The login screen lives outside the router, so right
                       after a successful login the app mounts while the
                       address bar still says /login. Nothing matches it,

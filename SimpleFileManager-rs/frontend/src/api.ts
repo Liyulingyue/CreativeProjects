@@ -645,6 +645,32 @@ export async function revokeApiToken(id: string): Promise<void> {
   if (!res.ok) throw await apiError(res, '吊销 API Token 失败');
 }
 
+/**
+ * Check that an address and a key actually work together, from the
+ * browser's side. The address on the quick-connect page can point at a
+ * different host from the one the page was served from -- the public
+ * address, say, when the agent runs somewhere else -- so this goes to
+ * that address rather than to the API base.
+ */
+export async function testRemoteAccess(
+  address: string,
+  token: string,
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const res = await fetch(`${address}${API_BASE}/fs/browse?path=/`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) return { ok: false, message: '密钥无效或已过期' };
+    if (res.status === 403) return { ok: false, message: '密钥的权限不够' };
+    if (!res.ok) return { ok: false, message: `服务器返回 ${res.status}` };
+    const body = await res.json().catch(() => ({}));
+    const count = body?.total_count ?? body?.items?.length ?? 0;
+    return { ok: true, message: `连上了，根目录 ${count} 项` };
+  } catch {
+    return { ok: false, message: '连不上：地址可能填错了，或者这台机器到不了那个地址' };
+  }
+}
+
 // ---- Agent streaming (SSE) ----
 
 export type AgentStreamEvent =
