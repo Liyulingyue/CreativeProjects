@@ -349,27 +349,67 @@ pub fn move_path(
     user: &AuthUser,
     src: &str,
     dest: &str,
+    overwrite: &str,
 ) -> AppResult<FileOperation> {
     let src_path = resolve_under_root(&state.cfg.storage_root, src)?;
-    let dest_path = resolve_under_root(&state.cfg.storage_root, dest)?;
+    let mut dest_path = resolve_under_root(&state.cfg.storage_root, dest)?;
     check_access(state, user, &src_path, AccessMode::Write)?;
     check_access(state, user, &dest_path, AccessMode::Write)?;
     if !src_path.exists() {
         return Err(AppError::NotFound("文件不存在".into()));
     }
-    if dest_path.exists() {
-        let st = dest_path.metadata()?;
-        let existing = json!({
-            "name": dest_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            "size": st.len(),
-            "is_dir": st.is_dir(),
-            "modified": st.modified().ok().map(format_human).unwrap_or_default(),
-        });
-        return Err(AppError::Conflict(format!(
-            "{} 已经存在: {}",
-            dest_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            existing
+    // A mode nobody knows is a mistake in the request, and it is caught
+    // whether or not the destination happens to be there. Left inside the
+    // branch below it was only noticed when the destination existed,
+    // and then it was noticed by the caller as a conflict.
+    if !matches!(overwrite, "never" | "rename" | "replace") {
+        return Err(AppError::BadRequest(format!(
+            "不认识的覆盖方式：{overwrite}"
         )));
+    }
+    if dest_path.exists() {
+        // The same three answers the copy gives: refuse, pick another
+        // name, or take the place of what is there. A move that quietly
+        // ignored this left the caller with a 409 it could not explain
+        // -- the field was accepted by the request and then dropped.
+        match overwrite {
+            "never" | "" => {
+                let st = dest_path.metadata()?;
+                let existing = json!({
+                    "name": dest_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                    "size": st.len(),
+                    "is_dir": st.is_dir(),
+                    "modified": st.modified().ok().map(format_human).unwrap_or_default(),
+                });
+                return Err(AppError::Conflict(format!(
+                    "{} 已经存在: {}",
+                    dest_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                    existing
+                )));
+            }
+            "rename" => {
+                let parent = dest_path.parent().unwrap_or(&state.cfg.storage_root);
+                let name = dest_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                dest_path = free_name(parent, name);
+            }
+            "replace" => {
+                // A folder is not replaced by a file: the old tree would
+                // be gone with nothing to restore it from.
+                if dest_path.is_dir() {
+                    return Err(AppError::Conflict(
+                        "目标是一个文件夹，不能用文件替换".into(),
+                    ));
+                }
+                crate::versions::snapshot(state, &dest_path, "被移动的新文件覆盖")?;
+                std::fs::remove_file(&dest_path)?;
+            }
+            other => {
+                return Err(AppError::BadRequest(format!("不认识的覆盖方式：{other}")));
+            }
+        }
     }
     if src_path.is_dir() && dest_path.starts_with(&src_path) {
         return Err(AppError::BadRequest("不能把文件夹移进它自己里面".into()));
@@ -597,7 +637,8 @@ pub fn batch(
                     .and_then(|n| n.to_str())
                     .unwrap_or("");
                 let target = Path::new(dest).join(name);
-                move_path(state, user, path, &target.to_string_lossy()).map(|_| ())
+                // The same answer the copy below gives.
+                move_path(state, user, path, &target.to_string_lossy(), "rename").map(|_| ())
             }
             "copy" => {
                 let name = Path::new(path)
@@ -1348,5 +1389,119 @@ mod upload_tests {
         ] {
             assert!(!is_upload_id(bad), "should refuse {bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::state::AppState;
+    use std::sync::Arc;
+
+    /// A state of its own in a fresh directory.
+    fn state_at(root: PathBuf) -> Arc<AppState> {
+        let cfg = Config {
+            storage_root: root.clone(),
+            data_dir: root.join(".simplefilemanager"),
+            bind: String::new(),
+            init_password: String::new(),
+            allow_insecure_no_auth: true,
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            llm_api_key: String::new(),
+            embedding_base_url: String::new(),
+            embedding_model: String::new(),
+            embedding_api_key: String::new(),
+            ocr_base_url: String::new(),
+            ocr_api_key: String::new(),
+            image_embedding_base_url: String::new(),
+            max_chunk_bytes: 0,
+        };
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        AppState::new(cfg).unwrap()
+    }
+
+    fn admin() -> AuthUser {
+        AuthUser {
+            id: "u1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            scopes: None,
+        }
+    }
+
+    #[test]
+    fn a_move_refuses_a_name_that_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("b.txt"), b"b").unwrap();
+        let state = state_at(root.clone());
+
+        let err = move_path(&state, &admin(), "/a.txt", "/b.txt", "never").unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)), "got {err:?}");
+        // Nothing moved.
+        assert!(root.join("a.txt").exists());
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"b");
+    }
+
+    #[test]
+    fn a_move_can_pick_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("b.txt"), b"b").unwrap();
+        let state = state_at(root.clone());
+
+        move_path(&state, &admin(), "/a.txt", "/b.txt", "rename").unwrap();
+        assert!(!root.join("a.txt").exists());
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"b");
+        assert_eq!(std::fs::read(root.join("b (1).txt")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn a_move_can_take_the_place_of_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("b.txt"), b"b").unwrap();
+        let state = state_at(root.clone());
+
+        move_path(&state, &admin(), "/a.txt", "/b.txt", "replace").unwrap();
+        assert!(!root.join("a.txt").exists());
+        assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn a_move_does_not_replace_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/keep.txt"), b"keep").unwrap();
+        let state = state_at(root.clone());
+
+        let err = move_path(&state, &admin(), "/a.txt", "/docs", "replace").unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)), "got {err:?}");
+        // The folder and what is in it are still there.
+        assert_eq!(std::fs::read(root.join("docs/keep.txt")).unwrap(), b"keep");
+        assert!(root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_move_refuses_an_overwrite_mode_it_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        let state = state_at(root.clone());
+
+        // Before, this was accepted and then quietly ignored: the move
+        // went through and the caller never learned that its instruction
+        // had been dropped.
+        let err = move_path(&state, &admin(), "/a.txt", "/b.txt", "garbage").unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)), "got {err:?}");
+        assert!(root.join("a.txt").exists());
+        assert!(!root.join("b.txt").exists());
     }
 }

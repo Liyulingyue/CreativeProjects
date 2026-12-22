@@ -225,7 +225,15 @@ pub async fn fs_move(
     Json(req): Json<MoveRequest>,
 ) -> AppResult<Json<FileOperation>> {
     Ok(Json(crate::files::move_path(
-        &state, &user, &req.src, &req.dest,
+        &state,
+        &user,
+        &req.src,
+        &req.dest,
+        if req.overwrite.is_empty() {
+            "never"
+        } else {
+            &req.overwrite
+        },
     )?))
 }
 
@@ -428,13 +436,43 @@ pub async fn fs_upload(
     } else {
         &q.overwrite
     };
+    // An overwrite mode nobody recognises is a mistake in the request, and
+    // it is caught before anything is written. Left to the file-by-file
+    // path it was only noticed when the target happened to exist, and
+    // then it surfaced as a server error rather than as the mistake it is.
+    if !matches!(overwrite, "never" | "rename" | "replace") {
+        return Err(AppError::BadRequest(format!(
+            "不认识的覆盖方式：{overwrite}"
+        )));
+    }
     let mut uploaded = Vec::new();
+    // Fields that carried no filename at all are plain form values, not
+    // files. They are listed in the reply so that a client which sent
+    // three files and got none back can see what happened to them.
+    let mut skipped: Vec<String> = Vec::new();
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|e| AppError::BadRequest(format!("读取上传内容失败：{e}")))?
     {
-        let Some(filename) = field.file_name().map(|s| s.to_string()) else {
+        // The raw header is read rather than the parser's idea of the
+        // filename: the parser does not know the RFC 5987 form, and a
+        // file sent that way used to disappear without a word.
+        let filename = match field.headers().get(header::CONTENT_DISPOSITION) {
+            Some(value) => {
+                let raw = value
+                    .to_str()
+                    .map_err(|_| AppError::BadRequest("Content-Disposition 头不是合法的文本".into()))?;
+                match multipart_filename(raw) {
+                    Ok(Some(name)) => Some(name),
+                    Ok(None) => None,
+                    Err(e) => return Err(AppError::BadRequest(format!("文件名不合法：{e}"))),
+                }
+            }
+            None => field.file_name().map(|s| s.to_string()),
+        };
+        let Some(filename) = filename else {
+            skipped.push(field.name().unwrap_or("").to_string());
             continue;
         };
         let Some(name) = safe_filename(&filename) else {
@@ -467,7 +505,11 @@ pub async fn fs_upload(
                 "replace" => {
                     crate::versions::snapshot(&state, &dest, "被上传的新文件覆盖")?;
                 }
-                _ => {}
+                other => {
+                    return Err(AppError::BadRequest(format!(
+                        "不认识的覆盖方式：{other}"
+                    )));
+                }
             }
         }
         let tmp = temp_name_for(&dest);
@@ -490,12 +532,15 @@ pub async fn fs_upload(
         uploaded.push(name);
     }
     state.invalidate_size(&target_dir);
-    Ok(Json(json!({
+    let mut response = json!({
         "success": true,
         "uploaded": uploaded,
         "count": uploaded.len(),
-    }))
-    .into_response())
+    });
+    if !skipped.is_empty() {
+        response["skipped"] = json!(skipped);
+    }
+    Ok(Json(response).into_response())
 }
 
 #[derive(Deserialize)]

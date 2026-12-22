@@ -507,9 +507,179 @@ pub fn safe_filename(name: &str) -> Option<String> {
     Some(base.to_string())
 }
 
+/// Reads one parameter out of a `Content-Disposition` header.
+///
+/// The value comes back with the quoting removed but nothing decoded: what
+/// the value means is up to the caller.
+fn content_disposition_param(raw: &str, attr: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    let needle = attr.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut search = 0usize;
+
+    while let Some(rel) = lower[search..].find(&needle) {
+        let at = search + rel;
+        search = at + needle.len();
+
+        // The name has to start a parameter, not sit inside a longer one.
+        let starts_parameter = at == 0 || matches!(bytes.get(at - 1), Some(b' ' | b'\t' | b';'));
+        if !starts_parameter {
+            continue;
+        }
+        // And it has to be this parameter and not one that merely starts
+        // the same way: searching for "filename" must not match "filename*".
+        let after = at + needle.len();
+        if bytes.get(after) != Some(&b'=') {
+            continue;
+        }
+
+        let mut i = after + 1;
+        while i < raw.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= raw.len() {
+            return None;
+        }
+
+        if bytes[i] == b'"' {
+            i += 1;
+            let mut out = String::new();
+            while i < raw.len() {
+                let b = bytes[i];
+                if b == b'\\' && i + 1 < raw.len() {
+                    let next = bytes[i + 1];
+                    if next == b'"' || next == b'\\' {
+                        out.push(next as char);
+                        i += 2;
+                        continue;
+                    }
+                }
+                if b == b'"' {
+                    break;
+                }
+                let ch = raw[i..].chars().next().unwrap_or('\u{fffd}');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            return Some(out);
+        }
+
+        let start = i;
+        while i < raw.len() && bytes[i] != b';' {
+            i += 1;
+        }
+        return Some(raw[start..i].trim().to_string());
+    }
+    None
+}
+
+/// The filename a multipart field carries, read from its raw
+/// `Content-Disposition` header.
+///
+/// `filename` is the plain form. `filename*` is the extended form from
+/// RFC 5987, and some clients send only that for names that are not
+/// ASCII. The multipart parser does not read the extended form -- it finds
+/// the word "filename", runs into the `*`, and reports no filename at all,
+/// so the file is dropped without a word while the reply says the upload
+/// worked.
+///
+/// So the header is read here. The extended form wins over the plain one
+/// when both are present, which is what RFC 6266 says.
+pub fn multipart_filename(raw: &str) -> Result<Option<String>, String> {
+    if let Some(extended) = content_disposition_param(raw, "filename*") {
+        return decode_extended_filename(&extended).map(Some);
+    }
+    if let Some(plain) = content_disposition_param(raw, "filename") {
+        return Ok(Some(plain));
+    }
+    Ok(None)
+}
+
+/// Decodes the value of an RFC 5987 `filename*`: charset'language'text.
+fn decode_extended_filename(value: &str) -> Result<String, String> {
+    let mut parts = value.splitn(3, '\'');
+    let charset = parts.next().unwrap_or("").trim();
+    let _language = parts.next().ok_or("filename* 的格式不对")?;
+    let encoded = parts.next().ok_or("filename* 的格式不对")?;
+    let bytes = percent_encoding::percent_decode(encoded.as_bytes()).collect::<Vec<u8>>();
+    match charset.to_ascii_uppercase().as_str() {
+        "UTF-8" | "UTF8" | "" => String::from_utf8(bytes)
+            .map_err(|_| "filename* 里的文件名不是合法的 UTF-8".to_string()),
+        "ISO-8859-1" | "LATIN1" => Ok(bytes.iter().map(|b| *b as char).collect()),
+        other => Err(format!("不认识的字符集：{other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plain_filename_parameter_is_read() {
+        assert_eq!(
+            multipart_filename(r#"form-data; name="files"; filename="report.txt""#),
+            Ok(Some("report.txt".to_string()))
+        );
+        // Unquoted is allowed too.
+        assert_eq!(
+            multipart_filename("form-data; name=files; filename=report.txt"),
+            Ok(Some("report.txt".to_string()))
+        );
+        // A field with no filename at all is a form value, not a file.
+        assert_eq!(
+            multipart_filename(r#"form-data; name="note""#),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn the_extended_filename_parameter_is_read() {
+        // This is the form that used to be dropped on the floor: the
+        // parser stops at the "*" and reports no filename, and the file
+        // is never written.
+        assert_eq!(
+            multipart_filename("form-data; name=\"files\"; filename*=UTF-8''%E6%8A%A5%E5%91%8A.txt"),
+            Ok(Some("报告.txt".to_string()))
+        );
+        // With both forms present the extended one wins, as RFC 6266 says.
+        assert_eq!(
+            multipart_filename(
+                r#"form-data; name="files"; filename="fallback.txt"; filename*=UTF-8''%E6%8A%A5%E5%91%8A.txt"#
+            ),
+            Ok(Some("报告.txt".to_string()))
+        );
+        // A space is allowed in the encoded value.
+        assert_eq!(
+            multipart_filename("form-data; name=files; filename*=UTF-8''my%20file.txt"),
+            Ok(Some("my file.txt".to_string()))
+        );
+        // Latin-1 is the other charset anybody uses.
+        assert_eq!(
+            multipart_filename("form-data; name=files; filename*=ISO-8859-1''caf%E9.txt"),
+            Ok(Some("café.txt".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_broken_filename_is_reported_rather_than_ignored() {
+        // A name that cannot be decoded is a mistake in the request. It
+        // used to be dropped without a word, and the reply said the
+        // upload had worked.
+        // A sequence cut off in the middle is not a character.
+        assert!(multipart_filename("form-data; name=files; filename*=UTF-8''%E6%8A").is_err());
+        assert!(multipart_filename("form-data; name=files; filename*=UTF-8''%FF%FE").is_err());
+        assert!(multipart_filename("form-data; name=files; filename*=UTF-8'broken").is_err());
+        assert!(multipart_filename("form-data; name=files; filename*=NOSUCH''x.txt").is_err());
+    }
+
+    #[test]
+    fn a_filename_parameter_that_is_not_one_is_not_mistaken_for_one() {
+        // "myfilename" must not be read as "filename".
+        assert_eq!(
+            multipart_filename(r#"form-data; name="files"; myfilename="x.txt""#),
+            Ok(None)
+        );
+    }
 
     #[test]
     fn relative_paths_stay_inside() {

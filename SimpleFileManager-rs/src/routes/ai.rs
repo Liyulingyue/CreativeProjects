@@ -2269,7 +2269,9 @@ async fn execute_agent_tool(
         "move_file" => {
             let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
-            let op = crate::files::move_path(state, user, source, target)?;
+            // The same answer the copy tool gives: a name that is taken
+            // is refused rather than quietly worked around.
+            let op = crate::files::move_path(state, user, source, target, "never")?;
             Ok(json!({"path": op.path, "message": op.message}))
         }
         "delete_file" => {
@@ -4190,7 +4192,9 @@ pub async fn plans_execute(
         let source = action.source_path.clone().unwrap_or_default();
         let target = action.target_path.clone().unwrap_or_default();
         let result = match action.action_type.as_str() {
-            "move" | "rename" => crate::files::move_path(&state, &user, &source, &target),
+            // A plan moves and copies the same way: a name that is taken
+            // gets another one rather than failing the whole plan.
+            "move" | "rename" => crate::files::move_path(&state, &user, &source, &target, "rename"),
             "copy" => crate::files::copy_path(&state, &user, &source, &target, "rename"),
             "delete" => crate::files::delete_path(&state, &user, &source, false),
             "create_folder" => {
