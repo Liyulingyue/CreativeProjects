@@ -382,6 +382,17 @@ pub fn run(argv: &[String]) -> Result<()> {
     let env_file = options.env_file.clone().unwrap_or_else(default_env_file);
     let from_file = read_env_file(&env_file);
 
+    // Without the file and without an environment of its own, the
+    // command does not know where the netdisk is -- and guessing would
+    // mean moving the wrong directory.
+    if !env_file.exists() && std::env::var("STORAGE_PATH").is_err() {
+        bail!(
+            "找不到配置文件 {}，也不知道 STORAGE_PATH 是多少。\n\
+             用 --env-file <文件> 指明，或者把 STORAGE_PATH 设进环境里。",
+            env_file.display()
+        );
+    }
+
     let current_storage = pick_path("STORAGE_PATH", &from_file, &cwd, "./data")?
         .unwrap_or_else(|| absolute(Path::new("./data"), &cwd));
     let current_manager = pick_path("SFM_DATA_DIR", &from_file, &cwd, "")?
@@ -693,7 +704,7 @@ fn home_of(user: &str) -> Option<PathBuf> {
             continue;
         }
         // name:password:uid:gid:gecos:home:shell
-        for _ in 0..5 {
+        for _ in 0..4 {
             fields.next()?;
         }
         let home = fields.next()?;
