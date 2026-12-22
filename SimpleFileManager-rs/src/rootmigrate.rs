@@ -136,6 +136,7 @@ fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) 
             stats.dirs += 1;
             keep_times(&to, &meta)?;
             keep_permissions(&to, &meta)?;
+            keep_owner(&to, &meta);
         } else if meta.is_file() {
             fs::copy(&from, &to)?;
             // fs::copy carries the permissions over, and a read-only
@@ -149,6 +150,7 @@ fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) 
             }
             keep_times(&to, &meta)?;
             fs::set_permissions(&to, meta.permissions())?;
+            keep_owner(&to, &meta);
             stats.files += 1;
             stats.bytes += meta.len();
         }
@@ -183,6 +185,22 @@ fn keep_permissions(path: &Path, meta: &fs::Metadata) -> Result<()> {
     fs::set_permissions(path, meta.permissions())?;
     Ok(())
 }
+
+/// Who owns the file stays who owns the file.
+///
+/// The migration is run with sudo, because it has to stop the service.
+/// A file copied by root belongs to root, and the service runs as
+/// somebody else and would not be able to write it.  So the ownership
+/// of the source is put back.  Without root the copy already has the
+/// right owner, and the attempt does nothing.
+#[cfg(unix)]
+fn keep_owner(path: &Path, meta: &fs::Metadata) {
+    use std::os::unix::fs::chown;
+    let _ = chown(path, meta.uid(), meta.gid());
+}
+
+#[cfg(not(unix))]
+fn keep_owner(_path: &Path, _meta: &fs::Metadata) {}
 
 /// Recreate a symbolic link at the new place.
 #[cfg(unix)]
@@ -450,7 +468,6 @@ pub fn run(argv: &[String]) -> Result<()> {
     // prove the service is stopped -- the copy checks the write-ahead
     // log again afterwards.
     let wal = current_manager.join("app.db-wal");
-    let wal_before = file_stamp(&wal);
 
     if options.dry_run {
         println!("\n--dry-run：只检查，不动手。以上检查通过。");
@@ -466,6 +483,11 @@ pub fn run(argv: &[String]) -> Result<()> {
     }
 
     let result = (|| -> Result<()> {
+        // The stamp is taken after the service has stopped: a clean
+        // shutdown checkpoints the write-ahead log, and that is not
+        // the service writing.
+        let wal_before = file_stamp(&wal);
+
         println!("\n复制文件到 {}", to.display());
         fs::create_dir_all(&to)?;
         let stats = copy_tree(&current_storage, &to, skip_manager.as_deref())?;
