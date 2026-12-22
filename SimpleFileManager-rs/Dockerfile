@@ -1,3 +1,14 @@
+# The build base and the runtime base must agree on glibc.  A binary linked
+# against a newer libc than the runtime image provides dies at startup with
+# "version `GLIBC_2.39' not found", and it is not obvious from the Dockerfile
+# which of the two moved.  DEBIAN_VERSION pins both to the same release, and
+# the runtime stage below re-checks the finished binary against the libc it
+# actually ships with.
+#
+# This ARG has to sit before the first FROM, otherwise it is scoped to the
+# stage that follows it and the FROM lines below see an empty value.
+ARG DEBIAN_VERSION=bookworm
+
 # Build the React app first, then embed its dist/ into the Rust binary.
 FROM node:20-alpine AS web
 WORKDIR /web
@@ -5,14 +16,6 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
 RUN npm run build
-
-# The build base and the runtime base must agree on glibc.  A binary linked
-# against a newer libc than the runtime image provides dies at startup with
-# "version `GLIBC_2.39' not found", and it is not obvious from the Dockerfile
-# which of the two moved.  DEBIAN_VERSION pins both to the same release, and
-# the runtime stage below re-checks the finished binary against the libc it
-# actually ships with.
-ARG DEBIAN_VERSION=bookworm
 
 FROM rust:1.92-${DEBIAN_VERSION} AS build
 WORKDIR /app
