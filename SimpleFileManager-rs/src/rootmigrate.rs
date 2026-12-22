@@ -201,7 +201,7 @@ fn keep_permissions(path: &Path, meta: &fs::Metadata) -> Result<()> {
 #[cfg(unix)]
 fn keep_owner(path: &Path, meta: &fs::Metadata) {
     use std::os::unix::fs::{chown, MetadataExt};
-    let _ = chown(path, meta.uid(), meta.gid());
+    let _ = chown(path, Some(meta.uid()), Some(meta.gid()));
 }
 
 #[cfg(not(unix))]
