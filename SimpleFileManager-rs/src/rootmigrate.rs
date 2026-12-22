@@ -368,6 +368,105 @@ pub fn update_env_file(path: &Path, storage: &Path, data: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// Rewrite the directories a unit is allowed to write to.
+///
+/// The unit says which directories the service may write to, and after
+/// a migration that is not what it said before.  Without this the
+/// service comes back up against a read-only root, because
+/// ProtectSystem=strict is doing its job.
+pub fn update_unit_paths(unit: &str, paths: &[&Path]) -> Result<()> {
+    let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
+    let text = fs::read_to_string(&file)
+        .map_err(|e| anyhow!("读不了单元文件 {}：{e}", file.display()))?;
+    let value = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut written = false;
+    let mut insert_after: Option<usize> = None;
+    for (index, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("ReadWritePaths=") {
+            *line = format!("ReadWritePaths={value}");
+            written = true;
+        } else if trimmed.starts_with("ProtectSystem=")
+            || trimmed.starts_with("ProtectHome=")
+            || trimmed.starts_with("ProtectKernelModules=")
+        {
+            insert_after = Some(index);
+        }
+    }
+    if !written {
+        // The order matters: systemd applies the path rules in the order
+        // they appear, so the writable directories have to come after
+        // the ones that make everything read-only.
+        match insert_after {
+            Some(index) => lines.insert(index + 1, format!("ReadWritePaths={value}")),
+            None => lines.push(format!("ReadWritePaths={value}")),
+        }
+    }
+
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let tmp = file.with_extension("tmp");
+    fs::write(&tmp, out)?;
+    fs::rename(&tmp, &file)?;
+    systemctl(unit, &["daemon-reload"])?;
+    Ok(())
+}
+
+/// The user a unit runs as.
+fn unit_user(unit: &str) -> Option<String> {
+    let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
+    let text = fs::read_to_string(file).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("User=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The number a user is, from the passwd file.
+fn uid_gid_of(user: &str) -> Option<(u32, u32)> {
+    let text = fs::read_to_string("/etc/passwd").ok()?;
+    for line in text.lines() {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        if name != user {
+            continue;
+        }
+        let uid = fields.next()?;
+        let gid = fields.next()?;
+        return Some((uid.parse().ok()?, gid.parse().ok()?));
+    }
+    None
+}
+
+/// Give a directory to a user.
+#[cfg(unix)]
+fn set_owner_to(path: &Path, user: &str) -> Result<()> {
+    use std::os::unix::fs::chown;
+    let (uid, gid) = uid_gid_of(user).ok_or_else(|| anyhow!("找不到用户 {user}"))?;
+    chown(path, Some(uid), Some(gid))
+        .with_context(|| format!("改不了 {} 的属主", path.display()))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_owner_to(_path: &Path, _user: &str) -> Result<()> {
+    Ok(())
+}
+
 /// Options of the `migrate-root` command.
 pub struct Options {
     pub to: PathBuf,
@@ -574,6 +673,26 @@ pub fn run(argv: &[String]) -> Result<()> {
 
         println!("\n写配置文件 {}", env_file.display());
         update_env_file(&env_file, &to, Some(&new_manager))?;
+
+        if let Some(unit) = &options.systemd {
+            // The unit says which directories the service may write to,
+            // and it has to say the new ones.  Without this the service
+            // comes back up against a read-only root, because
+            // ProtectSystem=strict is doing its job.
+            println!("改单元 {} 的可写目录", unit);
+            update_unit_paths(unit, &[&to, &new_manager])?;
+
+            // The roots themselves have to belong to the user the
+            // service runs as.  They were made by whoever ran the
+            // command, and the service is not that person: it would
+            // find a directory it cannot write to, and a database it
+            // cannot open.
+            if let Some(user) = unit_user(unit) {
+                println!("把新的根目录交给 {}", user);
+                set_owner_to(&to, &user)?;
+                set_owner_to(&new_manager, &user)?;
+            }
+        }
         Ok(())
     })();
 
