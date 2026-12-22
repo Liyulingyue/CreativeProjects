@@ -1,0 +1,8 @@
+# Keep shell scripts and the Dockerfile on LF.
+#
+# The Dockerfile uses `\` line continuations; with a CRLF checkout the shell
+# reads the trailing \r as part of the command and the build fails in a way
+# that is hard to read.  Same story for any .sh that gets run on the host.
+*.sh text eol=lf
+Dockerfile text eol=lf
+.gitattributes text eol=lf
