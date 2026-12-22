@@ -1,6 +1,14 @@
 services:
   sfm:
-    build: .
+    build:
+      context: .
+      args:
+        # The build downloads crates and npm packages. Set
+        # DOCKER_BUILD_PROXY in .env when those downloads are slow, and
+        # the build will go through it. Empty means no proxy.
+        HTTP_PROXY: ${DOCKER_BUILD_PROXY:-}
+        HTTPS_PROXY: ${DOCKER_BUILD_PROXY:-}
+        NO_PROXY: ${DOCKER_BUILD_NO_PROXY:-}
     image: sfm-rs:latest
     container_name: sfm-rs
     ports:

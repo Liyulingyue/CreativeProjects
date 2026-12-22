@@ -13,7 +13,10 @@ ARG DEBIAN_VERSION=bookworm
 FROM node:20-alpine AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+# The downloaded packages live in a cache mount, so they survive the layer
+# that holds the sources. Without it, touching a line of frontend sends
+# the whole dependency tree back to the registry.
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -22,7 +25,18 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY --from=web /web/dist ./frontend/dist
-RUN cargo build --release
+# Two cache mounts, and they are the reason a rebuild is quick. The layer
+# that holds the sources changes whenever anything is edited, and a cache
+# mount is not part of that layer: the crates that were downloaded and the
+# objects that were compiled stay where they are.
+#
+# The finished binary is copied out of the mounted target directory,
+# because what leaves this stage has to be in the stage itself -- the
+# mount is not.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release && \
+    cp target/release/sfm-rs /app/sfm-rs
 # Record the newest glibc symbol this binary actually asks for.
 RUN set -eu; \
     syms="$(objdump -T target/release/sfm-rs | grep -o 'GLIBC_[0-9.]*' | sort -u -V | tail -1)"; \
@@ -52,7 +66,7 @@ RUN set -eu; \
     rm -f /tmp/build-glibc.txt
 
 WORKDIR /app
-COPY --from=build /app/target/release/sfm-rs /usr/local/bin/sfm-rs
+COPY --from=build /app/sfm-rs /usr/local/bin/sfm-rs
 
 ENV STORAGE_PATH=/data \
     SFM_BIND=0.0.0.0:8080 \
