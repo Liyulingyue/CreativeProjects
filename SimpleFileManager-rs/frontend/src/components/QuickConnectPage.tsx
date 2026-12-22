@@ -36,7 +36,11 @@ const READ_OPS: [string, string][] = [
   ['下载文件', 'GET /api/fs/download?path=/报告.pdf'],
   ['打包下载整个目录', 'GET /api/fs/download-zip?path=/文档'],
   ['按文件名找', 'GET /api/search/query?q=关键词'],
-  ['语义加关键词混合搜索', 'POST /api/search/hybrid {"q":"关键词","mode":"hybrid","top_k":12}'],
+  // The hybrid endpoint takes its parameters in the query string, not in a
+  // body -- a body is read as nothing at all and the search comes back
+  // empty, which looks like "nothing matched". And keyword is the mode
+  // that works on a server with no embedding service configured.
+  ['按内容全文搜（需先建索引）', 'POST /api/search/hybrid?q=关键词&mode=keyword&top_k=12'],
 ];
 
 const WRITE_OPS: [string, string][] = [
@@ -181,6 +185,14 @@ ${table}
 按文件名搜索：
 
     curl -H "Authorization: Bearer ${token}" "${address}/api/search/query?q=报告"
+
+按内容全文搜索（找文件里的一句话，而不是文件名）：
+
+    curl -X POST -H "Authorization: Bearer ${token}" \\
+      "${address}/api/search/hybrid?q=关键词&mode=keyword&top_k=12"
+
+  注意两点：参数放在 URL 上，不放在 body 里（放 body 会被忽略，搜出来永远是空的）；
+  这个搜索走的是服务器的内容索引，**服务器没建过索引就搜不到东西**。
 ${writeExample}
 ## 这个密钥的权限
 
