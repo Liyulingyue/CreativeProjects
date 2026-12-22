@@ -1,0 +1,828 @@
+//! Moving the netdisk to another place.
+//!
+//! The storage root and the manager directory are two different things.
+//! The storage root is what the user sees: their files, the trash, the
+//! version history.  The manager directory is the service's own
+//! bookkeeping: the databases, the settings, the thumbnails.  They used
+//! to live together, in `.simplefilemanager` inside the root, and they
+//! moved together -- which meant that putting the files on a big disk
+//! also put the SQLite databases on it, and SQLite on exFAT or NTFS
+//! corrupts itself quietly.
+//!
+//! This module moves either of them, and moves the files *without* the
+//! databases, so the two can end up on different disks.  The paths in
+//! the databases are relative to the root, so nothing has to be
+//! rewritten: a copied data directory still knows where its files are.
+
+use anyhow::{anyhow, bail, Result};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::config::{normalize_lexically, read_env_file};
+use crate::util::hash_file;
+
+/// The filesystems that cannot hold the databases.
+///
+/// SQLite in WAL mode needs POSIX file locks and a working fsync.
+/// exFAT and NTFS have neither, and a netdisk whose index lives on
+/// such a disk fails in ways that look like nothing at all: the index
+/// silently stops updating, or the database is corrupt after an
+/// unclean shutdown.
+const REFUSED_FILESYSTEMS: [&str; 6] = ["exfat", "ntfs", "ntfs3", "vfat", "fuseblk", "msdos"];
+
+/// What a copy moved.
+#[derive(Default, Debug, Clone)]
+pub struct CopyStats {
+    pub files: u64,
+    pub dirs: u64,
+    pub bytes: u64,
+}
+
+/// What a comparison found.
+#[derive(Debug, Clone)]
+pub struct CompareResult {
+    pub files: u64,
+    pub bytes: u64,
+    pub missing: Vec<String>,
+    pub extra: Vec<String>,
+    pub different: Vec<String>,
+}
+
+impl CompareResult {
+    pub fn is_clean(&self) -> bool {
+        self.missing.is_empty() && self.extra.is_empty() && self.different.is_empty()
+    }
+}
+
+/// The filesystem a path lives on.
+pub fn filesystem_of(path: &Path) -> Option<String> {
+    let mounts = fs::read_to_string("/proc/mounts").ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let (_device, mount, fstype) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => continue,
+        };
+        let mount = unescape_octal(mount);
+        let mount_path = Path::new(&mount);
+        if !path.starts_with(mount_path) {
+            continue;
+        }
+        let depth = mount_path.components().count();
+        if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+            best = Some((depth, fstype.to_string()));
+        }
+    }
+    best.map(|(_, fstype)| fstype)
+}
+
+/// A path as it is written in `/proc/mounts`, where a space is an
+/// escape sequence rather than a space.
+fn unescape_octal(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            if let Ok(value) = u8::from_str_radix(&raw[i + 1..i + 4], 8) {
+                out.push(value);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The path as it is, with `.` and `..` taken out.
+fn resolved(path: &Path) -> PathBuf {
+    crate::util::canonicalize_lenient(path).unwrap_or_else(|_| normalize_lexically(path))
+}
+
+/// Copy a directory tree, keeping permissions and modification times.
+///
+/// The times matter: the index decides what to re-read by comparing the
+/// modification time it recorded with the one on disk, so a copy that
+/// resets them makes the whole netdisk look changed.
+pub fn copy_tree(src: &Path, dst: &Path, skip: Option<&Path>) -> Result<CopyStats> {
+    let mut stats = CopyStats::default();
+    copy_dir(src, dst, skip, &mut stats)?;
+    Ok(stats)
+}
+
+fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            let link = fs::read_link(&from)?;
+            let _ = fs::remove_file(&to);
+            make_symlink(&link, &to)?;
+        } else if meta.is_dir() {
+            if let Some(skipped) = skip {
+                if resolved(&from) == resolved(skipped) {
+                    continue;
+                }
+            }
+            copy_dir(&from, &to, skip, stats)?;
+            stats.dirs += 1;
+            keep_times(&to, &meta)?;
+            keep_permissions(&to, &meta)?;
+        } else if meta.is_file() {
+            fs::copy(&from, &to)?;
+            // fs::copy carries the permissions over, and a read-only
+            // file cannot be opened for writing -- which is how the
+            // times are set.  So it is made writable for a moment, and
+            // the permissions of the source go back afterwards.
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                fs::set_permissions(&to, perms)?;
+            }
+            keep_times(&to, &meta)?;
+            fs::set_permissions(&to, meta.permissions())?;
+            stats.files += 1;
+            stats.bytes += meta.len();
+        }
+    }
+    Ok(())
+}
+
+fn keep_times(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    let mut times = fs::FileTimes::new();
+    if let Ok(accessed) = meta.accessed() {
+        times = times.set_accessed(accessed);
+    }
+    if let Ok(modified) = meta.modified() {
+        times = times.set_modified(modified);
+    }
+    if meta.is_dir() {
+        // A directory cannot be opened for writing, so it is opened for
+        // reading.  That is enough to set the times on Linux, and on
+        // Windows it is not -- a directory's time is not worth failing
+        // a migration over.
+        if let Ok(file) = fs::File::open(path) {
+            let _ = file.set_times(times);
+        }
+        return Ok(());
+    }
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.set_times(times)?;
+    Ok(())
+}
+
+fn keep_permissions(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    fs::set_permissions(path, meta.permissions())?;
+    Ok(())
+}
+
+/// Recreate a symbolic link at the new place.
+#[cfg(unix)]
+fn make_symlink(link: &Path, to: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(link, to)?;
+    Ok(())
+}
+
+/// On Windows a symbolic link needs a privilege most people do not have,
+/// so a link to a directory becomes an empty directory and a link to a
+/// file becomes a file that says where it pointed.  The netdisk is
+/// meant for Linux; this only keeps the build working elsewhere.
+#[cfg(windows)]
+fn make_symlink(link: &Path, to: &Path) -> Result<()> {
+    if link.is_dir() {
+        fs::create_dir_all(to)?;
+    } else {
+        fs::write(to, link.to_string_lossy().as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Compare two trees: the same files, the same sizes, the same content.
+///
+/// The paths are compared relative to their own root, so a tree that was
+/// copied to another disk still lines up.
+pub fn compare_trees(src: &Path, dst: &Path, skip: Option<&Path>, with_hashes: bool) -> Result<CompareResult> {
+    let left = inventory(src, skip, with_hashes)?;
+    let right = inventory(dst, None, with_hashes)?;
+    let mut result = CompareResult {
+        files: left.len() as u64,
+        bytes: left.values().map(|entry| entry.0).sum(),
+        missing: Vec::new(),
+        extra: Vec::new(),
+        different: Vec::new(),
+    };
+    for (name, (size, hash)) in &left {
+        match right.get(name) {
+            None => result.missing.push(name.clone()),
+            Some((other_size, other_hash)) => {
+                if size != other_size {
+                    result.different.push(format!("{name}（大小 {size} → {other_size}）"));
+                } else if with_hashes && hash != other_hash {
+                    result.different.push(format!("{name}（内容不同）"));
+                }
+            }
+        }
+    }
+    for name in right.keys() {
+        if !left.contains_key(name) {
+            result.extra.push(name.clone());
+        }
+    }
+    Ok(result)
+}
+
+/// Every file under a root, by its path relative to that root.
+fn inventory(root: &Path, skip: Option<&Path>, with_hashes: bool) -> Result<BTreeMap<String, (u64, String)>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if let Some(skipped) = skip {
+                    if resolved(&path) == resolved(skipped) {
+                        continue;
+                    }
+                }
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let name = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let hash = if with_hashes {
+                hash_file(&path).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            out.insert(name, (meta.len(), hash));
+        }
+    }
+    Ok(out)
+}
+
+/// The total size of a tree.
+pub fn tree_size(root: &Path, skip: Option<&Path>) -> u64 {
+    let Ok(files) = inventory(root, skip, false) else {
+        return 0;
+    };
+    files.values().map(|e| e.0).sum()
+}
+
+/// Rewrite the two paths in an environment file.
+///
+/// The file is read line by line and only the two lines that name the
+/// paths are touched; the comments and the order survive, because
+/// somebody wrote them.
+pub fn update_env_file(path: &Path, storage: &Path, data: Option<&Path>) -> Result<()> {
+    let original = fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = original.lines().map(|l| l.to_string()).collect();
+    let storage_line = format!("STORAGE_PATH={}", storage.display());
+    let data_line = data.map(|d| format!("SFM_DATA_DIR={}", d.display()));
+
+    let mut storage_written = false;
+    let mut data_written = false;
+    for line in lines.iter_mut() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("STORAGE_PATH=") && !trimmed.starts_with('#') {
+            *line = storage_line.clone();
+            storage_written = true;
+        } else if trimmed.starts_with("SFM_DATA_DIR=") && !trimmed.starts_with('#') {
+            if let Some(ref value) = data_line {
+                *line = value.clone();
+                data_written = true;
+            }
+        }
+    }
+    if !storage_written {
+        lines.push(storage_line);
+    }
+    if let Some(ref value) = data_line {
+        if !data_written {
+            lines.push(value.clone());
+        }
+    }
+
+    let mut text = lines.join("\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if path.exists() {
+        fs::copy(path, path.with_extension("bak"))?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Options of the `migrate-root` command.
+pub struct Options {
+    pub to: PathBuf,
+    pub manager: Option<PathBuf>,
+    pub env_file: Option<PathBuf>,
+    pub dry_run: bool,
+    pub with_hashes: bool,
+    pub systemd: Option<String>,
+    pub force: bool,
+}
+
+/// The command.
+pub fn run(argv: &[String]) -> Result<()> {
+    let options = parse_args(argv)?;
+    let cwd = std::env::current_dir()?;
+
+    // Where the service reads its configuration from.  The shell the
+    // command runs in does not have the service's environment, so the
+    // paths the service actually uses come from that file.
+    let env_file = options.env_file.clone().unwrap_or_else(default_env_file);
+    let from_file = read_env_file(&env_file);
+
+    let current_storage = pick_path("STORAGE_PATH", &from_file, &cwd, "./data")?
+        .unwrap_or_else(|| absolute(Path::new("./data"), &cwd));
+    let current_manager = pick_path("SFM_DATA_DIR", &from_file, &cwd, "")?
+        .unwrap_or_else(|| current_storage.join(".simplefilemanager"));
+
+    let to = absolute(&options.to, &cwd);
+    let manager_arg = options.manager.as_ref().map(|m| absolute(m, &cwd));
+
+    let manager_inside = resolved(&current_manager).starts_with(resolved(&current_storage));
+    let new_manager = match manager_arg.clone() {
+        Some(m) => m,
+        // The manager directory sits inside the storage root and no new
+        // home was given: it travels with the files.
+        None if manager_inside => to.join(".simplefilemanager"),
+        None => current_manager.clone(),
+    };
+
+    println!("存储根: {}", current_storage.display());
+    println!("管理目录: {}", current_manager.display());
+    println!("新的存储根: {}", to.display());
+    println!("新的管理目录: {}", new_manager.display());
+
+    // --- 前置检查 ---
+    // The manager directory travels with the files only when it sits
+    // inside the storage root and no new home was given for it.
+    let skip_manager = match manager_arg {
+        Some(_) if manager_inside => Some(current_manager.clone()),
+        _ => None,
+    };
+    let needed = tree_size(&current_storage, skip_manager.as_deref())
+        + if manager_arg.is_some() && manager_inside {
+            tree_size(&current_manager, None)
+        } else {
+            0
+        };
+
+    let mut problems: Vec<String> = Vec::new();
+    if resolved(&to) == resolved(&current_storage) {
+        problems.push("目标就是当前的存储根".into());
+    }
+    if resolved(&to).starts_with(resolved(&current_storage)) {
+        problems.push("目标在当前存储根里面，不能作为新的存储根".into());
+    }
+    if resolved(&current_storage).starts_with(resolved(&to)) {
+        problems.push("当前存储根在目标里面，迁移会把源一起搬走".into());
+    }
+    if manager_arg.is_some() && resolved(&new_manager).starts_with(resolved(&current_storage)) {
+        problems.push("新的管理目录在当前存储根里面，它会跟着文件一起搬走".into());
+    }
+    if to.exists() {
+        let empty = fs::read_dir(&to)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(true);
+        if !empty && !options.force {
+            problems.push(format!("目标目录不是空的：{}", to.display()));
+        }
+    }
+    for (label, path) in [("存储根", &to), ("管理目录", &new_manager)] {
+        if let Some(fstype) = filesystem_of(&path) {
+            if REFUSED_FILESYSTEMS.contains(&fstype.as_str()) {
+                if label == "管理目录" {
+                    problems.push(format!(
+                        "管理目录所在的文件系统是 {fstype}，SQLite 在上面不能正常工作（需要 POSIX 文件锁）"
+                    ));
+                } else {
+                    println!("注意：存储根在 {fstype} 上，放文件没问题，但管理目录不能跟着过去");
+                }
+            }
+        }
+    }
+    if let Some(free) = free_space(&to) {
+        if free < needed + needed / 10 {
+            problems.push(format!(
+                "目标可用空间 {} 不够，需要约 {}",
+                human(free),
+                human(needed + needed / 10)
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        for problem in &problems {
+            eprintln!("  ✗ {problem}");
+        }
+        bail!("前置检查没有通过");
+    }
+
+    // The databases must not be in use.  SQLite in WAL mode lets two
+    // connections share a file, so a lock that is not there does not
+    // prove the service is stopped -- the copy checks the write-ahead
+    // log again afterwards.
+    let wal = current_manager.join("app.db-wal");
+    let wal_before = file_stamp(&wal);
+
+    if options.dry_run {
+        println!("\n--dry-run：只检查，不动手。以上检查通过。");
+        return Ok(());
+    }
+
+    // --- 停服务 ---
+    let mut stopped = false;
+    if let Some(unit) = &options.systemd {
+        println!("\n停服务 {} ...", unit);
+        systemctl(unit, &["stop"])?;
+        stopped = true;
+    }
+
+    let result = (|| -> Result<()> {
+        println!("\n复制文件到 {}", to.display());
+        fs::create_dir_all(&to)?;
+        let stats = copy_tree(&current_storage, &to, skip_manager.as_deref())?;
+        println!(
+            "  {} 个文件，{} 个目录，{}",
+            stats.files,
+            stats.dirs,
+            human(stats.bytes)
+        );
+
+        if let Some(target_manager) = &manager_arg {
+            println!("复制管理目录到 {}", target_manager.display());
+            fs::create_dir_all(target_manager)?;
+            let mstats = copy_tree(&current_manager, target_manager, None)?;
+            println!("  {} 个文件，{}", mstats.files, human(mstats.bytes));
+        }
+
+        println!("\n校验 ...");
+        let cmp = compare_trees(&current_storage, &to, skip_manager.as_deref(), options.with_hashes)?;
+        if !cmp.is_clean() {
+            bail!(
+                "校验没有通过：少了 {} 个，多了 {} 个，{} 个对不上",
+                cmp.missing.len(),
+                cmp.extra.len(),
+                cmp.different.len()
+            );
+        }
+        println!(
+            "  {} 个文件，{}，内容一致",
+            cmp.files,
+            human(cmp.bytes)
+        );
+
+        if let Some(target_manager) = &manager_arg {
+            let mcmp = compare_trees(&current_manager, target_manager, None, options.with_hashes)?;
+            if !mcmp.is_clean() {
+                bail!("管理目录校验没有通过");
+            }
+            println!("  管理目录内容一致");
+        }
+
+        // The service must have been quiet all along.
+        if let (Some(before), Some(after)) = (wal_before, file_stamp(&wal)) {
+            if before != after {
+                bail!("复制期间 app.db-wal 变了，说明服务还在写，请先停服务再迁移");
+            }
+        }
+
+        println!("\n写配置文件 {}", env_file.display());
+        update_env_file(&env_file, &to, Some(&new_manager))?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            if stopped {
+                if let Some(unit) = &options.systemd {
+                    println!("\n起服务 {} ...", unit);
+                    systemctl(unit, &["start"])?;
+                }
+            }
+            println!("\n迁移完成。");
+            println!("  存储根: {}", to.display());
+            println!("  管理目录: {}", new_manager.display());
+            println!("  旧数据还在原处，确认无误后可以删掉：{}", current_storage.display());
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("\n迁移失败：{e}");
+            if stopped {
+                if let Some(unit) = &options.systemd {
+                    eprintln!("把配置改回原来的样子并重启服务 ...");
+                    let _ = update_env_file(&env_file, &current_storage, Some(&current_manager));
+                    let _ = systemctl(unit, &["start"]);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+fn parse_args(argv: &[String]) -> Result<Options> {
+    let mut to: Option<PathBuf> = None;
+    let mut manager = None;
+    let mut env_file = None;
+    let mut dry_run = false;
+    let mut with_hashes = true;
+    let mut systemd = None;
+    let mut force = false;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--to" => {
+                i += 1;
+                to = Some(PathBuf::from(value(argv, i, "--to")?));
+            }
+            "--manager" => {
+                i += 1;
+                manager = Some(PathBuf::from(value(argv, i, "--manager")?));
+            }
+            "--env-file" => {
+                i += 1;
+                env_file = Some(PathBuf::from(value(argv, i, "--env-file")?));
+            }
+            "--systemd" => {
+                i += 1;
+                systemd = Some(value(argv, i, "--systemd")?);
+            }
+            "--dry-run" => dry_run = true,
+            "--no-hash" => with_hashes = false,
+            "--force" => force = true,
+            "-h" | "--help" => {
+                println!("{}", HELP);
+                std::process::exit(0);
+            }
+            other => bail!("不认识的参数：{other}"),
+        }
+        i += 1;
+    }
+    Ok(Options {
+        to: to.ok_or_else(|| anyhow!("要给出新的存储根：--to <目录>"))?,
+        manager,
+        env_file,
+        dry_run,
+        with_hashes,
+        systemd,
+        force,
+    })
+}
+
+/// The value that follows a flag.
+fn value(argv: &[String], index: usize, name: &str) -> Result<String> {
+    argv.get(index)
+        .cloned()
+        .ok_or_else(|| anyhow!("{name} 后面要跟一个值"))
+}
+
+const HELP: &str = "\
+把网盘搬到别的地方。
+
+用法：
+  sfm-rs migrate-root --to <目录> [选项]
+
+选项：
+  --to <目录>        新的存储根（必填）
+  --manager <目录>   新的管理目录。给了它，数据库就不跟着文件走
+  --env-file <文件>  要改的配置文件，默认 ~/.config/sfm-rs.env
+  --systemd <单元>   迁移前后停、起这个 systemd 单元
+  --dry-run          只做检查，不动手
+  --no-hash          校验时不算哈希，只比文件名和大小
+  --force            目标目录不空也继续
+";
+
+fn default_env_file() -> PathBuf {
+    if let Ok(explicit) = std::env::var("SFM_ENV_FILE") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit.trim());
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    Path::new(&home).join(".config/sfm-rs.env")
+}
+
+/// The path a service uses, from its own environment first and from the
+/// configuration file second.
+fn pick_path(
+    key: &str,
+    from_file: &BTreeMap<String, String>,
+    cwd: &Path,
+    fallback: &str,
+) -> Result<Option<PathBuf>> {
+    let raw = match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => match from_file.get(key) {
+            Some(v) if !v.trim().is_empty() => v.clone(),
+            _ => {
+                if fallback.is_empty() {
+                    return Ok(None);
+                }
+                fallback.to_string()
+            }
+        },
+    };
+    let path = absolute(Path::new(raw.trim()), cwd);
+    Ok(Some(path))
+}
+
+fn absolute(path: &Path, cwd: &Path) -> PathBuf {
+    if path.is_absolute() {
+        normalize_lexically(path)
+    } else {
+        normalize_lexically(&cwd.join(path))
+    }
+}
+
+/// The size and modification time of a file, or None if it is not there.
+fn file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// The free space on the filesystem a path lives on.
+fn free_space(path: &Path) -> Option<u64> {
+    let mut probe = path.to_path_buf();
+    while !probe.exists() {
+        if !probe.pop() {
+            return None;
+        }
+    }
+    fs2::available_space(&probe).ok()
+}
+
+/// A number a person can read.
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// Tell systemd to do something with a unit.
+fn systemctl(unit: &str, action: &[&str]) -> Result<()> {
+    let status = Command::new("systemctl")
+        .args(action)
+        .arg(unit)
+        .status()
+        .map_err(|e| anyhow!("调用 systemctl 失败：{e}"))?;
+    if !status.success() {
+        bail!("systemctl {} {} 失败了", action.join(" "), unit);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sfm-rootmigrate-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_tree_is_copied_and_the_copy_matches() {
+        let src = temp_dir("copy-src");
+        let dst = temp_dir("copy-dst");
+        fs::create_dir_all(src.join("健康档案")).unwrap();
+        fs::write(src.join("健康档案/饮食记录.md"), "今天吃了牛肉\n").unwrap();
+        fs::write(src.join("个人信息.md"), "身高 178\n").unwrap();
+
+        let stats = copy_tree(&src, &dst, None).unwrap();
+        assert_eq!(stats.files, 2);
+
+        let cmp = compare_trees(&src, &dst, None, true).unwrap();
+        assert!(cmp.is_clean(), "{cmp:?}");
+        assert_eq!(cmp.files, 2);
+    }
+
+    #[test]
+    fn the_manager_directory_can_be_left_out_of_the_copy() {
+        let src = temp_dir("skip-src");
+        let dst = temp_dir("skip-dst");
+        fs::create_dir_all(src.join(".simplefilemanager")).unwrap();
+        fs::write(src.join(".simplefilemanager/app.db"), "db").unwrap();
+        fs::write(src.join("a.txt"), "a").unwrap();
+
+        copy_tree(&src, &dst, Some(&src.join(".simplefilemanager"))).unwrap();
+
+        assert!(dst.join("a.txt").exists());
+        assert!(!dst.join(".simplefilemanager").exists());
+    }
+
+    #[test]
+    fn a_copy_that_lost_a_file_is_not_clean() {
+        let src = temp_dir("diff-src");
+        let dst = temp_dir("diff-dst");
+        fs::write(src.join("a.txt"), "a").unwrap();
+        fs::write(src.join("b.txt"), "b").unwrap();
+        copy_tree(&src, &dst, None).unwrap();
+        fs::remove_file(dst.join("b.txt")).unwrap();
+
+        let cmp = compare_trees(&src, &dst, None, true).unwrap();
+        assert!(!cmp.is_clean());
+        assert_eq!(cmp.missing.len(), 1);
+    }
+
+    #[test]
+    fn a_copy_with_different_content_is_not_clean() {
+        let src = temp_dir("hash-src");
+        let dst = temp_dir("hash-dst");
+        fs::write(src.join("a.txt"), "a").unwrap();
+        copy_tree(&src, &dst, None).unwrap();
+        fs::write(dst.join("a.txt"), "b").unwrap();
+
+        let cmp = compare_trees(&src, &dst, None, true).unwrap();
+        assert!(!cmp.is_clean());
+        assert_eq!(cmp.different.len(), 1);
+    }
+
+    #[test]
+    fn a_read_only_file_is_copied_and_stays_read_only() {
+        let src = temp_dir("ro-src");
+        let dst = temp_dir("ro-dst");
+        let file = src.join("只读.md");
+        fs::write(&file, "内容\n").unwrap();
+        let mut perms = fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file, perms).unwrap();
+
+        copy_tree(&src, &dst, None).unwrap();
+
+        assert!(dst.join("只读.md").exists());
+        assert!(fs::metadata(dst.join("只读.md"))
+            .unwrap()
+            .permissions()
+            .readonly());
+        let cmp = compare_trees(&src, &dst, None, true).unwrap();
+        assert!(cmp.is_clean(), "{cmp:?}");
+    }
+
+    #[test]
+    fn the_configuration_file_keeps_its_comments() {
+        let dir = temp_dir("env");
+        let file = dir.join("sfm-rs.env");
+        fs::write(
+            &file,
+            "# 这是注释\nSTORAGE_PATH=/old/data\nSFM_BIND=0.0.0.0:16084\n",
+        )
+        .unwrap();
+
+        update_env_file(&file, Path::new("/new/data"), Some(Path::new("/var/lib/sfm"))).unwrap();
+
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# 这是注释"));
+        assert!(text.contains("SFM_BIND=0.0.0.0:16084"));
+        assert!(text.contains("STORAGE_PATH=/new/data"));
+        assert!(text.contains("SFM_DATA_DIR=/var/lib/sfm"));
+    }
+
+    #[test]
+    fn a_path_from_a_file_is_read_the_way_systemd_reads_it() {
+        let dir = temp_dir("read");
+        let file = dir.join("env");
+        fs::write(&file, "# comment\n\nSTORAGE_PATH=/a/b\nSFM_DATA_DIR=\"/c/d\"\n").unwrap();
+        let map = read_env_file(&file);
+        assert_eq!(map.get("STORAGE_PATH").map(String::as_str), Some("/a/b"));
+        assert_eq!(map.get("SFM_DATA_DIR").map(String::as_str), Some("/c/d"));
+    }
+}

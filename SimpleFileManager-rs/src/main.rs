@@ -13,6 +13,7 @@ mod migrate_tests;
 mod models;
 mod organizer;
 mod permissions;
+mod rootmigrate;
 mod routes;
 mod sandbox;
 mod search;
@@ -140,6 +141,13 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(filter)
         .with_target(false)
         .init();
+
+    // The migration runs before anything is opened, and it is the only
+    // command that is not the server.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() > 1 && argv[1] == "migrate-root" {
+        return rootmigrate::run(&argv[2..]);
+    }
 
     let cfg = config::Config::load()?;
     tracing::info!(

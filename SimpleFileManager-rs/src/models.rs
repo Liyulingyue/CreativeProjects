@@ -181,6 +181,11 @@ pub struct Settings {
     pub index_active_hours: String,
     pub max_agent_steps: usize,
     pub storage_path: String,
+    /// Where the service keeps its own bookkeeping: the databases, the
+    /// settings, the thumbnails.  It is separate from the storage root
+    /// so that the files can be moved to another disk without taking
+    /// the databases with them.
+    pub data_path: String,
     pub theme: String,
     pub auto_digest_enabled: bool,
     pub auto_digest_mode: String,
@@ -203,6 +208,7 @@ impl Default for Settings {
             index_active_hours: "all".into(),
             max_agent_steps: 8,
             storage_path: "./data".into(),
+            data_path: "./data/.simplefilemanager".into(),
             theme: "light".into(),
             auto_digest_enabled: false,
             auto_digest_mode: "scheduled".into(),

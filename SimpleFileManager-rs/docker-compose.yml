@@ -1,3 +1,10 @@
+# 这份 compose 现在是**构建脚本和回滚备胎**，不再是运行时。
+# 线上实例已经改成 systemd 托管的原生进程（见 deploy/sfm-rs.service
+# 和 docs/deployment.md）：容器里跑的话，内层 sandbox 的 bubblewrap
+# 需要 user namespace 和一个新 procfs，得靠 systempaths=unconfined
+# 换，而那等于关掉 Docker 的 /proc 掩码。
+#
+# 要回滚到容器：sudo systemctl disable --now sfm-rs && sudo docker compose up -d
 services:
   sfm:
     build:

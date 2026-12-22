@@ -12,12 +12,13 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    pub fn load(path: PathBuf, storage_root: &Path) -> Self {
+    pub fn load(path: PathBuf, storage_root: &Path, data_dir: &Path) -> Self {
         let mut settings = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
             .unwrap_or_default();
         settings.storage_path = storage_root.to_string_lossy().to_string();
+        settings.data_path = data_dir.to_string_lossy().to_string();
         let store = Self {
             path,
             inner: Arc::new(RwLock::new(settings)),
@@ -37,8 +38,11 @@ impl SettingsStore {
         let mut value = serde_json::to_value(&*current).map_err(AppError::internal)?;
         if let (Some(obj), Some(patch)) = (value.as_object_mut(), updates.as_object()) {
             for (key, val) in patch {
-                // storage_path is owned by the deployment, not by the page.
-                if key == "storage_path" {
+                // The two paths are owned by the deployment, not by the
+                // page: they say where the service reads and writes, and
+                // a page that could change them would be changing the
+                // deployment behind the administrator's back.
+                if key == "storage_path" || key == "data_path" {
                     continue;
                 }
                 obj.insert(key.clone(), val.clone());

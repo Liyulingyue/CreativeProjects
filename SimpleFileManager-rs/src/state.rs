@@ -87,7 +87,7 @@ impl AppState {
             cfg.init_password.clone(),
             cfg.allow_insecure_no_auth,
         )?;
-        let settings = SettingsStore::load(cfg.settings_file(), &cfg.storage_root);
+        let settings = SettingsStore::load(cfg.settings_file(), &cfg.storage_root, &cfg.data_dir);
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))

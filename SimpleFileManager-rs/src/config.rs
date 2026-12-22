@@ -52,6 +52,47 @@ fn env_usize(key: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// A path from the environment, resolved against the working directory
+/// when it is relative.
+fn resolve_path(raw: &str, cwd: &Path) -> PathBuf {
+    let path = Path::new(raw.trim());
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    normalize_lexically(&joined)
+}
+
+/// Read a `KEY=VALUE` file, the way systemd reads an EnvironmentFile.
+///
+/// The migration runs from a shell, and the shell does not have the
+/// service's environment: the paths the service actually uses live in
+/// that file.  Lines starting with `#` are comments, blank lines are
+/// ignored, and everything else is a pair.
+pub fn read_env_file(path: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        out.insert(key.trim().to_string(), value.to_string());
+    }
+    out
+}
+
 impl Config {
     pub fn load() -> anyhow::Result<Self> {
         // .env in the working directory, then one level up for `cargo run`
@@ -61,18 +102,23 @@ impl Config {
             let _ = dotenvy::from_filename("../.env");
         }
 
-        let raw_storage = env_or("STORAGE_PATH", "./data");
-        let cwd = env::current_dir()?;
-        let storage_root = if Path::new(&raw_storage).is_absolute() {
-            PathBuf::from(&raw_storage)
-        } else {
-            cwd.join(&raw_storage)
+        let cwd = std::env::current_dir()?;
+        let storage_root = resolve_path(&env_or("STORAGE_PATH", "./data"), &cwd);
+        // The manager directory is the service's own bookkeeping: the
+        // databases, the settings, the thumbnails.  It used to sit
+        // inside the storage root and moved with it.  The two are
+        // separate things, and keeping them apart is what lets the
+        // files live on a big slow disk while the databases stay on a
+        // fast local one -- and it is what makes a migration possible
+        // without carrying the databases along.
+        let data_dir = match env::var("SFM_DATA_DIR") {
+            Ok(v) if !v.trim().is_empty() => resolve_path(v.trim(), &cwd),
+            _ => storage_root.join(".simplefilemanager"),
         };
-        let storage_root = normalize_lexically(&storage_root);
-        let data_dir = storage_root.join(".simplefilemanager");
 
         std::fs::create_dir_all(&storage_root)?;
         std::fs::create_dir_all(&data_dir)?;
+
 
         let bind = env_or(
             "SFM_BIND",
@@ -144,4 +190,53 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_absolute_path_is_taken_as_it_is() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            resolve_path("/data/files", cwd),
+            PathBuf::from("/data/files")
+        );
+    }
+
+    #[test]
+    fn a_relative_path_is_resolved_against_the_working_directory() {
+        let cwd = Path::new("/work");
+        assert_eq!(resolve_path("data", cwd), PathBuf::from("/work/data"));
+        assert_eq!(resolve_path("./data", cwd), PathBuf::from("/work/data"));
+    }
+
+    #[test]
+    fn a_path_with_a_dot_dot_in_it_is_taken_apart() {
+        let cwd = Path::new("/work");
+        assert_eq!(
+            resolve_path("/work/data/../other", cwd),
+            PathBuf::from("/work/other")
+        );
+    }
+
+    #[test]
+    fn an_environment_file_is_read_the_way_systemd_reads_it() {
+        let dir = std::env::temp_dir().join(format!("sfm-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sfm-rs.env");
+        std::fs::write(
+            &file,
+            "# comment\n\nSTORAGE_PATH=/data\nSFM_DATA_DIR=/var/lib/sfm\nRUST_LOG=info\n",
+        )
+        .unwrap();
+
+        let map = read_env_file(&file);
+        assert_eq!(map.get("STORAGE_PATH").map(String::as_str), Some("/data"));
+        assert_eq!(map.get("SFM_DATA_DIR").map(String::as_str), Some("/var/lib/sfm"));
+        assert_eq!(map.get("RUST_LOG").map(String::as_str), Some("info"));
+        assert!(!map.contains_key("# comment"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

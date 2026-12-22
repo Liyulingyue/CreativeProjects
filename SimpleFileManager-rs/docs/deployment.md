@@ -1,0 +1,214 @@
+# 部署
+
+这台机器上的实例用 **systemd 托管的原生进程**跑，Docker 只当编译器用。
+
+```
+编译：docker build --target build  →  /opt/sfm-rs/sfm-rs
+运行：systemd (sfm-rs.service)     →  0.0.0.0:16084
+公网：frpc → 阿里云 <SERVER-IP>:16084
+```
+
+容器里那套 `docker-compose.yml` 仍然留着，但现在的角色变了：**它是构建脚本和回滚备胎**，不再是运行时。
+
+---
+
+## 为什么是原生进程
+
+容器里跑也可以，但有两笔账要算：
+
+**一、内层沙箱和外层容器会互相拆台。** Agent 工具里的 `run_command` 用 bubblewrap 做沙箱，参数里有 `--unshare-all` 和 `--proc /proc`（挂一个自己的 procfs）。这两件事在 Docker 里都做不到，除非先拆掉外层的防护：
+
+| 需求 | 代价 |
+| --- | --- |
+| `--unshare-all` 要建 user namespace | Docker 默认 seccomp 禁止，得自带 `docker/seccomp-sfm.json` 放开 `clone`/`unshare` |
+| `--proc /proc` 要在 /proc 上挂新 procfs | Docker 的 /proc 掩码锁住了 `/proc/kcore` 这类路径，内核的 `mount_too_revealing()` 因此拒绝挂载，只能 `systempaths=unconfined` |
+
+也就是说：**为了让内层沙箱能跑，外层的 /proc 掩码被关掉了**。而 /proc 掩码正是防容器逃逸的常规手段。
+
+原生跑没有这个问题：Ubuntu 24.04 自带 `/etc/apparmor.d/bwrap`，bwrap 直接可用（实测）。systemd 还能用声明式的方式加固外层，比那个 23KB 的手写 seccomp JSON 更好审。
+
+**二、glibc 的那套检查没必要了。** 容器里运行镜像和构建镜像会漂移，所以 Dockerfile 里有一整套 `objdump` + `sort -V` 断言。原生跑没有"运行镜像"这回事。
+
+顺带一个方向问题：**在旧 glibc 上编的二进制能跑在新 glibc 上，反过来不行。** 所以在 `rust:1.92-bookworm`（2.36）里编出来的产物，跑在 Ubuntu 24.04（2.39）宿主上没问题；当初卡住的是反方向。
+
+---
+
+## 构建
+
+Docker 是编译器，不是运行时：
+
+```bash
+cd ~/Codes/CreativeProjects/SimpleFileManager-rs
+
+# 只编到 build 阶段（源码没变的话全程命中缓存，1 秒）
+sudo docker build --target build -t sfm-rs:build .
+
+# 把二进制取出来
+CID=$(sudo docker create sfm-rs:build)
+sudo docker cp "$CID:/app/sfm-rs" /tmp/sfm-rs
+sudo docker rm "$CID"
+
+sudo install -m 0755 /tmp/sfm-rs /opt/sfm-rs/sfm-rs
+sudo systemctl restart sfm-rs
+```
+
+前端是 `rust-embed` 进二进制的，所以必须走 Dockerfile（它会先编前端再编 Rust），不能只跑 `cargo build`。
+
+宿主上**不需要**装 Rust 工具链。
+
+---
+
+## 日常运维
+
+```bash
+systemctl status sfm-rs          # 状态
+journalctl -u sfm-rs -f          # 日志（单元里写的是 journal，不是文件）
+sudo systemctl restart sfm-rs    # 重启
+```
+
+单元文件：`deploy/sfm-rs.service`，装在 `/etc/systemd/system/sfm-rs.service`。
+环境文件：`~/.config/sfm-rs.env`（`chmod 600`），模板见 `deploy/sfm-rs.env.example`。
+改了环境文件要 `systemctl restart` 才生效。
+
+### 回滚
+
+```bash
+# 换回上一个二进制
+sudo cp /opt/sfm-rs/sfm-rs.prev /opt/sfm-rs/sfm-rs && sudo systemctl restart sfm-rs
+
+# 或者退回容器
+sudo systemctl disable --now sfm-rs
+sudo docker compose up -d
+```
+
+容器还留着（`Exited` 状态），`docker compose up -d` 就能拉回来——但要注意端口：systemd 占着 16084，先把它停掉。
+
+---
+
+## 单元里的加固，以及一处必须空着的地方
+
+单元开了这些：`NoNewPrivileges`、`PrivateTmp`、`ProtectSystem=strict`、`ProtectHome=read-only`、
+`ProtectKernelModules`、`RestrictSUIDSGID`、`LockPersonality`、`MemoryMax=1G`、`CPUQuota=300%`、`TasksMax=256`，
+以及 `ReadWritePaths=<data 目录>`。
+
+**`ProtectKernelTunables` 和 `ProtectProc` 故意没开。** 这两条会把 `/proc/kcore`、`/proc/keys`、
+`/proc/sysrq-trigger` 这些用 `/dev/null` 盖住；内核的 `mount_too_revealing()` 一旦发现现有的 `/proc`
+有被盖住的子路径，就拒绝在用户命名空间里挂新的 procfs，沙箱里的 bwrap 于是起不来：
+
+```
+bwrap: Can't mount proc on /newroot/proc: Operation not permitted
+```
+
+逐条实测过（`ProtectSystem=strict`、`ProtectHome`、`PrivateTmp`、`NoNewPrivileges`、
+`ProtectKernelModules`、`LockPersonality`、`RestrictSUIDSGID`、`ReadWritePaths` 都不影响沙箱，
+只有 `ProtectKernelTunables` 会）。代价很小：进程以普通用户跑，本来也改不动 `/proc/sys`。
+
+`SystemCallFilter` 同样没开——bwrap 需要 `clone`/`unshare`/`mount`/`setns` 一整套。
+
+---
+
+## 换一个存储根（比如挂硬盘盒）
+
+**能，而且不用手写 `cp`。** 程序自带一个命令：
+
+```bash
+sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager /home/<user>/.local/share/sfm-rs
+```
+
+它做这些事：检查目标（文件系统类型、空间够不够、路径关系对不对）→ 停服务 →
+把文件搬过去（保留权限和修改时间）→ 把管理目录单独搬到别处 →
+逐个文件校验哈希 → 改配置文件 → 起服务。**任何一步出错就把配置改回去并重启。**
+
+### 两个路径，两件事
+
+网盘由两个目录组成，它们可以分开，也可以在一起：
+
+| | 环境变量 | 放什么 | 换盘时 |
+| --- | --- | --- | --- |
+| **存储根** | `STORAGE_PATH` | 用户文件、回收站、版本快照、分片上传临时区 | 搬 |
+| **管理目录** | `SFM_DATA_DIR` | app.db / search.db / file_index.db、设置、技能、缩略图 | 可以不搬 |
+
+不写 `SFM_DATA_DIR` 时，管理目录就是 `<存储根>/.simplefilemanager`——和从前一样，
+两个一起搬。写了它，两个就分开了：文件搬到大盘上，数据库留在本地盘。
+
+```
+存储根 (STORAGE_PATH)              管理目录 (SFM_DATA_DIR)
+├── 健康档案/          ← 用户文件    ├── app.db / app.db-wal
+├── .trash/                          ├── search.db
+├── .versions/                       ├── file_index.db
+└── .uploads/                        ├── settings.json
+                                     ├── skills/  thumbnails/  tmp/
+```
+
+**数据库里的路径是相对于存储根的**（`util.rs:337`），所以搬完不用改任何一行数据：
+索引、分享、收藏、版本全都还对得上。索引也不用重建——它记的是修改时间，
+只有变过的文件才会重新读。
+
+### 命令
+
+```
+sfm-rs migrate-root --to <目录> [选项]
+
+  --to <目录>        新的存储根（必填）
+  --manager <目录>   新的管理目录。给了它，数据库就不跟着文件走
+  --env-file <文件>  要改的配置文件，默认 ~/.config/sfm-rs.env
+  --systemd <单元>   迁移前后停、起这个 systemd 单元
+  --dry-run          只做检查，不动手
+  --no-hash          校验时不算哈希，只比文件名和大小
+  --force            目标目录不空也继续
+```
+
+先看一遍它要做什么：
+
+```bash
+sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager ~/.local/share/sfm-rs --dry-run
+```
+
+### 两个必须注意的地方
+
+**一、管理目录所在的文件系统必须是 ext4 / btrfs / xfs，不能是 exFAT 或 NTFS。**
+SQLite 的 WAL 模式依赖 POSIX 文件锁，exFAT 和 NTFS 都不提供，症状是 `database is locked`，
+严重时直接损坏索引库。命令会检查这一条，不合格就拒绝。
+（文件放在 exFAT 上没问题——只有数据库不行。所以那种硬盘盒就只放文件，
+管理目录留在本地盘。）
+
+**二、别把管理目录放在 USB 盘上。** 部分硬盘盒的刷写行为不可靠，异常拔盘可能损坏 SQLite 的 WAL
+（`-wal` / `-shm` 这两个文件对断电特别敏感）。分开放正好避开这件事。
+
+### 单元里加两行，让盘没挂上时服务不要起来
+
+```ini
+RequiresMountsFor=/mnt/硬盘盒
+After=mount.硬盘盒.mount
+```
+
+### 顺带一提
+
+网盘页面上的"容量"是 `disk_info(&state.cfg.storage_root)`（`util.rs:420`，用 `fs2::total_space`），
+也就是**存储根所在那个文件系统**的容量。换成外置盘后，显示的就是外置盘的容量——
+这通常正是想要的，但如果你打算把根留在本地盘、只把个别大目录放到外置盘，就得留意这个数字。
+
+---
+
+## 容器部署（仍然可用）
+
+```bash
+sudo docker compose up -d
+```
+
+compose 里的加固是这套：
+
+```yaml
+cap_drop: [ALL]
+security_opt:
+  - no-new-privileges:true
+  - seccomp:./docker/seccomp-sfm.json
+  - apparmor:sfm-rs
+  - systempaths=unconfined   # ← 因为上面说过的 procfs 那个坑
+```
+
+`apparmor:sfm-rs` 这个 profile 要先加载一次，忘了容器会起不来：
+
+```bash
+sudo apparmor_parser -r docker/apparmor/sfm-rs
+```

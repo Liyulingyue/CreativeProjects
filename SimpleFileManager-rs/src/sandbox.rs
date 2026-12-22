@@ -89,15 +89,22 @@ pub async fn run_command(
             relative_cwd.to_string_lossy().replace('\\', "/")
         )
     };
-    let data_relative = data_path
-        .strip_prefix(&root_path)
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
-    let data_in_sandbox = if data_relative.is_empty() {
-        String::new()
-    } else {
-        format!("/storage/{data_relative}")
-    };
+    let data_relative = data_path.strip_prefix(&root_path).ok().map(|p| p.to_string_lossy().to_string());
+    // The manager directory holds the databases and the settings, and a
+    // command must not see them.  When it sits inside the storage root
+    // it is hidden with a tmpfs laid over it.  When SFM_DATA_DIR points
+    // somewhere else -- which is the whole point of separating the two
+    // -- there is nothing to hide: the sandbox only mounts the storage
+    // root, and the manager directory is not under it.
+    let hidden_manager = data_relative.map(|rel| {
+        if rel.is_empty() {
+            // The manager directory is the storage root itself.  Then
+            // the whole root is what has to be hidden.
+            "/storage".to_string()
+        } else {
+            format!("/storage/{}", rel.replace('\\', "/"))
+        }
+    });
     let skills = skills_dir.to_string_lossy().to_string();
     let wrapped = format!(
         "ulimit -v 4194304 2>/dev/null || true; \
@@ -136,12 +143,14 @@ pub async fn run_command(
         "--bind".into(),
         root_path.to_string_lossy().to_string(),
         "/storage".into(),
-        "--tmpfs".into(),
-        if data_in_sandbox.is_empty() {
-            "/storage/.simplefilemanager".to_string()
-        } else {
-            data_in_sandbox.clone()
-        },
+    ];
+    // The tmpfs has to come after the storage bind, so that it hides the
+    // manager directory rather than the bind hiding it.
+    if let Some(hidden) = hidden_manager {
+        args.push("--tmpfs".into());
+        args.push(hidden);
+    }
+    args.extend([
         "--proc".into(),
         "/proc".into(),
         "--dev".into(),
@@ -170,10 +179,9 @@ pub async fn run_command(
         "/bin/bash".into(),
         "-lc".into(),
         wrapped,
-    ];
-    // bwrap needs the storage root to exist; it does. The `--tmpfs data`
-    // must come after the storage bind so it hides the manager dir.
+    ]);
     args.shrink_to_fit();
+
 
     // bubblewrap becomes pid 1 inside the sandbox's own pid namespace, so
     // its environment is readable from there as /proc/1/environ.  It would

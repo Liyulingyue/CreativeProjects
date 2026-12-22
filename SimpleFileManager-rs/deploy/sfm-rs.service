@@ -1,5 +1,6 @@
 [Unit]
-Description=SimpleFileManager-rs (Rust netdisk)
+Description=SimpleFileManager 网盘 (SimpleFileManager-rs)
+Documentation=file:///home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/docs/
 After=network-online.target
 Wants=network-online.target
 
@@ -10,13 +11,48 @@ User=liyulingyue
 # 改成实际部署目录
 WorkingDirectory=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs
 EnvironmentFile=/home/<user>/.config/sfm-rs.env
-ExecStart=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/target/release/sfm-rs
+Environment=MAX_CHUNK_BYTES=16777216
+Environment=RUST_LOG=info
+# 二进制装在 /opt，不在仓库里：仓库会被改，程序不该跟着变。
+# 它由容器里的 rust 镜像编出来（见 docs/deployment.md），
+# 需要 glibc 2.34 或更早，宿主是 2.39，跑得起来。
+ExecStart=/opt/sfm-rs/sfm-rs
 Restart=always
-RestartSec=5
+RestartSec=3
 KillSignal=SIGTERM
-TimeoutStopSec=15
-StandardOutput=append:/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/sfm.log
-StandardError=append:/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/sfm.log
+TimeoutStopSec=20
+UMask=0022
+
+# --- 加固 ---
+# 不设 ProtectProc=invisible，也不设 ProtectKernelTunables=true：
+# 这两条会把 /proc/kcore、/proc/keys、/proc/sysrq-trigger 等用 /dev/null
+# 盖住。内核的 mount_too_revealing() 检查一旦发现现有的 /proc 有被盖住
+# 的子路径，就拒绝在用户命名空间里挂一个新的 procfs，于是沙箱里的
+# bubblewrap 起不来：
+#   bwrap: Can't mount proc on /newroot/proc: Operation not permitted
+# 这和容器里必须 systempaths=unconfined 是同一个坑，只是换了个地方。
+# 代价很小：进程以普通用户跑，本来也改不动 /proc/sys 里的东西。
+#
+# 同样不设 SystemCallFilter：bwrap 需要 clone/unshare/mount/setns 一整套。
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=1G
+CPUQuota=300%
+TasksMax=256
+# 这一条放在最后：systemd 按出现顺序处理路径限制，后写的覆盖先写的，
+# 所以可写的目录要排在 ProtectSystem / ProtectHome 之后。
+# 两个都要写：存储根放用户文件，管理目录放数据库。管理目录可以
+# 和存储根不在一个地方——那正是把文件搬到别的盘时想要的。
+ReadWritePaths=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/data /home/<user>/.local/share/sfm-rs
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sfm-rs
 
 [Install]
 WantedBy=multi-user.target
