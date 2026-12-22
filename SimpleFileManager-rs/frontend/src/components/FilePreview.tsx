@@ -8,6 +8,7 @@ import {
 } from './FileExplorer/utils';
 import { authFetch } from '../auth';
 import { Icon } from './ui/Icon';
+import { MarkdownText } from './ui/MarkdownText';
 
 interface FilePreviewProps {
   node: FileNode;
@@ -34,6 +35,12 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
   const [preview, setPreview] = useState<FilePreviewData | null>(null);
   // A URL the media player can fetch without an Authorization header.
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  // A markdown file can be read or shown as it is. People open one to
+  // read it, so reading is the default, but the source is one click
+  // away for the times when the source is the point -- checking a
+  // command in a README, or a fence that did not render the way it
+  // was meant to.
+  const [mdMode, setMdMode] = useState<'rendered' | 'raw'>('rendered');
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const nextOffsetRef = useRef<number | null>(null);
@@ -130,6 +137,9 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
   const isDoc = isDocumentFile(node) && !isPdf;
   const isVideo = isVideoFile(node);
   const isAudio = isAudioFile(node);
+  // Markdown is text, but it is text with a shape, and the shape is
+  // what the reader came for.
+  const isMarkdown = ['.md', '.markdown'].includes(node.extension.toLowerCase());
   const loaded = content?.length ?? 0;
   const percent = totalChars > 0 ? Math.min(100, Math.round((loaded / totalChars) * 100)) : 100;
 
@@ -149,6 +159,24 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
+            {isMarkdown && (
+              <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="显示方式">
+                {(['rendered', 'raw'] as const).map(mode => (
+                  <button
+                    key={mode}
+                    onClick={() => setMdMode(mode)}
+                    aria-pressed={mdMode === mode}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      mdMode === mode
+                        ? 'bg-white text-indigo-700 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    {mode === 'rendered' ? '渲染' : '原文'}
+                  </button>
+                ))}
+              </div>
+            )}
             <button onClick={() => downloadFile(node.path).catch(console.error)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium hover:bg-slate-200 transition-colors">
               <Icon name="download" size={14} />下载
@@ -220,7 +248,15 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
 
           {!loading && !error && isText && (
             <>
-              <pre className="p-4 text-sm text-slate-700 font-mono whitespace-pre-wrap break-words">{content}</pre>
+              {isMarkdown && mdMode === 'rendered' ? (
+                <article className="bg-white min-h-full">
+                  <div className="px-6 sm:px-10 py-6 text-[15px] leading-relaxed text-slate-700">
+                    <MarkdownText source="file">{content ?? ''}</MarkdownText>
+                  </div>
+                </article>
+              ) : (
+                <pre className="p-4 text-sm text-slate-700 font-mono whitespace-pre-wrap break-words">{content}</pre>
+              )}
               {nextOffset !== null && (
                 <div className="px-4 pb-6 flex flex-col items-center gap-2">
                   <button
@@ -233,6 +269,11 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
                   </button>
                   <div className="text-xs text-slate-400">
                     已显示 {percent}%（{formatChars(loaded)} / {formatChars(totalChars)}），向下滚动会自动续载
+                    {isMarkdown && mdMode === 'rendered' && nextOffset !== null && (
+                      <span className="block mt-0.5 text-amber-600">
+                        上面渲染的是已读到的部分，文件读完后会自动补上
+                      </span>
+                    )}
                   </div>
                 </div>
               )}

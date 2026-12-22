@@ -11,9 +11,10 @@ import remarkGfm from 'remark-gfm';
  * change what the file actually says.
  *
  * `force` pins the decision for call sites that know the source: `model` for
- * generated prose, `plain` for anything read back from disk or a tool payload.
+ * generated prose, `plain` for anything read back from disk or a tool payload,
+ * `file` for a file whose extension says it is markdown.
  */
-export type TextSource = 'auto' | 'model' | 'plain';
+export type TextSource = 'auto' | 'model' | 'plain' | 'file';
 
 /**
  * Models wrap their answer in a ```markdown fence when a prompt merely says
@@ -48,11 +49,19 @@ export interface MarkdownTextProps {
 }
 
 function MarkdownTextImpl({ children, source = 'auto', className = '' }: MarkdownTextProps) {
-  const useMarkdown = source === 'model' || (source === 'auto' && looksLikeMarkdown(children));
+  const useMarkdown =
+    source === 'model' ||
+    source === 'file' ||
+    (source === 'auto' && looksLikeMarkdown(children));
 
   if (!useMarkdown) {
     return <div className={`whitespace-pre-wrap break-words ${className}`}>{children}</div>;
   }
+
+  // A model wrapping its answer in a fence is a habit to undo. A file
+  // that happens to contain a fence is content, and unwrapping it would
+  // show the reader something the file does not say.
+  const body = source === 'file' ? children : stripFence(children);
 
   return (
     <div className={`markdown-body break-words ${className}`}>
@@ -68,7 +77,7 @@ function MarkdownTextImpl({ children, source = 'auto', className = '' }: Markdow
           ),
         }}
       >
-        {stripFence(children)}
+        {body}
       </ReactMarkdown>
     </div>
   );
