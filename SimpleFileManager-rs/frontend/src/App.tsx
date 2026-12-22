@@ -237,12 +237,22 @@ function App() {
           <nav className={`flex-1 overflow-y-auto py-3 ${navCollapsed ? 'px-2' : 'px-3'} space-y-0.5`}>
             {PRIMARY_ITEMS.map(renderNavItem)}
 
+            {/* Settings is where the AI services are configured, and an
+                unconfigured service leaves half the app idle. It is a
+                place people go every day, so it belongs with the other
+                pages -- and it keeps a fixed spot: it used to be the last
+                entry, which meant it slid down every time the group
+                below it was opened. */}
+            {renderNavItem(SETTINGS_ITEM)}
+
+            <div className="my-2 border-t border-slate-100" />
+
             {visibleMoreItems.length > 0 && (
               <>
                 {!navCollapsed && (
                   <button
                     onClick={toggleMore}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 mt-1 text-xs font-medium text-slate-400 hover:text-slate-600 transition-colors"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-slate-600 transition-colors"
                   >
                     <Icon name={moreCollapsed ? 'chevronRight' : 'chevronDown'} size={13} />
                     更多工具
@@ -256,9 +266,6 @@ function App() {
                 {(navCollapsed || !moreCollapsed) && visibleMoreItems.map(renderNavItem)}
               </>
             )}
-
-            <div className="my-2 border-t border-slate-100" />
-            {renderNavItem(SETTINGS_ITEM)}
           </nav>
 
           <div className={`border-t border-slate-100 ${navCollapsed ? 'px-2 py-3' : 'px-3 py-3'}`}>
