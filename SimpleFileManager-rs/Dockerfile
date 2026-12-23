@@ -1,3 +1,11 @@
+# The image is the compiler, not the deployment.  The instance that runs
+# is a native process under systemd: the build stage below is turned into
+# a binary, that binary is installed at /opt/sfm-rs/sfm-rs, and systemd
+# starts it.  See docs/deployment.md.
+#
+# The runtime stage is still here for the container fallback -- the
+# container that used to run this service, kept as a way back.
+#
 # The build base and the runtime base must agree on glibc.  A binary linked
 # against a newer libc than the runtime image provides dies at startup with
 # "version `GLIBC_2.39' not found", and it is not obvious from the Dockerfile

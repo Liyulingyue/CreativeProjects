@@ -8,7 +8,9 @@
 公网：frpc → 阿里云 <SERVER-IP>:16084
 ```
 
-容器里那套 `docker-compose.yml` 仍然留着，但现在的角色变了：**它是构建脚本和回滚备胎**，不再是运行时。
+容器里那套 `docker-compose.yml` 仍然留着，但现在的角色变了：**它是构建脚本，
+以及一条备用的退路**，不再是运行时。这台机器上跑着的那个容器是 `Exited` 状态，
+端口是原生进程自己占着的。
 
 ---
 
@@ -48,6 +50,8 @@ CID=$(sudo docker create sfm-rs:build)
 sudo docker cp "$CID:/app/sfm-rs" /tmp/sfm-rs
 sudo docker rm "$CID"
 
+# 旧的留一份，回滚就是换回去
+sudo cp /opt/sfm-rs/sfm-rs /opt/sfm-rs/sfm-rs.prev
 sudo install -m 0755 /tmp/sfm-rs /opt/sfm-rs/sfm-rs
 sudo systemctl restart sfm-rs
 ```
@@ -55,6 +59,9 @@ sudo systemctl restart sfm-rs
 前端是 `rust-embed` 进二进制的，所以必须走 Dockerfile（它会先编前端再编 Rust），不能只跑 `cargo build`。
 
 宿主上**不需要**装 Rust 工具链。
+
+**这套流程里 Docker 只出现在编译那一步。跑起来的是 systemd 管的原生进程**，
+`/opt/sfm-rs/sfm-rs` 直接被拉起，端口直接由它占着，没有容器转发。
 
 ---
 
@@ -72,16 +79,28 @@ sudo systemctl restart sfm-rs    # 重启
 
 ### 回滚
 
-```bash
-# 换回上一个二进制
-sudo cp /opt/sfm-rs/sfm-rs.prev /opt/sfm-rs/sfm-rs && sudo systemctl restart sfm-rs
+**换回上一个二进制**——这条路最直接，配置文件一个字都不用动：
 
-# 或者退回容器
+```bash
+sudo cp /opt/sfm-rs/sfm-rs.prev /opt/sfm-rs/sfm-rs
+sudo systemctl restart sfm-rs
+```
+
+上一次装新版本之前先把旧的存成 `.prev`，所以这一步总是有东西可换。
+
+**退回容器**是第二条路，只在二进制这条路走不通时才用：
+
+```bash
 sudo systemctl disable --now sfm-rs
 sudo docker compose up -d
 ```
 
-容器还留着（`Exited` 状态），`docker compose up -d` 就能拉回来——但要注意端口：systemd 占着 16084，先把它停掉。
+两件事要注意：
+
+- **端口**：systemd 占着 16084，先把它停掉，容器才能抢到。
+- **管理目录**：容器得挂到同一个管理目录，否则它会新建一个空数据库，
+  起来就是个没有账号的空网盘。`.env` 里要有 `SFM_DATA_DIR`，镜像也得是现在的这个。
+  详见下面「容器部署」。
 
 ---
 
@@ -211,7 +230,10 @@ After=mount.硬盘盒.mount
 
 ---
 
-## 容器部署（仍然可用）
+## 容器部署（这台机器上不用）
+
+**这台机器上的实例不是容器。** 跑起来的是 systemd 管的原生进程，Docker 只出现在
+编译那一步。下面这套是给"想拿容器跑"的人准备的——另一台机器、或者临时试试。
 
 ```bash
 docker compose build
