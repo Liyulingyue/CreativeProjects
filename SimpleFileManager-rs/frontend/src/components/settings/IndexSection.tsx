@@ -4,6 +4,7 @@ import type { AppSettings } from '../../types';
 import { useToast } from '../ui/Toast';
 import { ConfirmDialog } from '../ui/Dialog';
 import { Advanced, Card, Field, Toggle, inputClass } from './shared';
+import { ExcludeDirsField } from './ExcludeDirsField';
 
 interface Props {
   settings: AppSettings;
@@ -38,15 +39,10 @@ export function IndexSection({ settings, set }: Props) {
             <input type="number" min={0} className={inputClass} value={settings.trash_retention_days ?? 0}
               onChange={e => set({ trash_retention_days: Math.max(0, Number(e.target.value)) })} />
           </Field>
-          <Field label="不索引的目录" hint="存储根里的相对路径，一行一个">
-            <textarea
-              className={inputClass + ' h-20 font-mono text-xs resize-y'}
-              spellCheck={false}
-              placeholder={'未归档\n模型权重'}
-              value={(settings.index_exclude_dirs ?? []).join('\n')}
-              onChange={e => set({
-                index_exclude_dirs: e.target.value.split('\n').map(s => s.trim()).filter(Boolean),
-              })} />
+          <Field label="不索引的目录" hint="存储根里的相对路径">
+            <ExcludeDirsField
+              value={settings.index_exclude_dirs ?? []}
+              onChange={dirs => set({ index_exclude_dirs: dirs })} />
           </Field>
           <p className="text-xs text-slate-400">
             这些目录里的文件照常在网盘里，能浏览、能下载、能按文件名找到；

@@ -408,8 +408,18 @@ fn remove_missing(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-pub fn stats(state: &AppState) -> crate::models::IndexStats {
-    let (total_files, total_dirs, storage_used) = walk_counts(&state.cfg.storage_root);
+pub async fn stats(state: &AppState) -> crate::models::IndexStats {
+    let root = state.cfg.storage_root.clone();
+    let excluded = excluded_paths(&root, &state.settings.get().index_exclude_dirs);
+    // The walk reads every file in the tree, which on a disk full of
+    // archives takes seconds.  It happens on a blocking thread, so it
+    // does not hold up the other requests while it runs -- and the
+    // directories that are not indexed are not walked at all.
+    let (total_files, total_dirs, storage_used) = tokio::task::spawn_blocking(move || {
+        walk_counts(&root, &excluded)
+    })
+    .await
+    .unwrap_or((0, 0, 0));
     let indexed_files = state
         .index_db
         .call_sync(|conn| {
@@ -439,14 +449,22 @@ pub fn stats(state: &AppState) -> crate::models::IndexStats {
     }
 }
 
-fn walk_counts(root: &Path) -> (u64, u64, u64) {
+fn walk_counts(root: &Path, excluded: &[PathBuf]) -> (u64, u64, u64) {
     let mut files = 0u64;
     let mut dirs = 0u64;
     let mut size = 0u64;
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || (!is_system_dir(e.path()) && !is_hidden(e.path())))
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if is_excluded(e.path(), excluded) {
+                return false;
+            }
+            !is_system_dir(e.path()) && !is_hidden(e.path())
+        })
         .filter_map(Result::ok)
     {
         if entry.file_type().is_dir() {

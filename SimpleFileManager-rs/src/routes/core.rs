@@ -519,11 +519,19 @@ pub async fn fs_browse(
     Extension(user): Extension<AuthUser>,
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<BrowseResult>> {
-    Ok(Json(crate::files::browse(
-        &state,
-        &user,
-        q.path.as_deref(),
-    )?))
+    // Listing a directory sums up the size of what is in it, and on a
+    // disk full of archives that walk takes seconds.  It happens on a
+    // blocking thread so that the other requests are not stuck behind
+    // it while it runs.
+    let requested = q.path.clone();
+    let state = state.clone();
+    let user = user.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::files::browse(&state, &user, requested.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("列目录时出了内部错误：{e}")))?;
+    Ok(Json(result?))
 }
 
 #[derive(Deserialize)]
@@ -1891,7 +1899,7 @@ pub async fn settings_index_stats(
     State(state): State<Arc<AppState>>,
     Extension(_user): Extension<AuthUser>,
 ) -> Json<IndexStats> {
-    Json(crate::search::stats(&state))
+    Json(crate::search::stats(&state).await)
 }
 
 /// The files the indexer passed over, and why.
