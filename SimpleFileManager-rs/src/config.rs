@@ -5,6 +5,13 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub storage_root: PathBuf,
     pub data_dir: PathBuf,
+    /// Where the cold backup may be written.
+    ///
+    /// The page picks the directory, but only inside this one: the
+    /// deployment says what the service may write to, and the page
+    /// cannot widen that.  `None` means the deployment does not allow
+    /// a cold backup at all.
+    pub backup_root: Option<PathBuf>,
     pub bind: String,
     pub init_password: String,
     pub allow_insecure_no_auth: bool,
@@ -124,6 +131,22 @@ impl Config {
         let _ = std::fs::create_dir_all(&storage_root);
         std::fs::create_dir_all(&data_dir)?;
 
+        // The cold backup goes to another disk, and the deployment
+        // says where the service may write outside the netdisk.  It
+        // is the same kind of decision as the storage root itself:
+        // the path belongs to the machine, not to the page.
+        let backup_root = match env::var("SFM_BACKUP_ROOT") {
+            Ok(v) if !v.trim().is_empty() => Some(resolve_path(v.trim(), &cwd)),
+            _ => None,
+        };
+        if let Some(root) = &backup_root {
+            // The directory is not made here: it is a mount point of
+            // another disk, and making the path while that disk is
+            // unplugged would put it on the system disk, where the
+            // backup would silently go.
+            tracing::info!("冷备目录只能在 {} 下面", root.display());
+        }
+
 
         let bind = env_or(
             "SFM_BIND",
@@ -133,6 +156,7 @@ impl Config {
         Ok(Self {
             storage_root,
             data_dir,
+            backup_root,
             bind,
             init_password: env_or("INIT_PASSWORD", "").trim().to_string(),
             allow_insecure_no_auth: env_bool("ALLOW_INSECURE_NO_AUTH", false),

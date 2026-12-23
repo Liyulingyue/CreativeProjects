@@ -1966,6 +1966,41 @@ pub async fn settings_auto_index_status(
     Json(crate::search::auto_index_status(&state))
 }
 
+/// The state of the cold backup.
+///
+/// It is the administrator's business: the cold backup says where the
+/// netdisk is copied to, and that is not something a key gets to see.
+pub async fn cold_backup_status(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<ColdBackupStatus>> {
+    ensure_admin(&user)?;
+    Ok(Json(state.backup.describe(&state)))
+}
+
+/// Start a cold backup.
+///
+/// It runs in the background: a hundred gigabytes on a slow disk takes
+/// hours, and the page has to stay usable while it does.
+pub async fn cold_backup_run(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<ColdBackupStatus>> {
+    ensure_admin(&user)?;
+    crate::backup::start(state.clone()).map_err(AppError::BadRequest)?;
+    Ok(Json(state.backup.describe(&state)))
+}
+
+/// Stop the cold backup that is running.
+pub async fn cold_backup_stop(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<ColdBackupStatus>> {
+    ensure_admin(&user)?;
+    crate::backup::stop(&state);
+    Ok(Json(state.backup.describe(&state)))
+}
+
 #[derive(Deserialize)]
 pub struct PauseRequest {
     #[serde(default)]

@@ -8,11 +8,22 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct SettingsStore {
     path: PathBuf,
+    /// The directory the cold backup may be in.
+    ///
+    /// The page picks the cold backup directory, but only inside this
+    /// one: the deployment says what the service may write to, and a
+    /// page cannot widen that.
+    backup_root: Option<PathBuf>,
     inner: Arc<RwLock<Settings>>,
 }
 
 impl SettingsStore {
-    pub fn load(path: PathBuf, storage_root: &Path, data_dir: &Path) -> Self {
+    pub fn load(
+        path: PathBuf,
+        storage_root: &Path,
+        data_dir: &Path,
+        backup_root: Option<PathBuf>,
+    ) -> Self {
         let mut settings = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
@@ -21,6 +32,7 @@ impl SettingsStore {
         settings.data_path = data_dir.to_string_lossy().to_string();
         let store = Self {
             path,
+            backup_root,
             inner: Arc::new(RwLock::new(settings)),
         };
         // Write a settings file on first start so the data directory is
@@ -51,10 +63,66 @@ impl SettingsStore {
         let next: Settings = serde_json::from_value(value)
             .map_err(|e| AppError::BadRequest(format!("设置项不合法：{e}")))?;
         validate_windows(&next)?;
+        self.validate_cold_backup(&next)?;
         *current = next.clone();
         drop(current);
         self.persist()?;
         Ok(next)
+    }
+
+    /// The cold backup directory has to make sense before it is saved.
+    ///
+    /// It is a directory on another disk: outside the netdisk and
+    /// outside the manager directory, and inside the one the
+    /// deployment allows.  A path that breaks one of those rules
+    /// would not fail loudly later -- it would write the backup
+    /// somewhere it does not belong, or write over the source.
+    fn validate_cold_backup(&self, settings: &Settings) -> AppResult<()> {
+        let raw = settings.cold_backup_path.trim();
+        if raw.is_empty() {
+            return Ok(());
+        }
+        if raw.contains("..") {
+            return Err(AppError::BadRequest(
+                "冷备目录里不能有 .. ：那会指到别处去".into(),
+            ));
+        }
+        let path = Path::new(raw);
+        if !path.is_absolute() {
+            return Err(AppError::BadRequest(
+                "冷备目录要写绝对路径".into(),
+            ));
+        }
+        for (label, root) in [
+            ("网盘目录", &settings.storage_path),
+            ("管理目录", &settings.data_path),
+        ] {
+            if root.trim().is_empty() {
+                continue;
+            }
+            let root = Path::new(root.trim());
+            if path.starts_with(root) {
+                return Err(AppError::BadRequest(format!(
+                    "冷备目录不能放在{label}里面：{raw}"
+                )));
+            }
+        }
+        match &self.backup_root {
+            Some(root) => {
+                if !path.starts_with(root) {
+                    return Err(AppError::BadRequest(format!(
+                        "冷备目录只能在 {} 下面",
+                        root.display()
+                    )));
+                }
+            }
+            None => {
+                return Err(AppError::BadRequest(
+                    "这台机器没有允许冷备的目录：要在部署里设置 SFM_BACKUP_ROOT".into(),
+                ))
+            }
+        }
+        Ok(())
     }
 
     fn persist(&self) -> AppResult<()> {

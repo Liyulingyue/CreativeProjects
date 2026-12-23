@@ -63,6 +63,12 @@ service_user() {
 USER_NAME="$(service_user)"
 STORAGE_ROOT="$(read_env STORAGE_PATH)"
 MANAGER_DIR="$(read_env SFM_DATA_DIR)"
+# 冷备目录：备份盘的挂载点。部署里没有写，就用一个不存在的路径，
+# 服务便写不了任何别的地方，页面也会说这里不许冷备。
+BACKUP_DIR="$(read_env SFM_BACKUP_ROOT)"
+if [ -z "$BACKUP_DIR" ]; then
+  BACKUP_DIR="/srv/.sfm-no-backup-root"
+fi
 
 # The management directory is where the databases are.  Left out, it
 # sits inside the storage root -- which is the old way, and a bad one
@@ -85,6 +91,7 @@ sed \
   -e "s|{{ENV_FILE}}|$ENV_FILE|g" \
   -e "s|{{STORAGE_ROOT}}|$STORAGE_ROOT|g" \
   -e "s|{{MANAGER_DIR}}|$MANAGER_DIR|g" \
+  -e "s|{{BACKUP_ROOT}}|$BACKUP_DIR|g" \
   "$TEMPLATE" > "$TMP.raw"
 
 # The note that says "this is a template" is true of the template
@@ -111,5 +118,6 @@ echo "  用户: $USER_NAME"
 echo "  仓库: $REPO"
 echo "  存储根: $STORAGE_ROOT"
 echo "  管理目录: $MANAGER_DIR"
+echo "  冷备目录: $BACKUP_DIR"
 echo
 echo "  systemctl restart $UNIT_NAME 之后生效"

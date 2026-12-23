@@ -98,6 +98,14 @@ pub fn build(state: Arc<AppState>) -> Router {
             get(core::settings_index_skipped),
         )
         .route(
+            "/api/settings/cold_backup",
+            get(core::cold_backup_status).post(core::cold_backup_run),
+        )
+        .route(
+            "/api/settings/cold_backup/stop",
+            post(core::cold_backup_stop),
+        )
+        .route(
             "/api/settings/index_status",
             get(core::settings_index_stats),
         )

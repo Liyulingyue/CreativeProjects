@@ -17,6 +17,7 @@ fn state_at(root: PathBuf) -> Arc<AppState> {
     let cfg = Config {
         storage_root: root.clone(),
         data_dir: root.join(".simplefilemanager"),
+        backup_root: None,
         bind: String::new(),
         init_password: String::new(),
         allow_insecure_no_auth: true,

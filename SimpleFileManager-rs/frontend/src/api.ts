@@ -1,5 +1,5 @@
 import type {
-  AgentPlan, AppSettings, AutoIndexStatus,
+  AgentPlan, AppSettings, AutoIndexStatus, ColdBackupStatus,
   LLMProvider, LLMProviderCreate, LLMProviderUpdate,
   EmbeddingProvider, EmbeddingProviderCreate, EmbeddingProviderUpdate,
   PlanActionType,
@@ -298,6 +298,34 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<App
     } catch { /* the body was not JSON */ }
     throw new Error(detail);
   }
+  return res.json();
+}
+
+/** The state of the cold backup. */
+export async function fetchColdBackupStatus(): Promise<ColdBackupStatus> {
+  const res = await authFetch(`${API_BASE}/settings/cold_backup`);
+  if (!res.ok) throw await apiError(res, '读取冷备状态失败');
+  return res.json();
+}
+
+/** Start a cold backup. It runs in the background. */
+export async function runColdBackup(): Promise<ColdBackupStatus> {
+  const res = await authFetch(`${API_BASE}/settings/cold_backup`, { method: 'POST' });
+  if (!res.ok) {
+    let detail = '开始冷备失败';
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : detail;
+    } catch { /* the body was not JSON */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/** Stop the cold backup that is running. */
+export async function stopColdBackup(): Promise<ColdBackupStatus> {
+  const res = await authFetch(`${API_BASE}/settings/cold_backup/stop`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, '停止冷备失败');
   return res.json();
 }
 

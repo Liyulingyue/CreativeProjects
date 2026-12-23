@@ -74,7 +74,12 @@ TasksMax=256
 # 最需要有人能登录上去看到问题的时候。
 # 管理目录没有短横线：它在这台机器自己的盘上，第一次安装时还得
 # 靠 systemd 把它建出来。
-ReadWritePaths=-{{STORAGE_ROOT}} {{MANAGER_DIR}}
+#
+# 备份目录是冷备的去处：它也是一块会拔插的硬盘的挂载点，所以同样
+# 带短横线——盘拔了的时候，服务还是要能起来。
+# 部署里没有写 SFM_BACKUP_ROOT 时，这里放一个不存在的路径，
+# 服务就写不了备份目录，页面上也会说「这台机器不允许冷备」。
+ReadWritePaths=-{{STORAGE_ROOT}} {{MANAGER_DIR}} -{{BACKUP_ROOT}}
 
 StandardOutput=journal
 StandardError=journal

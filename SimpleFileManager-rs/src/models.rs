@@ -24,6 +24,51 @@ pub struct DirSize {
     pub size: u64,
 }
 
+/// What one cold backup did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupReport {
+    /// Files written to the target.
+    pub copied: u64,
+    /// How many bytes were written.
+    pub copied_bytes: u64,
+    /// Files that were already the same and were left alone.
+    pub skipped: u64,
+    /// Files and directories removed from the target.
+    pub deleted: u64,
+    /// How many things went wrong.
+    pub errors: u64,
+    /// What went wrong, in words.
+    pub message: String,
+}
+
+/// The state of the cold backup.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ColdBackupStatus {
+    /// Whether a cold backup directory has been set.
+    pub configured: bool,
+    /// Where the cold backup goes.
+    pub target: String,
+    /// The directory the deployment allows the cold backup to be in.
+    ///
+    /// Empty means the deployment does not allow a cold backup at all:
+    /// the service may not write anywhere outside the netdisk.
+    pub allowed_root: String,
+    /// Whether one is running right now.
+    pub running: bool,
+    /// What it is doing right now.
+    pub current: Option<String>,
+    /// When the last one ran.
+    pub last_run_at: Option<String>,
+    /// When the last one that worked ran.
+    pub last_success_at: Option<String>,
+    /// Whether the last one worked.
+    pub last_ok: Option<bool>,
+    /// What the last one said.
+    pub last_message: String,
+    /// What the last one did.
+    pub last_report: Option<BackupReport>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct BrowseResult {
     pub current_path: String,
@@ -280,6 +325,18 @@ pub struct Settings {
     /// put into the search index.  A folder of archives or a pile of
     /// large binaries is not worth reading again on every scan.
     pub index_exclude_dirs: Vec<String>,
+    /// Where the cold backup goes.
+    ///
+    /// It has to be a directory on another disk, inside the one the
+    /// deployment allows, and outside the netdisk itself.
+    pub cold_backup_path: String,
+    /// Whether the cold backup runs by itself.
+    pub cold_backup_enabled: bool,
+    /// How many days between two cold backups.
+    ///
+    /// Zero means the cold backup only happens when somebody asks
+    /// for it.
+    pub cold_backup_interval_days: u64,
 }
 
 impl Default for Settings {
@@ -304,6 +361,9 @@ impl Default for Settings {
             digest_max_tokens: 4096,
             thinking_enabled: false,
             index_exclude_dirs: Vec::new(),
+            cold_backup_path: String::new(),
+            cold_backup_enabled: false,
+            cold_backup_interval_days: 30,
             key_sandbox_enabled: false,
         }
     }

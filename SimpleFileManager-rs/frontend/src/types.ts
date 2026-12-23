@@ -171,6 +171,41 @@ export interface AppSettings {
    * switch for it in the interface.
    */
   thinking_enabled: boolean;
+  /**
+   * 冷备目录：网盘被复制到哪块盘上。
+   *
+   * 只能在部署允许的目录下面（备份盘的挂载点），不能在网盘里面，
+   * 也不能在管理目录里面。
+   */
+  cold_backup_path: string;
+  /** 冷备是否自己按间隔跑。 */
+  cold_backup_enabled: boolean;
+  /** 两次冷备之间隔多少天。0 = 只在有人点的时候才做。 */
+  cold_backup_interval_days: number;
+}
+
+/** What one cold backup did. */
+export interface BackupReport {
+  copied: number;
+  copied_bytes: number;
+  skipped: number;
+  deleted: number;
+  errors: number;
+  message: string;
+}
+
+/** The state of the cold backup. */
+export interface ColdBackupStatus {
+  configured: boolean;
+  target: string;
+  allowed_root: string;
+  running: boolean;
+  current: string | null;
+  last_run_at: string | null;
+  last_success_at: string | null;
+  last_ok: boolean | null;
+  last_message: string;
+  last_report: BackupReport | null;
 }
 
 export interface AutoIndexStatus {

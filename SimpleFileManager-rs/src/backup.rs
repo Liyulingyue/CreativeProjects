@@ -1,0 +1,996 @@
+//! The cold backup: a copy of the netdisk on another disk.
+//!
+//! A cold backup is the same files, the same names and the same times,
+//! on a disk that is not the disk the netdisk lives on.  It is made
+//! now and then -- every few weeks, or by hand -- so that a disk that
+//! dies takes nothing with it.
+//!
+//! Three things are worth keeping, and they are three places:
+//!
+//! - the files the users put in the netdisk (the storage root);
+//! - the service's own bookkeeping (the manager directory: the
+//!   accounts, the settings, the index);
+//! - and the rest -- the trash, the old versions -- which live inside
+//!   the storage root and so come along with it.  There is nothing
+//!   else to copy.
+//!
+//! The copy is incremental: a file whose size and time already match
+//! is left alone.  The target is a mirror: what is not in the source
+//! any more is removed from the target, so that the two agree.
+//!
+//! Three things keep the mirror from eating things it should not:
+//!
+//! - the target is a directory of its own, and only the two
+//!   subdirectories this service creates inside it are ever deleted
+//!   from; nothing else in the target is touched;
+//! - nothing is deleted unless the source was read from end to end
+//!   without a single error -- half a tree is not a mirror;
+//! - and the target cannot be inside the source, nor the source
+//!   inside the target, which is what would make the copy eat itself.
+
+use crate::models::{BackupReport, ColdBackupStatus};
+use crate::state::AppState;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The file that says "this directory is a cold backup of a netdisk".
+const MARKER: &str = ".sfm-cold-backup";
+/// The version of the layout the marker describes.
+const MARKER_VERSION: u32 = 1;
+/// How far the times of two files may differ and still count as equal.
+///
+/// exFAT keeps the time of a file to the second and rounds it down to
+/// an even one, so a file copied there and back is never quite the
+/// same age as it was.  Without this slack every file would look
+/// changed and every run would copy the whole netdisk again.
+const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
+
+/// What the service remembers between two runs.
+///
+/// It is written next to the databases, so that a restart does not
+/// make the service forget that it backed up a week ago and start
+/// over with a hundred gigabytes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupRecord {
+    /// When the last attempt was.
+    #[serde(default)]
+    pub last_run_epoch: i64,
+    /// When the last attempt that worked was.
+    #[serde(default)]
+    pub last_success_epoch: i64,
+    #[serde(default)]
+    pub last_ok: bool,
+    #[serde(default)]
+    pub last_message: String,
+    #[serde(default)]
+    pub last_report: Option<BackupReport>,
+}
+
+/// The marker file's contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Marker {
+    version: u32,
+    created_at: i64,
+    sources: Vec<String>,
+}
+
+/// One thing that is copied, and where it lands.
+struct Source {
+    /// What the label in the interface says this is.
+    label: &'static str,
+    /// Where the files are now.
+    from: PathBuf,
+    /// Where they go.
+    to: PathBuf,
+}
+
+/// The mirror of one tree.
+struct Mirror<'a> {
+    report: BackupReport,
+    /// The paths of the source, relative to its root.  What is in the
+    /// target and not in here is not in the source any more.
+    seen: HashSet<PathBuf>,
+    /// The first few errors, so that a failure can be said out loud
+    /// instead of only counted.
+    errors: Vec<String>,
+    /// Whether the source was read from end to end.  A tree that was
+    /// not read to the end is not mirrored, it is only added to.
+    complete: bool,
+    cancel: &'a AtomicBool,
+    state: &'a crate::backup::BackupState,
+}
+
+impl<'a> Mirror<'a> {
+    fn new(state: &'a crate::backup::BackupState, cancel: &'a AtomicBool) -> Self {
+        Self {
+            report: BackupReport::default(),
+            seen: HashSet::new(),
+            errors: Vec::new(),
+            complete: true,
+            cancel,
+            state,
+        }
+    }
+
+    fn note_error(&mut self, message: String) {
+        self.report.errors += 1;
+        if self.errors.len() < 10 {
+            self.errors.push(message);
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Copy one tree into the target, and make the target agree with
+    /// it.
+    fn run(
+        &mut self,
+        source: &Source,
+        // `skip`: the files the source walk should not touch -- the
+        // databases are snapshotted instead of copied.
+        // `allow_delete`: whether the target may be cleaned up.  Only
+        // a target that is known to be a cold backup of this service
+        // is cleaned.
+        skip: &dyn Fn(&Path) -> bool,
+        allow_delete: bool,
+    ) {
+        if !source.from.is_dir() {
+            self.note_error(format!(
+                "{}：{} 不在（盘是不是没插上？）",
+                source.label,
+                source.from.display()
+            ));
+            self.complete = false;
+            return;
+        }
+        if let Err(e) = std::fs::create_dir_all(&source.to) {
+            self.note_error(format!("建不了 {}：{e}", source.to.display()));
+            self.complete = false;
+            return;
+        }
+        self.seen.clear();
+        self.copy_tree(&source.from, &source.to, skip);
+        if !self.complete {
+            // The source was not read to the end, so what is in the
+            // target may well be right.  Nothing is deleted.
+            self.state.set_current(Some(format!(
+                "{}：源目录没读完，这一轮不删任何东西",
+                source.label
+            )));
+            return;
+        }
+        if allow_delete {
+            self.prune(&source.to);
+        }
+    }
+
+    /// Copy the files, and remember which ones there are.
+    ///
+    /// The paths that are remembered are the ones relative to the root
+    /// of the tree: that is what says whether a file in the target
+    /// still has a file in the source.
+    fn copy_tree(&mut self, from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) {
+        let mut stack: Vec<(PathBuf, PathBuf, PathBuf)> =
+            vec![(from.to_path_buf(), to.to_path_buf(), PathBuf::new())];
+        while let Some((from_dir, to_dir, rel_dir)) = stack.pop() {
+            if self.cancelled() {
+                self.complete = false;
+                return;
+            }
+            let entries = match std::fs::read_dir(&from_dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    self.note_error(format!("读不了 {}：{e}", from_dir.display()));
+                    self.complete = false;
+                    continue;
+                }
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else { continue };
+                let name = entry.file_name();
+                let target = to_dir.join(&name);
+                let rel = rel_dir.join(&name);
+                if kind.is_dir() {
+                    if skip(&path) {
+                        continue;
+                    }
+                    self.seen.insert(rel.clone());
+                    if let Err(e) = std::fs::create_dir_all(&target) {
+                        self.note_error(format!("建不了 {}：{e}", target.display()));
+                        self.complete = false;
+                        continue;
+                    }
+                    stack.push((path, target, rel));
+                } else if kind.is_file() {
+                    if skip(&path) {
+                        continue;
+                    }
+                    self.seen.insert(rel);
+                    let meta = match entry.metadata() {
+                        Ok(meta) => meta,
+                        Err(e) => {
+                            self.note_error(format!("读不了 {}：{e}", path.display()));
+                            self.complete = false;
+                            continue;
+                        }
+                    };
+                    if !needs_copy(&meta, &target) {
+                        self.report.skipped += 1;
+                        continue;
+                    }
+                    self.state.set_current(Some(path.display().to_string()));
+                    match copy_file(&path, &target) {
+                        Ok(bytes) => {
+                            self.report.copied += 1;
+                            self.report.copied_bytes += bytes;
+                        }
+                        Err(e) => {
+                            self.note_error(e);
+                            self.complete = false;
+                        }
+                    }
+                }
+            }
+        }
+        self.state.set_current(None);
+    }
+
+    /// Remove from the target what is not in the source any more.
+    fn prune(&mut self, to: &Path) {
+        let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        collect_entries(to, Path::new(""), &mut files, &mut dirs);
+        for (file, rel) in files {
+            if self.seen.contains(&rel) {
+                continue;
+            }
+            match std::fs::remove_file(&file) {
+                Ok(()) => self.report.deleted += 1,
+                Err(e) => self.note_error(format!("删不掉 {}：{e}", file.display())),
+            }
+        }
+        // The directories that are left are the ones the source still
+        // has; the ones that are not are removed whole.
+        for (dir, rel) in dirs.into_iter().rev() {
+            if self.seen.contains(&rel) {
+                continue;
+            }
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => self.report.deleted += 1,
+                Err(e) => self.note_error(format!("删不掉 {}：{e}", dir.display())),
+            }
+        }
+    }
+}
+
+/// Everything under a directory, so that the ones the source does not
+/// have can be found.  The path that comes back is the one relative
+/// to the root of the tree.
+fn collect_entries(
+    dir: &Path,
+    rel: &Path,
+    files: &mut Vec<(PathBuf, PathBuf)>,
+    dirs: &mut Vec<(PathBuf, PathBuf)>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        let name = entry.file_name();
+        let rel = rel.join(&name);
+        if kind.is_dir() {
+            dirs.push((path.clone(), rel.clone()));
+            collect_entries(&path, &rel, files, dirs);
+        } else {
+            files.push((path, rel));
+        }
+    }
+}
+
+/// Whether the file in the target has to be written again.
+///
+/// The same size and (about) the same time means the same file: this
+/// is the same rule rsync uses.
+fn needs_copy(src: &std::fs::Metadata, dst: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(dst) else {
+        return true;
+    };
+    if meta.len() != src.len() {
+        return true;
+    }
+    match (src.modified(), meta.modified()) {
+        (Ok(a), Ok(b)) => match (a.duration_since(UNIX_EPOCH), b.duration_since(UNIX_EPOCH)) {
+            (Ok(x), Ok(y)) => x.abs_diff(y) > MTIME_TOLERANCE,
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+/// Copy a file, and keep its time.
+///
+/// The copy goes to a temporary name first and is then moved into
+/// place, so that a backup that is interrupted halfway leaves the
+/// old file alone instead of a half-written one.
+fn copy_file(src: &Path, dst: &Path) -> Result<u64, String> {
+    if let Some(parent) = dst.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = temporary_path(dst);
+    let _ = std::fs::remove_file(&tmp);
+    let bytes = std::fs::copy(src, &tmp)
+        .map_err(|e| format!("复制 {} 失败：{e}", src.display()))?;
+    keep_the_time(src, &tmp);
+    std::fs::rename(&tmp, dst).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写不到 {}：{e}", dst.display())
+    })?;
+    Ok(bytes)
+}
+
+/// Give the copy the time of the original.
+///
+/// Without this the next run would see a different time and copy the
+/// same file again, forever.
+fn keep_the_time(src: &Path, dst: &Path) {
+    let Ok(meta) = std::fs::metadata(src) else {
+        return;
+    };
+    let Ok(modified) = meta.modified() else {
+        return;
+    };
+    if let Ok(file) = std::fs::File::options().write(true).open(dst) {
+        let _ = file.set_times(std::fs::FileTimes::new().set_modified(modified));
+    }
+}
+
+/// The name a file has while it is being written.
+fn temporary_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    path.with_file_name(format!(".{name}.sfm-tmp"))
+}
+
+/// A snapshot of a SQLite database.
+///
+/// A database that is being written cannot be copied as a file: what
+/// comes out is half of one.  The backup interface takes a consistent
+/// snapshot instead, page by page, without stopping the service.
+fn snapshot_db(src: &Path, dst: &Path) -> Result<u64, String> {
+    if !src.exists() {
+        return Ok(0);
+    }
+    let tmp = temporary_path(dst);
+    let _ = std::fs::remove_file(&tmp);
+    {
+        // Read-write, not read-only: a database in WAL mode needs to
+        // be able to open its own log file to read it.
+        let source = rusqlite::Connection::open_with_flags(
+            src,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .map_err(|e| format!("打开 {} 失败：{e}", src.display()))?;
+        let mut target = rusqlite::Connection::open(&tmp)
+            .map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+        let backup = rusqlite::backup::Backup::new(&source, &mut target)
+            .map_err(|e| format!("快照 {} 失败：{e}", src.display()))?;
+        backup
+            .run_to_completion(256, Duration::from_millis(0), None)
+            .map_err(|e| format!("快照 {} 失败：{e}", src.display()))?;
+    }
+    let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    std::fs::rename(&tmp, dst).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写不到 {}：{e}", dst.display())
+    })?;
+    Ok(size)
+}
+
+/// A path as the system sees it: no `.` and no `..`, and no symbolic
+/// links on the way.
+///
+/// A path that does not exist yet is put together from the deepest
+/// part that does exist, so that both sides of a comparison look the
+/// same.
+fn real_path(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
+            break;
+        };
+        let Some(name) = current.file_name().map(|n| n.to_os_string()) else {
+            break;
+        };
+        tail.push(name);
+        current = parent;
+        if let Ok(real) = std::fs::canonicalize(&current) {
+            let mut out = real;
+            for name in tail.iter().rev() {
+                out.push(name);
+            }
+            return out;
+        }
+    }
+    path.to_path_buf()
+}
+
+/// The target and the sources may not be inside one another.
+///
+/// A target inside a source would copy itself, forever; a source
+/// inside the target would be deleted by the mirror.
+fn check_layout(target: &Path, sources: &[PathBuf]) -> Result<(), String> {
+    let target = real_path(target);
+    for src in sources {
+        let src_real = real_path(src);
+        if target.starts_with(&src_real) {
+            return Err(format!(
+                "冷备目录不能放在被备份的目录里面：{}",
+                src_real.display()
+            ));
+        }
+        if src_real.starts_with(&target) {
+            return Err(format!(
+                "被备份的目录不能放在冷备目录里面：{}",
+                src_real.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What the manager directory does not copy.
+///
+/// The databases are snapshotted instead of copied -- a database that
+/// is being written cannot be copied as a file -- and the temporary
+/// files of an upload are not worth keeping.
+fn is_manager_skipped(path: &Path, databases: &[String]) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name == "tmp" {
+        return true;
+    }
+    databases.iter().any(|db| {
+        name == db.as_str() || name == format!("{db}-wal") || name == format!("{db}-shm")
+    })
+}
+
+/// Make the cold backup.
+///
+/// It either finishes or says why it could not; it never leaves the
+/// service in a worse state than it found it.
+pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
+    let target = target.to_path_buf();
+    if target.as_os_str().is_empty() {
+        return Err("还没有设置冷备目录".into());
+    }
+    if !target.is_absolute() {
+        return Err(format!("冷备目录要写绝对路径：{}", target.display()));
+    }
+    // The deployment says where the service may write outside the
+    // netdisk.  The page can only pick a directory inside that one,
+    // and this is the same rule said again where it is acted on.
+    match &state.cfg.backup_root {
+        Some(root) => {
+            if !real_path(&target).starts_with(real_path(root)) {
+                return Err(format!("冷备目录只能在 {} 下面", root.display()));
+            }
+        }
+        None => return Err("这台机器没有允许冷备的目录".into()),
+    }
+    if !target.is_dir() {
+        return Err(format!(
+            "冷备目录不在：{}（目标盘是不是没插上？）",
+            target.display()
+        ));
+    }
+
+    // The target cannot be the source, or inside it: the copy would
+    // then copy itself, forever.  And the source cannot be inside the
+    // target, or the mirror would delete the source.
+    let target_real = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+    let sources = [
+        state.cfg.storage_root.clone(),
+        state.cfg.data_dir.clone(),
+    ];
+
+    // The target has to be on another disk.  A directory that is a
+    // mount point is still there when the disk is unplugged -- what
+    // is under it is then the system disk.  Writing there would look
+    // like a backup and be nothing of the kind.
+    if let (Some(target_fs), Some(system_fs)) = (
+        crate::storage::filesystem_id(&target_real),
+        crate::storage::filesystem_id(Path::new("/")),
+    ) {
+        if target_fs == system_fs {
+            return Err("目标盘没插上：这个目录现在还在系统盘上".into());
+        }
+    }
+
+    check_layout(&target_real, &sources)?;
+
+    // The marker says that this directory belongs to the cold backup.
+    // A target that has a marker of another version is not touched.
+    let marker_path = target.join(MARKER);
+    let mut known_target = false;
+    if marker_path.exists() {
+        let text = std::fs::read_to_string(&marker_path).unwrap_or_default();
+        match serde_json::from_str::<Marker>(&text) {
+            Ok(marker) if marker.version == MARKER_VERSION => known_target = true,
+            Ok(marker) => {
+                return Err(format!(
+                    "目标目录里的冷备是版本 {} 写的，这个服务只认版本 {}：先把它删掉，或者换个目录",
+                    marker.version, MARKER_VERSION
+                ))
+            }
+            Err(_) => {
+                return Err(
+                    "目标目录里的冷备标记读不出来：先把它删掉，或者换个目录".into(),
+                )
+            }
+        }
+    } else {
+        let marker = Marker {
+            version: MARKER_VERSION,
+            created_at: now_secs(),
+            sources: sources
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+        };
+        let text = serde_json::to_string_pretty(&marker).unwrap_or_default();
+        if let Err(e) = std::fs::write(&marker_path, text) {
+            return Err(format!("写不了 {}：{e}", marker_path.display()));
+        }
+    }
+
+    let plan = vec![
+        Source {
+            label: "网盘文件",
+            from: state.cfg.storage_root.clone(),
+            to: target.join("netdisk"),
+        },
+        Source {
+            label: "管理数据",
+            from: state.cfg.data_dir.clone(),
+            to: target.join("manager"),
+        },
+    ];
+
+    // The databases are snapshotted, not copied, so the walk leaves
+    // them alone.
+    let databases: Vec<String> = [
+        state.cfg.app_db(),
+        state.cfg.search_db(),
+        state.cfg.index_db(),
+    ]
+    .iter()
+    .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
+    .collect();
+
+    let cancel = state.backup.cancel_flag();
+    let mut mirror = Mirror::new(&state.backup, &cancel);
+    for source in &plan {
+        if mirror.cancelled() {
+            return Err("冷备被取消了".into());
+        }
+        let is_manager = source.label == "管理数据";
+        let skip = |path: &Path| is_manager && is_manager_skipped(path, &databases);
+        mirror.run(source, &skip, known_target);
+    }
+
+    // The databases are written after the tree, so that a snapshot is
+    // never half-written and never deleted by the mirror.
+    let manager_dst = target.join("manager");
+    for db in [
+        state.cfg.app_db(),
+        state.cfg.search_db(),
+        state.cfg.index_db(),
+    ] {
+        let Some(name) = db.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let dst = manager_dst.join(name);
+        match snapshot_db(&db, &dst) {
+            Ok(bytes) => {
+                mirror.report.copied += 1;
+                mirror.report.copied_bytes += bytes;
+            }
+            Err(e) => mirror.note_error(e),
+        }
+    }
+
+    let mut report = mirror.report;
+    if !mirror.errors.is_empty() {
+        report.message = mirror.errors.join("；");
+    }
+    Ok(report)
+}
+
+/// Start the cold backup, if it is not already running.
+///
+/// The copy takes a long time -- it is a hundred gigabytes on a slow
+/// disk -- so it runs in the background and the page watches it.
+pub fn start(state: Arc<AppState>) -> Result<(), String> {
+    let settings = state.settings.get();
+    let target = settings.cold_backup_path.trim().to_string();
+    if target.is_empty() {
+        return Err("还没有设置冷备目录".into());
+    }
+    if !state.backup.begin() {
+        return Err("已经有一份冷备在跑了".into());
+    }
+    let state2 = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = PathBuf::from(&target);
+        match run(&state2, &path) {
+            Ok(report) => {
+                let message = if report.errors > 0 {
+                    format!(
+                        "复制了 {} 个文件，有 {} 处出错：{}",
+                        report.copied,
+                        report.errors,
+                        report.message
+                    )
+                } else {
+                    format!(
+                        "复制了 {} 个文件，{} 个没动，删了 {} 个",
+                        report.copied, report.skipped, report.deleted
+                    )
+                };
+                let ok = report.errors == 0;
+                state2.backup.finish(ok, message, Some(report));
+            }
+            Err(e) => {
+                tracing::warn!("冷备没有做成：{e}");
+                state2.backup.finish(false, e.clone(), None);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Ask the cold backup that is running to stop.
+///
+/// The files that were already copied stay copied; the rest is
+/// picked up next time.
+pub fn stop(state: &AppState) {
+    state.backup.cancel.store(true, Ordering::Relaxed);
+}
+
+/// The state of the cold backup, and the record of the last run.
+pub struct BackupState {
+    pub running: std::sync::atomic::AtomicBool,
+    pub cancel: AtomicBool,
+    pub status: Mutex<ColdBackupStatus>,
+    path: PathBuf,
+}
+
+impl BackupState {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join("cold-backup.json");
+        let record: BackupRecord = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let status = ColdBackupStatus {
+            configured: false,
+            target: String::new(),
+            running: false,
+            current: None,
+            last_run_at: human_time(record.last_run_epoch),
+            last_success_at: human_time(record.last_success_epoch),
+            last_ok: Some(record.last_ok),
+            last_message: record.last_message,
+            last_report: record.last_report,
+            allowed_root: String::new(),
+        };
+        Self {
+            running: std::sync::atomic::AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            status: Mutex::new(status),
+            path,
+        }
+    }
+
+    /// What the last run was, read from the record on disk.
+    pub fn record(&self) -> BackupRecord {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// The flag the walk looks at.
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
+    /// Take the turn, if it is free.
+    pub fn begin(&self) -> bool {
+        self.running
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
+    pub fn finish(&self, ok: bool, message: String, report: Option<BackupReport>) {
+        self.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.store(false, Ordering::Relaxed);
+        let now = now_secs();
+        let mut status = self.status.lock();
+        status.running = false;
+        status.current = None;
+        status.last_run_at = human_time(now);
+        status.last_ok = Some(ok);
+        status.last_message = message;
+        status.last_report = report;
+        let record = BackupRecord {
+            last_run_epoch: now,
+            last_success_epoch: if ok { now } else { self.record().last_success_epoch },
+            last_ok: ok,
+            last_message: status.last_message.clone(),
+            last_report: status.last_report.clone(),
+        };
+        if ok {
+            status.last_success_at = human_time(now);
+        }
+        drop(status);
+        if let Ok(text) = serde_json::to_string_pretty(&record) {
+            let _ = std::fs::write(&self.path, text);
+        }
+    }
+
+    pub fn set_current(&self, current: Option<String>) {
+        self.status.lock().current = current;
+    }
+
+    /// The status, with what the settings say filled in.
+    pub fn describe(&self, state: &AppState) -> ColdBackupStatus {
+        let settings = state.settings.get();
+        let mut status = self.status.lock().clone();
+        status.running = self.running.load(std::sync::atomic::Ordering::SeqCst);
+        status.configured = !settings.cold_backup_path.trim().is_empty();
+        status.target = settings.cold_backup_path.trim().to_string();
+        status.allowed_root = state
+            .cfg
+            .backup_root
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        status
+    }
+}
+
+/// The time as a person reads it.
+pub fn human_time(epoch: i64) -> Option<String> {
+    if epoch <= 0 {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(epoch, 0).map(|t| {
+        t.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sfm-backup-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_the_same_is_not_copied_again() {
+        let dir = scratch("same");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("a.txt"), "hello");
+        fs::create_dir_all(&dst).unwrap();
+        write(&dst.join("a.txt"), "hello");
+
+        // The times have to match for the file to be left alone.
+        let meta = fs::metadata(&src.join("a.txt")).unwrap();
+        let file = fs::File::options().write(true).open(dst.join("a.txt")).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(meta.modified().unwrap()))
+            .unwrap();
+
+        assert!(!needs_copy(&meta, &dst.join("a.txt")));
+        assert!(needs_copy(&meta, &dst.join("missing.txt")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_different_is_copied_again() {
+        let dir = scratch("different");
+        let src = dir.join("a.txt");
+        let dst = dir.join("b.txt");
+        write(&src, "hello");
+        write(&dst, "hello there");
+        let meta = fs::metadata(&src).unwrap();
+        assert!(needs_copy(&meta, &dst));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_time_of_the_original_is_kept() {
+        let dir = scratch("time");
+        let src = dir.join("a.txt");
+        let dst = dir.join("b.txt");
+        write(&src, "hello");
+        let meta = fs::metadata(&src).unwrap();
+        copy_file(&src, &dst).unwrap();
+        let copied = fs::metadata(&dst).unwrap();
+        assert_eq!(copied.len(), meta.len());
+        let a = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+        let b = copied.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+        assert!(a.abs_diff(b) <= MTIME_TOLERANCE);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mirror_removes_what_the_source_does_not_have() {
+        let dir = scratch("prune");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("keep.txt"), "keep");
+        write(&dst.join("keep.txt"), "keep");
+        write(&dst.join("gone.txt"), "gone");
+
+        let cancel = AtomicBool::new(false);
+        let state = crate::backup::BackupState::load(&dir.join("state"));
+        let mut mirror = Mirror::new(&state, &cancel);
+        mirror.run(
+            &Source {
+                label: "网盘文件",
+                from: src.clone(),
+                to: dst.clone(),
+            },
+            &|_| false,
+            true,
+        );
+
+        assert!(dst.join("keep.txt").exists());
+        assert!(!dst.join("gone.txt").exists());
+        assert_eq!(mirror.report.deleted, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_second_run_copies_nothing() {
+        let dir = scratch("twice");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("a.txt"), "hello");
+        write(&src.join("sub").join("b.txt"), "world");
+
+        let cancel = AtomicBool::new(false);
+        let state = crate::backup::BackupState::load(&dir.join("state"));
+        let source = Source {
+            label: "网盘文件",
+            from: src.clone(),
+            to: dst.clone(),
+        };
+
+        let mut first = Mirror::new(&state, &cancel);
+        first.run(&source, &|_| false, true);
+        assert_eq!(first.report.copied, 2);
+        assert_eq!(first.report.skipped, 0);
+
+        let mut second = Mirror::new(&state, &cancel);
+        second.run(&source, &|_| false, true);
+        assert_eq!(second.report.copied, 0, "the same files are copied again");
+        assert_eq!(second.report.skipped, 2);
+        assert!(dst.join("sub").join("b.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_target_may_not_be_inside_the_source() {
+        let dir = scratch("layout");
+        let src = dir.join("src");
+        fs::create_dir_all(src.join("inside")).unwrap();
+        let sources = vec![src.clone()];
+        assert!(check_layout(&src.join("inside"), &sources).is_err());
+        assert!(check_layout(&src.join("inside").join("deeper"), &sources).is_err());
+        assert!(check_layout(&dir.join("target"), &sources).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_source_may_not_be_inside_the_target() {
+        let dir = scratch("layout2");
+        let target = dir.join("target");
+        let src = target.join("netdisk");
+        fs::create_dir_all(&src).unwrap();
+        let sources = vec![src.clone()];
+        assert!(check_layout(&target, &sources).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_is_snapshotted_and_can_be_read_back() {
+        let dir = scratch("sqlite");
+        let src = dir.join("app.db");
+        {
+            let conn = rusqlite::Connection::open(&src).unwrap();
+            conn.execute("CREATE TABLE t (a TEXT)", []).unwrap();
+            conn.execute("INSERT INTO t VALUES ('x')", []).unwrap();
+        }
+        let dst = dir.join("copy.db");
+        snapshot_db(&src, &dst).unwrap();
+        let conn = rusqlite::Connection::open(&dst).unwrap();
+        let value: String = conn
+            .query_row("SELECT a FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "x");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mirror_that_is_not_allowed_to_delete_leaves_the_extra_alone() {
+        let dir = scratch("nodrop");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("keep.txt"), "keep");
+        write(&dst.join("other.txt"), "other");
+
+        let cancel = AtomicBool::new(false);
+        let state = crate::backup::BackupState::load(&dir.join("state"));
+        let mut mirror = Mirror::new(&state, &cancel);
+        mirror.run(
+            &Source {
+                label: "网盘文件",
+                from: src.clone(),
+                to: dst.clone(),
+            },
+            &|_| false,
+            false,
+        );
+
+        assert!(dst.join("other.txt").exists());
+        assert_eq!(mirror.report.deleted, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

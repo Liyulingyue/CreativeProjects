@@ -70,6 +70,8 @@ pub struct AppState {
     pub index_db: Db,
     pub auth: AuthService,
     pub settings: SettingsStore,
+    /// The cold backup: what it is doing, and when it last ran.
+    pub backup: crate::backup::BackupState,
     pub http: reqwest::Client,
     pub dir_sizes: Mutex<HashMap<PathBuf, (u64, Instant)>>,
     /// Only one walk of the tree at a time.
@@ -93,13 +95,20 @@ impl AppState {
             cfg.init_password.clone(),
             cfg.allow_insecure_no_auth,
         )?;
-        let settings = SettingsStore::load(cfg.settings_file(), &cfg.storage_root, &cfg.data_dir);
+        let settings = SettingsStore::load(
+            cfg.settings_file(),
+            &cfg.storage_root,
+            &cfg.data_dir,
+            cfg.backup_root.clone(),
+        );
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(60))
             .build()?;
+
+        let backup = crate::backup::BackupState::load(&cfg.data_dir);
 
         std::fs::create_dir_all(cfg.thumbnails_dir())?;
         // The uploads directory lives in the storage root, and the
@@ -123,6 +132,7 @@ impl AppState {
             index_db,
             auth,
             settings,
+            backup,
             http,
             dir_sizes: Mutex::new(HashMap::new()),
             size_lock: Mutex::new(()),
@@ -384,6 +394,7 @@ mod tests {
         let mut cfg = Config {
             storage_root: root.clone(),
             data_dir: root.join(".simplefilemanager"),
+            backup_root: None,
             bind: String::new(),
             init_password: String::new(),
             allow_insecure_no_auth: true,

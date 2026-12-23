@@ -1,6 +1,7 @@
 mod ai;
 mod audit;
 mod auth;
+mod backup;
 mod config;
 mod db;
 mod doc_extract;
@@ -87,6 +88,42 @@ fn start_background(state: Arc<state::AppState>) {
                 let days = state.settings.get().trash_retention_days;
                 if days > 0 {
                     let _ = trash::purge_expired(&state, days);
+                }
+            }
+        });
+    }
+
+    // The cold backup: every few weeks, the netdisk is copied to
+    // another disk.  The interval is re-read each tick, so a change
+    // takes effect without a restart.
+    //
+    // A failed run is not waited out for a whole interval: the disk
+    // may simply have been unplugged, and the next chance to copy is
+    // worth taking.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                let settings = state.settings.get();
+                if !settings.cold_backup_enabled {
+                    continue;
+                }
+                if settings.cold_backup_path.trim().is_empty() {
+                    continue;
+                }
+                let record = state.backup.record();
+                let now = util::now_secs();
+                let interval = settings.cold_backup_interval_days.max(1) as i64 * 86_400;
+                if record.last_success_epoch > 0 && now - record.last_success_epoch < interval {
+                    continue;
+                }
+                // Do not try again and again within the same hour.
+                if record.last_run_epoch > 0 && now - record.last_run_epoch < 6 * 3600 {
+                    continue;
+                }
+                if let Err(e) = backup::start(state.clone()) {
+                    tracing::info!("这次没冷备：{e}");
                 }
             }
         });

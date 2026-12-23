@@ -5,17 +5,19 @@ import type { AppSettings } from '../../types';
 import { Icon } from '../ui/Icon';
 import { ModelsSection } from './ModelsSection';
 import { IndexSection } from './IndexSection';
+import { ColdBackupSection } from './ColdBackupSection';
 import { UsersSection } from './UsersSection';
 import { SecuritySection } from './SecuritySection';
 import { InfoSection } from './InfoSection';
 import { AuditSection } from './AuditSection';
 import type { ProbeResult } from './shared';
 
-type TabId = 'models' | 'index' | 'users' | 'security' | 'info' | 'audit';
+type TabId = 'models' | 'index' | 'backup' | 'users' | 'security' | 'info' | 'audit';
 
 const TABS: { id: TabId; label: string; icon: string; adminOnly: boolean }[] = [
   { id: 'models', label: '模型服务', icon: 'bot', adminOnly: true },
   { id: 'index', label: '索引与自动化', icon: 'database', adminOnly: true },
+  { id: 'backup', label: '冷备', icon: 'archive', adminOnly: true },
   { id: 'users', label: '用户与权限', icon: 'shield', adminOnly: true },
   { id: 'security', label: '安全', icon: 'key', adminOnly: false },
   { id: 'info', label: '信息', icon: 'info', adminOnly: true },
@@ -161,6 +163,13 @@ export function SettingsPage() {
           )}
           {activeTab === 'index' && isAdmin === true && (
             <IndexSection settings={settings} set={set} />
+          )}
+          {activeTab === 'backup' && isAdmin === true && (
+            <ColdBackupSection
+              settings={settings}
+              set={set}
+              savedPath={initialSettingsRef.current?.cold_backup_path ?? ''}
+            />
           )}
           {activeTab === 'users' && isAdmin === true && (
             <UsersSection />
