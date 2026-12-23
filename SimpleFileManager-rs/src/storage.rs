@@ -74,6 +74,66 @@ pub fn device_of(_path: &Path) -> Option<u64> {
     Some(0)
 }
 
+/// The filesystem's own name: its UUID, when it has one.
+///
+/// The device number changes when the machine is rebooted and the
+/// drives come up in another order -- which is exactly what happens to
+/// a drive in a USB box.  The UUID does not: it belongs to the disk
+/// itself, and it says the same thing whether the disk is /dev/sda
+/// today or /dev/sdb tomorrow.
+///
+/// When the filesystem has no UUID -- a tmpfs, or something that was
+/// made by hand -- the device number is used instead, which is worse
+/// but better than nothing.
+#[cfg(unix)]
+pub fn filesystem_id(path: &Path) -> Option<String> {
+    if let Some(uuid) = uuid_of(path) {
+        return Some(uuid);
+    }
+    device_of(path).map(|d| d.to_string())
+}
+
+#[cfg(not(unix))]
+pub fn filesystem_id(_path: &Path) -> Option<String> {
+    Some("0".to_string())
+}
+
+/// The UUID of the filesystem the path is on.
+///
+/// It is found by looking at what `/proc/mounts` says the path is on,
+/// and then at what `/dev/disk/by-uuid` calls that device.
+#[cfg(unix)]
+fn uuid_of(path: &Path) -> Option<String> {
+    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let (device, mount) = match (parts.next(), parts.next()) {
+            (Some(a), Some(b)) => (a, b),
+            _ => continue,
+        };
+        let mount = unescape_octal(mount);
+        let mount_path = Path::new(&mount);
+        if !path.starts_with(mount_path) {
+            continue;
+        }
+        let depth = mount_path.components().count();
+        if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+            best = Some((depth, device.to_string()));
+        }
+    }
+    let (_, device) = best?;
+    let device = Path::new(&device);
+    let entries = std::fs::read_dir("/dev/disk/by-uuid").ok()?;
+    for entry in entries.flatten() {
+        let target = std::fs::read_link(entry.path()).ok()?;
+        if target == device {
+            return Some(entry.file_name().to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
 /// The filesystem the path is on, as it is written in `/proc/mounts`.
 pub fn filesystem_of(path: &Path) -> Option<String> {
     let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
@@ -143,7 +203,7 @@ pub fn keeps_permissions(state: &AppState) -> bool {
 
 /// Where the device of the storage root is written down.
 fn record_file(state: &AppState) -> std::path::PathBuf {
-    state.cfg.data_dir.join("storage-device")
+    state.cfg.data_dir.join("storage-filesystem")
 }
 
 /// What was written down about the storage root: the device it was on,
@@ -154,7 +214,8 @@ fn record_file(state: &AppState) -> std::path::PathBuf {
 /// old answer is not the right answer any more.
 #[cfg(unix)]
 pub struct Recorded {
-    pub device: u64,
+    /// The filesystem's UUID, or its device number when it has none.
+    pub id: String,
     pub path: String,
 }
 
@@ -162,20 +223,20 @@ pub struct Recorded {
 #[cfg(unix)]
 fn recorded(state: &AppState) -> Option<Recorded> {
     let raw = std::fs::read_to_string(record_file(state)).ok()?;
-    let (device, path) = raw.trim().split_once('\n')?;
+    let (id, path) = raw.trim().split_once('\n')?;
     Some(Recorded {
-        device: device.trim().parse().ok()?,
+        id: id.trim().to_string(),
         path: path.trim().to_string(),
     })
 }
 
 /// Write down the device the storage root is on, and where it is.
 pub fn remember_device(state: &AppState) {
-    let Some(device) = device_of(&state.cfg.storage_root) else {
+    let Some(id) = filesystem_id(&state.cfg.storage_root) else {
         return;
     };
     let path = state.cfg.storage_root.to_string_lossy().to_string();
-    let _ = std::fs::write(record_file(state), format!("{device}\n{path}"));
+    let _ = std::fs::write(record_file(state), format!("{id}\n{path}"));
 }
 
 /// How the storage root is doing, before there is a service to ask.
@@ -183,23 +244,26 @@ pub fn remember_device(state: &AppState) {
 /// The state is built before the service exists, and the state wants
 /// to know whether it may make directories in the storage root.
 pub fn status_probe(cfg: &crate::config::Config) -> Status {
-    let Some(current) = device_of(&cfg.storage_root) else {
+    let Some(current) = filesystem_id(&cfg.storage_root) else {
         return Status::Missing;
     };
     let path = cfg.storage_root.to_string_lossy().to_string();
     let recorded = std::fs::read_to_string(cfg.data_dir.join("storage-device"))
         .ok()
         .and_then(|raw| {
-            let (device, was_path) = raw.trim().split_once('\n')?;
-            Some((device.trim().parse::<u64>().ok()?, was_path.trim().to_string()))
+            let (id, was_path) = raw.trim().split_once('\n')?;
+            Some((id.trim().to_string(), was_path.trim().to_string()))
         });
     match recorded {
         Some((was, was_path)) if was != current => {
             if was_path != path {
                 Status::Ready
             } else {
-                let manager_device = device_of(&cfg.data_dir);
-                if manager_device == Some(current) {
+                // The root is at the same path but on another
+                // filesystem: if that is the machine's own disk, then
+                // the disk that was there was unplugged.
+                let manager = filesystem_id(&cfg.data_dir);
+                if manager.as_deref() == Some(current.as_str()) {
                     Status::NotMounted
                 } else {
                     Status::Ready
@@ -223,12 +287,12 @@ pub fn status(_state: &AppState) -> Status {
 #[cfg(unix)]
 pub fn status(state: &AppState) -> Status {
     let root = &state.cfg.storage_root;
-    let Some(current) = device_of(root) else {
+    let Some(current) = filesystem_id(root) else {
         return Status::Missing;
     };
     let path = root.to_string_lossy().to_string();
     match recorded(state) {
-        Some(was) if was.device != current => {
+        Some(was) if was.id != current => {
             // The root is on a different disk than it was.  If it has
             // moved to another path as well, then it was moved, and
             // the old answer is no longer the question.  If it is at
@@ -238,8 +302,8 @@ pub fn status(state: &AppState) -> Status {
             if was.path != path {
                 Status::Ready
             } else {
-                let manager_device = device_of(&state.cfg.data_dir);
-                if manager_device == Some(current) {
+                let manager = filesystem_id(&state.cfg.data_dir);
+                if manager.as_deref() == Some(current.as_str()) {
                     Status::NotMounted
                 } else {
                     Status::Ready
