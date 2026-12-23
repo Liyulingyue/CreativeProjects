@@ -20,6 +20,7 @@ mod sandbox;
 mod search;
 mod settings;
 mod shares;
+mod sizes;
 mod state;
 mod static_assets;
 mod storage;

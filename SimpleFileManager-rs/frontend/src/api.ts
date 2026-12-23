@@ -15,6 +15,23 @@ export async function fetchBrowse(path?: string): Promise<BrowseResult> {
   return res.json();
 }
 
+/**
+ * The size of every directory in a listing.
+ *
+ * Finding the size of a directory means walking everything under it,
+ * so it takes a while on a disk with tens of thousands of files.  The
+ * listing comes back without those numbers and the page asks for them
+ * afterwards; the request is given a signal so that leaving the page
+ * stops the walk.
+ */
+export async function fetchDirSizes(path: string, signal?: AbortSignal): Promise<DirSize[]> {
+  const params = new URLSearchParams();
+  params.set('path', path);
+  const res = await authFetch(`${API_BASE}/fs/dir_sizes?${params}`, { signal });
+  if (!res.ok) throw await apiError(res, '算目录大小失败');
+  return res.json();
+}
+
 export async function fetchTree(path?: string, depth?: number): Promise<TreeNode> {
   const params = new URLSearchParams();
   if (path) params.set('path', path);
@@ -340,11 +357,21 @@ export interface FileNode {
   name: string;
   path: string;
   is_dir: boolean;
+  /**
+   * The size in bytes.  For a directory this is 0 in a listing: the
+   * number arrives later, from `fetchDirSizes`.
+   */
   size: number;
   modified: string;
   created: string;
   extension: string;
   mime_type: string;
+}
+
+/** The size of one directory in a listing. */
+export interface DirSize {
+  path: string;
+  size: number;
 }
 
 export interface FileOperation {

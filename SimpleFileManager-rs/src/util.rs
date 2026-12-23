@@ -6,6 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 pub fn now_secs() -> i64 {
@@ -405,6 +406,40 @@ pub fn dir_size(path: &Path) -> u64 {
         }
     }
     total
+}
+
+/// The size of everything under a directory, but giving up when the
+/// walk is cancelled.
+///
+/// `None` means the walk did not finish, so the number would be a
+/// lie.  The caller gets that instead of a half-counted total.
+pub fn dir_size_cancelable(path: &Path, cancel: &AtomicBool) -> Option<u64> {
+    if path.is_file() {
+        return Some(path.metadata().map(|m| m.len()).unwrap_or(0));
+    }
+    let mut total = 0u64;
+    // A stack, not recursion: a deep tree should not be able to run
+    // the thread out of stack.
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => stack.push(p),
+                Ok(t) if t.is_file() => {
+                    total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0))
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(total)
 }
 
 #[derive(Serialize, Clone, Debug)]

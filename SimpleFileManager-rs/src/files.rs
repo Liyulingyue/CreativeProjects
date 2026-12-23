@@ -13,10 +13,25 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 pub fn file_node(state: &AppState, path: &Path) -> AppResult<FileNode> {
+    file_node_with(state, path, true)
+}
+
+/// The size of a directory is the sum of everything under it, which
+/// means walking the whole tree.  A listing that does not show the
+/// size should not pay for it, so it asks for the node without it.
+pub fn file_node_with(
+    state: &AppState,
+    path: &Path,
+    dir_size: bool,
+) -> AppResult<FileNode> {
     let meta = path.metadata()?;
     let is_dir = meta.is_dir();
     let size = if is_dir {
-        state.dir_size(path)
+        if dir_size {
+            state.dir_size(path)
+        } else {
+            0
+        }
     } else {
         meta.len()
     };
@@ -85,7 +100,7 @@ pub fn browse(
     let mut dirs_count = 0;
     let mut files_count = 0;
     for entry in visible {
-        if let Ok(node) = file_node(state, entry) {
+        if let Ok(node) = file_node_with(state, entry, false) {
             if node.is_dir {
                 dirs_count += 1;
             } else {

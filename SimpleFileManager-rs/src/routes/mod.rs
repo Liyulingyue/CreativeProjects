@@ -37,6 +37,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/auth/tokens/{id}/sandbox", post(core::api_token_sandbox))
         // files
         .route("/api/fs/browse", get(core::fs_browse))
+        .route("/api/fs/dir_sizes", get(core::fs_dir_sizes))
         .route("/api/fs/tree", get(core::fs_tree))
         .route("/api/fs/info", get(core::fs_info))
         .route("/api/fs/storage", get(core::fs_storage_status))

@@ -13,6 +13,17 @@ pub struct FileNode {
     pub mime_type: String,
 }
 
+/// The size of one directory in a listing.
+///
+/// The listing itself comes back without the sizes of the
+/// directories -- finding them means walking the tree -- and the page
+/// asks for them afterwards.
+#[derive(Debug, Clone, Serialize)]
+pub struct DirSize {
+    pub path: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct BrowseResult {
     pub current_path: String,

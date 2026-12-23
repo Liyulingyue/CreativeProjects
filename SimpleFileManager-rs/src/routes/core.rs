@@ -519,10 +519,14 @@ pub async fn fs_browse(
     Extension(user): Extension<AuthUser>,
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<BrowseResult>> {
-    // Listing a directory sums up the size of what is in it, and on a
-    // disk full of archives that walk takes seconds.  It happens on a
-    // blocking thread so that the other requests are not stuck behind
-    // it while it runs.
+    // The listing comes back without the size of the directories in
+    // it: finding those means walking the tree, and on a disk full of
+    // archives that walk takes seconds.  The page asks for them
+    // afterwards, in `/api/fs/dir_sizes`.
+    //
+    // The listing itself still touches the disk -- it reads the
+    // directory and the metadata of every entry -- so it happens on a
+    // blocking thread, where it does not hold up the other requests.
     let requested = q.path.clone();
     let state = state.clone();
     let user = user.clone();
@@ -532,6 +536,39 @@ pub async fn fs_browse(
     .await
     .map_err(|e| AppError::internal(format!("列目录时出了内部错误：{e}")))?;
     Ok(Json(result?))
+}
+
+/// The size of every directory in a listing.
+///
+/// The walk stops when the browser goes away: the request is dropped,
+/// the guard below sets the flag, and the walk notices at its next
+/// checkpoint.  Nobody is left waiting for a number that nobody
+/// wants.
+pub async fn fs_dir_sizes(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<BrowseQuery>,
+) -> AppResult<Json<Vec<DirSize>>> {
+    let target = resolve_under_root(
+        &state.cfg.storage_root,
+        q.path.as_deref().unwrap_or("/"),
+    )?;
+    check_access(&state, &user, &target, AccessMode::Read)?;
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guard = crate::sizes::CancelOnDrop::new(&cancel);
+    let state2 = state.clone();
+    let sizes = tokio::task::spawn_blocking(move || {
+        crate::sizes::listing_sizes(&state2, &target, cancel)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("算目录大小时出了内部错误：{e}")))?;
+    drop(guard);
+    Ok(Json(
+        sizes
+            .into_iter()
+            .map(|(path, size)| DirSize { path, size })
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]

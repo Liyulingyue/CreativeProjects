@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { collectDroppedFiles, relDirFromWebkitPath, type DroppedFile } from '../dropFiles';
 import { useUploadQueue } from '../hooks/useUploadQueue';
-import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, createFolder, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
+import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, fetchDirSizes, createFolder, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
 import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, formatSize } from './FileExplorer';
 import { Sidebar } from './Sidebar';
 import { FilePreview } from './FilePreview';
@@ -126,6 +126,39 @@ export function FileManagerPage() {
   // spell this differently and some of them do not have it, so the
   // button hides itself when it is not available.
   const dirInputRef = useRef<HTMLInputElement>(null);
+  // The walk that finds the size of a directory reads the whole tree
+  // under it, which takes seconds on a disk with tens of thousands of
+  // files.  It is asked for after the listing is on the screen, and
+  // this is what cancels it when the user moves on: the request is
+  // aborted, and the server stops walking.
+  const sizesAbort = useRef<AbortController | null>(null);
+
+  // The sizes of the directories in the listing, filled in when they
+  // arrive.  Nothing waits for them: the page is already usable.
+  const loadDirSizes = useCallback(async (path: string) => {
+    sizesAbort.current?.abort();
+    const ctrl = new AbortController();
+    sizesAbort.current = ctrl;
+    try {
+      const sizes = await fetchDirSizes(path, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      const byPath = new Map(sizes.map(s => [s.path, s.size]));
+      setBrowseResult(prev => {
+        if (!prev) return prev;
+        let changed = false;
+        const items = prev.items.map(item => {
+          const size = byPath.get(item.path);
+          if (size === undefined || item.size === size) return item;
+          changed = true;
+          return { ...item, size };
+        });
+        return changed ? { ...prev, items } : prev;
+      });
+    } catch {
+      // The request was aborted, or the walk failed.  Either way the
+      // page is fine without the numbers.
+    }
+  }, []);
 
   const loadBrowse = useCallback(async (path?: string) => {
     setIsLoading(true);
@@ -136,12 +169,17 @@ export function FileManagerPage() {
       setBrowseResult(result);
       setCurrentPath(result.current_path);
       setFavoritePaths(new Set(result.favorite_paths ?? []));
+      loadDirSizes(result.current_path);
     } catch (e) {
       setError(e instanceof Error ? e.message : '未知错误');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [loadDirSizes]);
+
+  // Leaving the page stops the walk: the request is aborted, and the
+  // server stops reading the disk.
+  useEffect(() => () => sizesAbort.current?.abort(), []);
 
   const loadTree = useCallback(async () => {
     try {

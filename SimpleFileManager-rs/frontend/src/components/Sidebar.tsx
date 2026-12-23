@@ -24,7 +24,9 @@ interface TreeItemProps {
 }
 
 function TreeItem({ node, level, currentPath, onNavigate, onOpenFile }: TreeItemProps) {
-  const [expanded, setExpanded] = useState(level < 2);
+  // The tree starts folded: a wide tree on a slow disk is a lot of
+  // reading for something nobody asked for yet.
+  const [expanded, setExpanded] = useState(false);
   const isActive = currentPath === node.path;
   const hasChildren = node.children && node.children.length > 0;
 

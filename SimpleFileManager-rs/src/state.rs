@@ -72,6 +72,12 @@ pub struct AppState {
     pub settings: SettingsStore,
     pub http: reqwest::Client,
     pub dir_sizes: Mutex<HashMap<PathBuf, (u64, Instant)>>,
+    /// Only one walk of the tree at a time.
+    ///
+    /// Two of them would read the same disk twice and make both of
+    /// them slower, so the second one waits for the first -- and finds
+    /// the sizes already in the cache when it gets its turn.
+    pub size_lock: Mutex<()>,
     pub scan: ScanState,
 }
 
@@ -119,6 +125,7 @@ impl AppState {
             settings,
             http,
             dir_sizes: Mutex::new(HashMap::new()),
+            size_lock: Mutex::new(()),
             scan: ScanState::default(),
         });
 
@@ -157,6 +164,28 @@ impl AppState {
             .lock()
             .insert(path.to_path_buf(), (size, Instant::now()));
         size
+    }
+
+    /// The size of a directory, giving up when the walk is cancelled.
+    ///
+    /// A cancelled walk is not cached: half of a tree is not a size.
+    pub fn dir_size_cancelable(&self, path: &Path, cancel: &AtomicBool) -> Option<u64> {
+        if !path.is_dir() {
+            return Some(path.metadata().map(|m| m.len()).unwrap_or(0));
+        }
+        {
+            let cache = self.dir_sizes.lock();
+            if let Some((size, at)) = cache.get(path) {
+                if at.elapsed() < Duration::from_secs(30) {
+                    return Some(*size);
+                }
+            }
+        }
+        let size = crate::util::dir_size_cancelable(path, cancel)?;
+        self.dir_sizes
+            .lock()
+            .insert(path.to_path_buf(), (size, Instant::now()));
+        Some(size)
     }
 
     pub fn invalidate_size(&self, path: &Path) {
