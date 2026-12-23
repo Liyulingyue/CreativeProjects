@@ -284,6 +284,32 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<App
   return res.json();
 }
 
+/** What the service says about itself: the disk, the databases, the version. */
+export interface ServiceHealth {
+  status: string;
+  app: string;
+  version: string;
+  checks: {
+    database: { ok: boolean };
+    search: { ok: boolean };
+    llm: { ok: boolean; detail: string };
+    disk: {
+      ok: boolean;
+      total: number;
+      used: number;
+      free: number;
+      used_pct: number;
+      detail: string;
+    };
+  };
+}
+
+export async function fetchHealth(): Promise<ServiceHealth> {
+  const res = await authFetch(`${API_BASE}/health`);
+  if (!res.ok) throw await apiError(res, '读取服务状态失败');
+  return res.json();
+}
+
 export interface BrowseResult {
   current_path: string;
   parent_path: string | null;

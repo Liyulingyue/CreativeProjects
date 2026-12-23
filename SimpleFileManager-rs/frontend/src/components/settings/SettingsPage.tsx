@@ -7,15 +7,17 @@ import { ModelsSection } from './ModelsSection';
 import { IndexSection } from './IndexSection';
 import { UsersSection } from './UsersSection';
 import { SecuritySection } from './SecuritySection';
+import { InfoSection } from './InfoSection';
 import type { ProbeResult } from './shared';
 
-type TabId = 'models' | 'index' | 'users' | 'security';
+type TabId = 'models' | 'index' | 'users' | 'security' | 'info';
 
 const TABS: { id: TabId; label: string; icon: string; adminOnly: boolean }[] = [
   { id: 'models', label: '模型服务', icon: 'bot', adminOnly: true },
   { id: 'index', label: '索引与自动化', icon: 'database', adminOnly: true },
   { id: 'users', label: '用户与权限', icon: 'shield', adminOnly: true },
   { id: 'security', label: '安全', icon: 'key', adminOnly: false },
+  { id: 'info', label: '信息', icon: 'info', adminOnly: true },
 ];
 
 export function SettingsPage() {
@@ -163,6 +165,9 @@ export function SettingsPage() {
           )}
           {activeTab === 'security' && (
             <SecuritySection hasPassword={hasPassword} isAdmin={isAdmin === true} />
+          )}
+          {activeTab === 'info' && isAdmin === true && (
+            <InfoSection storagePath={settings.storage_path} dataPath={settings.data_path} />
           )}
         </div>
       </div>
