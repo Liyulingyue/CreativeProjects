@@ -445,6 +445,8 @@ fn uid_gid_of(user: &str) -> Option<(u32, u32)> {
         if name != user {
             continue;
         }
+        // name:password:uid:gid:gecos:home:shell
+        fields.next()?;
         let uid = fields.next()?;
         let gid = fields.next()?;
         return Some((uid.parse().ok()?, gid.parse().ok()?));
