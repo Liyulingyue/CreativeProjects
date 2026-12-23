@@ -100,8 +100,14 @@ impl AppState {
         // storage root may be a disk that is not plugged in.  Making
         // the directory here would put it on the system disk, where it
         // would sit next to the real one and be found later.
+        //
+        // And it is not a reason to fail: the disk may be on its way
+        // out, and a directory that cannot be made now is a directory
+        // the upload manager will make when it is needed.  A drive
+        // that is unplugged while the service starts must not stop it
+        // from starting.
         if crate::storage::status_probe(&cfg).is_ready() {
-            std::fs::create_dir_all(cfg.uploads_dir())?;
+            let _ = std::fs::create_dir_all(cfg.uploads_dir());
         }
 
         let state = Arc::new(Self {
