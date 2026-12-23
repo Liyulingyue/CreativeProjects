@@ -117,7 +117,28 @@ sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager /home/<user>/.local/
 
 它做这些事：检查目标（文件系统类型、空间够不够、路径关系对不对）→ 停服务 →
 把文件搬过去（保留权限和修改时间）→ 把管理目录单独搬到别处 →
-逐个文件校验哈希 → 改配置文件 → 起服务。**任何一步出错就把配置改回去并重启。**
+逐个文件校验哈希 → 改配置文件 → 改单元的可写目录 → 起服务。
+**任何一步出错就把配置和单元改回去并重启。**
+
+### 用 sudo 跑
+
+```bash
+sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager ~/.local/share/sfm-rs --systemd sfm-rs
+```
+
+命令要停服务，所以得用 sudo。两个地方因此要留神：
+
+- **配置文件在哪**：sudo 之下 `$HOME` 是 root 的，命令会去找 `SUDO_USER` 的家目录，
+  也就是服务跑的那个用户的 `~/.config/sfm-rs.env`。找不到就报错，不会拿默认值去猜。
+- **属主**：命令是 root 跑的，复制出来的文件自然属于 root。命令会把属主改回源文件的属主，
+  新的根目录则交给单元里 `User=` 说的那个人——服务得能往里写，否则连自己的数据库都打不开。
+
+单元里的可写目录也要跟着改（`ProtectSystem=strict` 下，改错地方服务就只剩读权限）。
+命令会自己改；没带 `--systemd` 就得自己动手：
+
+```ini
+ReadWritePaths=/mnt/硬盘盒/data /home/<user>/.local/share/sfm-rs
+```
 
 ### 两个路径，两件事
 
@@ -152,7 +173,7 @@ sfm-rs migrate-root --to <目录> [选项]
   --to <目录>        新的存储根（必填）
   --manager <目录>   新的管理目录。给了它，数据库就不跟着文件走
   --env-file <文件>  要改的配置文件，默认 ~/.config/sfm-rs.env
-  --systemd <单元>   迁移前后停、起这个 systemd 单元
+  --systemd <单元>   迁移前后停、起这个 systemd 单元，并改它的可写目录
   --dry-run          只做检查，不动手
   --no-hash          校验时不算哈希，只比文件名和大小
   --force            目标目录不空也继续
