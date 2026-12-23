@@ -416,7 +416,7 @@ pub fn update_unit_paths(unit: &str, paths: &[&Path]) -> Result<()> {
     let tmp = file.with_extension("tmp");
     fs::write(&tmp, out)?;
     fs::rename(&tmp, &file)?;
-    systemctl(unit, &["daemon-reload"])?;
+    daemon_reload()?;
     Ok(())
 }
 
@@ -714,8 +714,9 @@ pub fn run(argv: &[String]) -> Result<()> {
             eprintln!("\n迁移失败：{e}");
             if stopped {
                 if let Some(unit) = &options.systemd {
-                    eprintln!("把配置改回原来的样子并重启服务 ...");
+                    eprintln!("把配置和单元改回原来的样子，再重启服务 ...");
                     let _ = update_env_file(&env_file, &current_storage, Some(&current_manager));
+                    let _ = update_unit_paths(unit, &[&current_storage, &current_manager]);
                     let _ = systemctl(unit, &["start"]);
                 }
             }
@@ -917,6 +918,19 @@ fn systemctl(unit: &str, action: &[&str]) -> Result<()> {
         .map_err(|e| anyhow!("调用 systemctl 失败：{e}"))?;
     if !status.success() {
         bail!("systemctl {} {} 失败了", action.join(" "), unit);
+    }
+    Ok(())
+}
+
+/// Ask systemd to read the unit files again.  This one takes no unit:
+/// it reloads all of them.
+fn daemon_reload() -> Result<()> {
+    let status = Command::new("systemctl")
+        .arg("daemon-reload")
+        .status()
+        .map_err(|e| anyhow!("调用 systemctl 失败：{e}"))?;
+    if !status.success() {
+        bail!("systemctl daemon-reload 失败了");
     }
     Ok(())
 }
