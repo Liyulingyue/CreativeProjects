@@ -480,7 +480,7 @@ impl AuthService {
             let mut stmt = conn.prepare(
                 "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
                         default_mode,
-                        (SELECT COUNT(*) FROM token_acl WHERE token_id = api_tokens.id)
+                        (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id)
                  FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt
