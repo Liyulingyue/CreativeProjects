@@ -126,7 +126,15 @@ fn uuid_of(path: &Path) -> Option<String> {
     let device = Path::new(&device);
     let entries = std::fs::read_dir("/dev/disk/by-uuid").ok()?;
     for entry in entries.flatten() {
-        let target = std::fs::read_link(entry.path()).ok()?;
+        let Ok(target) = std::fs::read_link(entry.path()) else {
+            continue;
+        };
+        // The links are relative ("../../sda1"), and what /proc/mounts
+        // says is absolute ("/dev/sda1"), so both are made absolute
+        // before they are compared.  A UUID that cannot be found is
+        // worse than the device number, which at least is something.
+        let target = std::fs::canonicalize(&target).unwrap_or(target);
+        let device = std::fs::canonicalize(device).unwrap_or_else(|_| device.to_path_buf());
         if target == device {
             return Some(entry.file_name().to_string_lossy().to_string());
         }
