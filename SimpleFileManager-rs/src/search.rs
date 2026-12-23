@@ -559,7 +559,6 @@ pub async fn hybrid_search(
                 Ok(rows)
             }
         })?;
-        keyword_hits = rows.len();
         for (rank, (path, bm25, snippet)) in rows.into_iter().enumerate() {
             let score = 1.0 / (1.0 + bm25.max(0.0));
             keyword_paths.insert(path.clone());
@@ -591,7 +590,6 @@ pub async fn hybrid_search(
                     .collect();
                 Ok(rows)
             })?;
-            keyword_hits = rows.len();
             for (rank, (path, content)) in rows.into_iter().enumerate() {
                 let snippet = content.chars().take(160).collect::<String>();
                 keyword_paths.insert(path.clone());
@@ -637,7 +635,7 @@ pub async fn hybrid_search(
                     scored
                         .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                     scored.truncate(top_k * 4);
-                    semantic_hits = scored.len();
+                    let _ = &scored;
                     for (rank, (path, score, content)) in scored.into_iter().enumerate() {
                         semantic_paths.insert(path.clone());
                         let entry = by_path.entry(path).or_insert((0.0, None, usize::MAX));
@@ -679,6 +677,11 @@ pub async fn hybrid_search(
     ranked.truncate(top_k);
 
     let mut results = Vec::new();
+    // The counts are what the caller may see, not what was found: a
+    // number that says how much is in a folder the caller may not see
+    // is a small leak of its own.
+    let mut keyword_hits = 0usize;
+    let mut semantic_hits = 0usize;
     for (path, score, snippet, _) in ranked {
         // The index holds a key; the file is found by resolving it
         // against the root this installation is running on.
@@ -691,9 +694,11 @@ pub async fn hybrid_search(
             let mut sources = Vec::new();
             if keyword_paths.contains(&path) {
                 sources.push("keyword");
+                keyword_hits += 1;
             }
             if semantic_paths.contains(&path) {
                 sources.push("semantic");
+                semantic_hits += 1;
             }
             results.push(json!({
                 "path": node.path,
