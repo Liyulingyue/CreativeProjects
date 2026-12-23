@@ -116,7 +116,12 @@ impl Config {
             _ => storage_root.join(".simplefilemanager"),
         };
 
-        std::fs::create_dir_all(&storage_root)?;
+        // The storage root may be on a disk that is not plugged in, and
+        // then the path cannot even be made.  That is not a reason to
+        // refuse to start: somebody has to be able to log in and read
+        // what is wrong.  The service says so on the page, and the
+        // indexer waits for the disk.
+        let _ = std::fs::create_dir_all(&storage_root);
         std::fs::create_dir_all(&data_dir)?;
 
 

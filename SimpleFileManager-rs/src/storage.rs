@@ -268,14 +268,50 @@ pub fn info(state: &AppState) -> Info {
 /// found -- or lost -- later.
 pub fn ensure_writable(state: &AppState) -> AppResult<()> {
     let status = status(state);
-    if status.is_ready() {
-        return Ok(());
+    if !status.is_ready() {
+        return Err(AppError::ServiceUnavailable(format!(
+            "{}。存储根是 {}",
+            status.reason().unwrap_or("存储根不可用"),
+            state.cfg.storage_root.display()
+        )));
     }
-    Err(AppError::ServiceUnavailable(format!(
-        "{}。存储根是 {}",
-        status.reason().unwrap_or("存储根不可用"),
-        state.cfg.storage_root.display()
-    )))
+    if let Some(problem) = write_problem(&state.cfg.storage_root) {
+        return Err(AppError::ServiceUnavailable(problem));
+    }
+    Ok(())
+}
+
+/// Whether the service can write in this directory, and what to say
+/// about it if it cannot.
+///
+/// A disk of Windows' making is mounted with root-only permissions by
+/// default, and the service runs as somebody else: every write would
+/// fail with a permission error halfway through, which says nothing
+/// about what to do about it.  The mount options are what to do about
+/// it, so that is what is said.
+///
+/// The check writes a file and takes it away again.  It is cheap, and
+/// it happens only when something is about to be written.
+fn write_problem(root: &Path) -> Option<String> {
+    let probe = root.join(".sfm-write-probe");
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            None
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some(format!(
+            "这个盘不让服务写：挂载参数里的 uid=、gid=、fmask=、dmask= 得给服务运行的那个用户。存储根是 {}",
+            root.display()
+        )),
+        Err(e) if e.raw_os_error() == Some(30) => Some(format!(
+            "这个盘是只读的，挂不上或者挂成了 ro。存储根是 {}",
+            root.display()
+        )),
+        // Anything else -- a full disk, a broken disk -- is not
+        // something to guess at here: the operation that follows will
+        // say what it was.
+        Err(_) => None,
+    }
 }
 
 /// Refuse to do anything at all when the storage root is not there.
