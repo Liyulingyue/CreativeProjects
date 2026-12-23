@@ -33,6 +33,7 @@ use crate::state::AppState;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -231,7 +232,7 @@ impl<'a> Mirror<'a> {
                         continue;
                     }
                     self.state.set_current(Some(path.display().to_string()));
-                    match copy_file(&path, &target) {
+                    match copy_file(&path, &target, self.cancel) {
                         Ok(bytes) => {
                             self.report.copied += 1;
                             self.report.copied_bytes += bytes;
@@ -326,14 +327,45 @@ fn needs_copy(src: &std::fs::Metadata, dst: &Path) -> bool {
 /// The copy goes to a temporary name first and is then moved into
 /// place, so that a backup that is interrupted halfway leaves the
 /// old file alone instead of a half-written one.
-fn copy_file(src: &Path, dst: &Path) -> Result<u64, String> {
+///
+/// The file is copied in pieces, and the cancel flag is looked at
+/// between them: the netdisk holds archives of gigabytes, and a
+/// backup that is told to stop should not carry on to the end of
+/// one.
+fn copy_file(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<u64, String> {
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let tmp = temporary_path(dst);
     let _ = std::fs::remove_file(&tmp);
-    let bytes = std::fs::copy(src, &tmp)
-        .map_err(|e| format!("复制 {} 失败：{e}", src.display()))?;
+
+    let mut input = std::fs::File::open(src)
+        .map_err(|e| format!("读不了 {}：{e}", src.display()))?;
+    let mut output = std::fs::File::create(&tmp)
+        .map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("冷备被取消了".into());
+        }
+        let read = input
+            .read(&mut buffer)
+            .map_err(|e| format!("读不了 {}：{e}", src.display()))?;
+        if read == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..read])
+            .map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+        bytes += read as u64;
+    }
+    output
+        .flush()
+        .map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+    drop(output);
+
     keep_the_time(src, &tmp);
     std::fs::rename(&tmp, dst).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -888,7 +920,7 @@ mod tests {
         let dst = dir.join("b.txt");
         write(&src, "hello");
         let meta = fs::metadata(&src).unwrap();
-        copy_file(&src, &dst).unwrap();
+        copy_file(&src, &dst, &AtomicBool::new(false)).unwrap();
         let copied = fs::metadata(&dst).unwrap();
         assert_eq!(copied.len(), meta.len());
         let a = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
