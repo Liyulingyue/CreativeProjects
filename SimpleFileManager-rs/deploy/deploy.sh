@@ -90,6 +90,15 @@ done
 
 [ "$BUILD" = "1" ] && build
 install_binary
+
+# The unit file is rendered from the template, so that the file on the
+# machine and the template in the repository cannot drift apart.  It
+# is idempotent: the same env file gives the same unit.
+if [ -f "$(dirname "${BASH_SOURCE[0]}")/install-unit.sh" ]; then
+  log "装单元"
+  bash "$(dirname "${BASH_SOURCE[0]}")/install-unit.sh"
+fi
+
 restart
 health
 log "好了"

@@ -304,7 +304,25 @@ debian:bookworm-slim  74.9MB   运行时的基础镜像
 sudo bash deploy/deploy.sh
 ```
 
-拉代码 → 在 Docker 里编译 → 取出二进制 → 装到 `/opt/sfm-rs/sfm-rs` → systemd 重启 → 健康检查。
-脚本在仓库里，不在谁家的临时目录里。
+拉代码 → 在 Docker 里编译 → 取出二进制 → 装到 `/opt/sfm-rs/sfm-rs` → 装单元 →
+systemd 重启 → 健康检查。脚本在仓库里，不在谁家的临时目录里。
+
+## 单元文件是渲染出来的
+
+`deploy/sfm-rs.service.in` 是**模板**，不是能直接装的东西：里面的路径是
+占位符。装到 `/etc/systemd/system/sfm-rs.service` 的那份是渲染出来的：
+
+```bash
+sudo bash deploy/install-unit.sh
+```
+
+路径从机器自己身上来——跑服务的用户、仓库在哪、存储根和管理目录
+（这两个在 `~/.config/sfm-rs.env` 里说）——所以换机器、换盘都不用改模板。
+
+为什么不是把装好的那份放进仓库：那份里有这台机器的路径，而下一次换盘
+这些路径就全成死路径了。模板进仓库，装好的那份不进；两者不会分家，因为
+除了这个脚本没有别的东西写那个文件。
+
+`deploy/sfm-rs.env.example` 同样：里面的路径是示例的，照着改成自己的。
 
 存储根放在会拔插的硬盘上：见 [external-disk.md](external-disk.md)。

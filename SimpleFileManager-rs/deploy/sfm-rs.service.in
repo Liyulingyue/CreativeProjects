@@ -1,6 +1,16 @@
+# 这是模板，不是可以直接装的东西。
+#
+# 里面的 {{...}} 是占位符，systemd 不认识它们。装到机器上的那份是
+# 这里渲染出来的：
+#
+#     sudo bash deploy/install-unit.sh
+#
+# 模板进仓库，装好的那份不进：装好的那份里有这台机器的路径，而这份
+# 仓库不该记着别人机器上的路径——下一次换盘，这些路径就全成死路径了。
+
 [Unit]
 Description=SimpleFileManager 网盘 (SimpleFileManager-rs)
-Documentation=file:///home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/docs/
+Documentation=file://{{REPO}}/docs/
 After=network-online.target
 Wants=network-online.target
 # 存储根如果在一块会拔插的硬盘上，服务要等它挂上。
@@ -10,11 +20,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# 改成实际运行的用户
-User=liyulingyue
-# 改成实际部署目录
-WorkingDirectory=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs
-EnvironmentFile=/home/<user>/.config/sfm-rs.env
+# 服务以谁的身份跑
+User={{USER}}
+# 仓库在哪（只是工作目录，程序本身在 /opt）
+WorkingDirectory={{REPO}}
+# 运行时配置在哪：存储根、管理目录、监听地址
+EnvironmentFile={{ENV_FILE}}
 Environment=MAX_CHUNK_BYTES=16777216
 Environment=RUST_LOG=info
 # 二进制装在 /opt，不在仓库里：仓库会被改，程序不该跟着变。
@@ -52,11 +63,14 @@ TasksMax=256
 # 所以可写的目录要排在 ProtectSystem / ProtectHome 之后。
 # 两个都要写：存储根放用户文件，管理目录放数据库。管理目录可以
 # 和存储根不在一个地方——那正是把文件搬到别的盘时想要的。
-# 前面的短横线是给 systemd 的意思：这个路径可以不在。
+#
+# 存储根前面那个短横线是给 systemd 的意思：这个路径可以不在。
 # 存储根可能在一块会拔插的硬盘上，盘拔了以后这个路径就不存在了；
 # 没有这个短横线的话，服务会因为「路径不在」而起不来——而那正是
 # 最需要有人能登录上去看到问题的时候。
-ReadWritePaths=-/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/data /home/<user>/.local/share/sfm-rs
+# 管理目录没有短横线：它在这台机器自己的盘上，第一次安装时还得
+# 靠 systemd 把它建出来。
+ReadWritePaths=-{{STORAGE_ROOT}} {{MANAGER_DIR}}
 
 StandardOutput=journal
 StandardError=journal
