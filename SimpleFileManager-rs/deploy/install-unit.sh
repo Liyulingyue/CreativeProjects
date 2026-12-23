@@ -85,7 +85,12 @@ sed \
   -e "s|{{ENV_FILE}}|$ENV_FILE|g" \
   -e "s|{{STORAGE_ROOT}}|$STORAGE_ROOT|g" \
   -e "s|{{MANAGER_DIR}}|$MANAGER_DIR|g" \
-  "$TEMPLATE" > "$TMP"
+  "$TEMPLATE" > "$TMP.raw"
+
+# The note that says "this is a template" is true of the template
+# and not of what it turns into, so it does not come along.
+sed '/^# @template-note/,/^# @end-template-note/d' "$TMP.raw" > "$TMP"
+rm -f "$TMP.raw"
 
 # A placeholder that is still there means the template and this
 # script have drifted apart.  Only the settings are looked at: the
