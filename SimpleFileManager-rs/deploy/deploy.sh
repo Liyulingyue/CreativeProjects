@@ -13,7 +13,6 @@
 #
 #   ./deploy/deploy.sh              # build, install, restart
 #   ./deploy/deploy.sh --no-build   # install the binary that is already built
-#   ./deploy/deploy.sh --no-save    # do not refresh the copy on the disk
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -83,11 +82,9 @@ health() {
 }
 
 BUILD=1
-SAVE=1
 for arg in "$@"; do
   case "$arg" in
     --no-build) BUILD=0 ;;
-    --no-save) SAVE=0 ;;
   esac
 done
 
@@ -95,12 +92,4 @@ done
 install_binary
 restart
 health
-
-# The copy on the disk is only worth having if it holds the binary that
-# is actually running, so it is refreshed after every deployment.
-if [ "$SAVE" = "1" ] && [ -x "$(dirname "${BASH_SOURCE[0]}")/save-images.sh" ] ||    [ -f "$(dirname "${BASH_SOURCE[0]}")/save-images.sh" ]; then
-  log "刷新磁盘上的编译环境存档"
-  bash "$(dirname "${BASH_SOURCE[0]}")/save-images.sh"
-fi
-
 log "好了"

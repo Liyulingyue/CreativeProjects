@@ -281,37 +281,22 @@ security_opt:
 sudo apparmor_parser -r docker/apparmor/sfm-rs
 ```
 
-## 机器上留一份编译环境
+## 编译环境在镜像库里
 
-Docker 的世界是随手可扔的：一次 `docker image prune -a` 就把编译器带走了，
-下次构建只能重新从镜像源拉——而镜像源和代理不一定都在。
+构建要用的镜像就放在这台机器的镜像库里：
 
-所以编译环境在这台机器上留一份**不会动的**拷贝：
-
-| 文件 | 是什么 |
-|---|---|
-| `/opt/sfm-build/build-images.tar.gz` | 编译镜像 + 三个基础镜像（层共享，只存一份，约 666MB） |
-| `/opt/sfm-build/manifest.txt` | 里面是哪几个镜像、多大、什么时候存的 |
-
-```bash
-# 存（每次部署后自动跑一次）
-sudo bash deploy/save-images.sh
-
-# 取回（不碰网络）
-sudo bash deploy/restore-images.sh
+```
+sfm-rs:build          1.57GB   编译产物，里面是编好的二进制
+rust:1.92-bookworm    1.55GB   编译器
+node:20-alpine        136MB    前端构建
+debian:bookworm-slim  74.9MB   运行时的基础镜像
 ```
 
-存进去的 `sfm-rs:build` 里就是编好的二进制。**镜像没了、代理没了、镜像源没了，
-照样能把服务放上去**：
+加上构建缓存（cargo 的 crates 和 target 目录），一次重新构建大约一分钟；
+缓存被清掉的话是四分半。日常构建不需要联网拉镜像。
 
-```bash
-cid=$(sudo docker create sfm-rs:build)
-sudo docker cp "$cid:/app/sfm-rs" /tmp/sfm-rs && sudo docker rm "$cid"
-sudo install -m 0755 /tmp/sfm-rs /opt/sfm-rs/sfm-rs && sudo systemctl restart sfm-rs
-```
-
-> 注意 `docker image prune -a` 会连这份存档用到的镜像一起删掉——存档本身没事，
-> `restore-images.sh` 能把它们原样拉回来。
+> `docker image prune -a` 会把这几个镜像也带走（它们没有容器在用）。
+> 真被带走了，`docker pull` 就能拉回来——机器上有 registry 镜像源和代理。
 
 ## 部署脚本在仓库里
 
