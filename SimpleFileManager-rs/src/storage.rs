@@ -146,29 +146,36 @@ fn record_file(state: &AppState) -> std::path::PathBuf {
     state.cfg.data_dir.join("storage-device")
 }
 
-/// Read the device the storage root was on.
-fn recorded_device(state: &AppState) -> Option<u64> {
-    std::fs::read_to_string(record_file(state))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+/// What was written down about the storage root: the device it was on,
+/// and the path it was at.
+///
+/// The path matters as much as the device.  A root that has moved is
+/// not a disk that was unplugged: it is a different place, and the
+/// old answer is not the right answer any more.
+#[cfg(unix)]
+pub struct Recorded {
+    pub device: u64,
+    pub path: String,
 }
 
-/// Write the device the storage root is on down.
+/// Read what was written down about the storage root.
+#[cfg(unix)]
+fn recorded(state: &AppState) -> Option<Recorded> {
+    let raw = std::fs::read_to_string(record_file(state)).ok()?;
+    let (device, path) = raw.trim().split_once('\n')?;
+    Some(Recorded {
+        device: device.trim().parse().ok()?,
+        path: path.trim().to_string(),
+    })
+}
+
+/// Write down the device the storage root is on, and where it is.
 pub fn remember_device(state: &AppState) {
     let Some(device) = device_of(&state.cfg.storage_root) else {
         return;
     };
-    let _ = std::fs::write(record_file(state), device.to_string());
-}
-
-/// Forget what was written down about the device.
-///
-/// Used when the administrator says the storage root is somewhere else
-/// now: the old answer is not the right answer any more.
-pub fn forget_device(state: &AppState) {
-    let _ = std::fs::remove_file(record_file(state));
+    let path = state.cfg.storage_root.to_string_lossy().to_string();
+    let _ = std::fs::write(record_file(state), format!("{device}\n{path}"));
 }
 
 /// How the storage root is doing, before there is a service to ask.
@@ -179,16 +186,24 @@ pub fn status_probe(cfg: &crate::config::Config) -> Status {
     let Some(current) = device_of(&cfg.storage_root) else {
         return Status::Missing;
     };
+    let path = cfg.storage_root.to_string_lossy().to_string();
     let recorded = std::fs::read_to_string(cfg.data_dir.join("storage-device"))
         .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok());
+        .and_then(|raw| {
+            let (device, was_path) = raw.trim().split_once('\n')?;
+            Some((device.trim().parse::<u64>().ok()?, was_path.trim().to_string()))
+        });
     match recorded {
-        Some(was) if was != current => {
-            let manager_device = device_of(&cfg.data_dir);
-            if manager_device == Some(current) {
-                Status::NotMounted
-            } else {
+        Some((was, was_path)) if was != current => {
+            if was_path != path {
                 Status::Ready
+            } else {
+                let manager_device = device_of(&cfg.data_dir);
+                if manager_device == Some(current) {
+                    Status::NotMounted
+                } else {
+                    Status::Ready
+                }
             }
         }
         _ => Status::Ready,
@@ -211,18 +226,24 @@ pub fn status(state: &AppState) -> Status {
     let Some(current) = device_of(root) else {
         return Status::Missing;
     };
-    let recorded = recorded_device(state);
-    match recorded {
-        Some(was) if was != current => {
-            // The root is on a different disk than it was.  If it is
-            // now on the system disk, then the disk that was there
-            // was unplugged; if it is on another disk, then a
-            // different disk was plugged in, which is fine.
-            let manager_device = device_of(&state.cfg.data_dir);
-            if manager_device == Some(current) {
-                Status::NotMounted
-            } else {
+    let path = root.to_string_lossy().to_string();
+    match recorded(state) {
+        Some(was) if was.device != current => {
+            // The root is on a different disk than it was.  If it has
+            // moved to another path as well, then it was moved, and
+            // the old answer is no longer the question.  If it is at
+            // the same path but on the system disk, then the disk
+            // that was there was unplugged; if it is on another disk,
+            // then a different disk was plugged in, which is fine.
+            if was.path != path {
                 Status::Ready
+            } else {
+                let manager_device = device_of(&state.cfg.data_dir);
+                if manager_device == Some(current) {
+                    Status::NotMounted
+                } else {
+                    Status::Ready
+                }
             }
         }
         _ => Status::Ready,
@@ -312,11 +333,6 @@ fn write_problem(root: &Path) -> Option<String> {
         // say what it was.
         Err(_) => None,
     }
-}
-
-/// Refuse to do anything at all when the storage root is not there.
-pub fn ensure_available(state: &AppState) -> AppResult<()> {
-    ensure_writable(state)
 }
 
 /// A name that is already taken on a disk that does not tell upper
