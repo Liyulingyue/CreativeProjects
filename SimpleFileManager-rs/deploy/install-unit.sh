@@ -20,9 +20,11 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMPLATE="$REPO/deploy/sfm-rs.service.in"
 UNIT_NAME="${UNIT_NAME:-sfm-rs}"
 UNIT="/etc/systemd/system/${UNIT_NAME}.service"
-SUDO=""
+# Writing to /etc/systemd/system needs root, so the script asks for it
+# itself rather than leaving the caller to remember.  sudo sets
+# SUDO_USER, which is who the service runs as.
 if [ "$(id -u)" != "0" ]; then
-  SUDO="sudo"
+  exec sudo --preserve-env=SFM_ENV_FILE bash "$0" "$@"
 fi
 
 # Under sudo, $HOME is root's home, and the config lives in the home
@@ -96,9 +98,9 @@ if grep -vE '^[[:space:]]*#' "$TMP" | grep -q '{{'; then
 fi
 
 log "装到 $UNIT"
-$SUDO install -m 0644 "$TMP" "$UNIT"
+install -m 0644 "$TMP" "$UNIT"
 rm -f "$TMP"
-$SUDO systemctl daemon-reload
+systemctl daemon-reload
 
 echo "  用户: $USER_NAME"
 echo "  仓库: $REPO"
