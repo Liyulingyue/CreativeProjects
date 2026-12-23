@@ -85,9 +85,12 @@ sed \
   -e "s|{{MANAGER_DIR}}|$MANAGER_DIR|g" \
   "$TEMPLATE" > "$TMP"
 
-if grep -q '{{' "$TMP"; then
+# A placeholder that is still there means the template and this
+# script have drifted apart.  Only the settings are looked at: the
+# comments are allowed to talk about the placeholders.
+if grep -vE '^[[:space:]]*#' "$TMP" | grep -q '{{'; then
   echo "模板里还有没填的占位符：" >&2
-  grep -n '{{' "$TMP" >&2
+  grep -nvE '^[[:space:]]*#' "$TMP" | grep '{{' >&2
   rm -f "$TMP"
   exit 1
 fi
