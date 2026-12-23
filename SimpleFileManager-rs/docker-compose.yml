@@ -24,13 +24,24 @@ services:
       # The whole netdisk is this one directory: the files, the
       # accounts, the shares, the index and the vectors. Moving it to
       # another machine moves all of it.
-      - ${SFM_DATA_DIR:-./data}:/data
+      #
+      # The names are the ones the service itself uses: STORAGE_PATH is
+      # where the files are, SFM_DATA_DIR is where the databases are.
+      - ${STORAGE_PATH:-./data}:/data
+      # The manager directory: the databases, the settings, the
+      # thumbnails. It is separate from the storage root so that the
+      # files can live on another disk without taking the databases
+      # with them. By default it is inside the storage root, which is
+      # where it was before the two were separated; point
+      # SFM_DATA_DIR somewhere else to keep it on a local disk.
+      - ${SFM_DATA_DIR:-/data/.simplefilemanager}:/manager
     env_file:
       # STORAGE_PATH and SFM_BIND in that file describe a bare-metal
       # run; the two lines below override them for the container.
       - ${SFM_ENV_FILE:-~/.config/sfm-rs.env}
     environment:
       STORAGE_PATH: /data
+      SFM_DATA_DIR: /manager
       SFM_BIND: 0.0.0.0:8080
       INIT_PASSWORD: ${INIT_PASSWORD:-}
       ALLOW_INSECURE_NO_AUTH: "false"
