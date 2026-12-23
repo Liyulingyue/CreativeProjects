@@ -1684,7 +1684,42 @@ pub async fn uploads_clear(
 
 // ---- health ----------------------------------------------------------
 
-pub async fn health(State(state): State<Arc<AppState>>) -> Response {
+/// Whether the caller may see the full report.
+///
+/// A token is the proof.  A service with no password at all has no
+/// secrets to keep from anybody, so there the answer is yes.
+fn may_see_details(state: &Arc<AppState>, headers: &HeaderMap) -> bool {
+    if !state.auth.auth_required() {
+        return true;
+    }
+    let token = bearer(headers).or_else(|| {
+        headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_string())
+    });
+    match token {
+        Some(token) => state
+            .auth
+            .authenticate_token(&token)
+            .ok()
+            .flatten()
+            .is_some(),
+        None => false,
+    }
+}
+
+/// The service's own report.
+///
+/// The status code and the word beside it say whether the service is
+/// up, and that is all a health check needs.  The details -- how much
+/// room is left on the disk, whether the databases answer, whether a
+/// model service is configured -- are the administrator's business, so
+/// a caller without a token gets the short version.
+pub async fn health(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let db_ok = state
         .db
         .call_sync(|conn| conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)))
@@ -1709,6 +1744,17 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
+    if !may_see_details(&state, &headers) {
+        return (
+            code,
+            Json(json!({
+                "status": status,
+                "app": "SimpleFileManager-rs",
+                "version": env!("CARGO_PKG_VERSION"),
+            })),
+        )
+            .into_response();
+    }
     (
         code,
         Json(json!({
