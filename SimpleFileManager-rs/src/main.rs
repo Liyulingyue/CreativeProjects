@@ -22,6 +22,7 @@ mod settings;
 mod shares;
 mod state;
 mod static_assets;
+mod storage;
 mod trash;
 mod upload_log;
 mod util;
@@ -157,6 +158,17 @@ async fn main() -> anyhow::Result<()> {
         cfg.data_dir.display()
     );
     let state = state::AppState::new(cfg)?;
+    // The device the storage root is on is written down, so that a
+    // disk that is unplugged can be told from a netdisk that is
+    // empty.  It is only written down when the root is there.
+    if storage::status(&state).is_ready() {
+        storage::remember_device(&state);
+    } else {
+        tracing::warn!(
+            "存储根不在它该在的盘上：{}",
+            state.cfg.storage_root.display()
+        );
+    }
     start_background(state.clone());
 
     let app = routes::build(state.clone());

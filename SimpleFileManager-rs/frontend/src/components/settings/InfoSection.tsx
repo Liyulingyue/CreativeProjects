@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { fetchHealth, type ServiceHealth } from '../../api';
+import {
+  fetchHealth,
+  fetchMissingIndex,
+  clearMissingIndex,
+  type ServiceHealth,
+  type StorageInfo,
+} from '../../api';
+import { useToast } from '../ui/Toast';
 import { Card } from './shared';
 
 /** A number of bytes a person can read. */
@@ -34,6 +41,101 @@ function Check({ ok, label, detail }: { ok: boolean; label: string; detail?: str
   );
 }
 
+/** Whether the storage root is on the disk it should be. */
+function StorageStatus({ storage }: { storage: StorageInfo | null }) {
+  if (!storage) {
+    return <div className="text-sm text-slate-400">读取中...</div>;
+  }
+  const ready = storage.status === 'ready';
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-slate-600">存储根所在的盘</span>
+        <span className={`text-xs px-2 py-0.5 rounded-full ${
+          ready ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'
+        }`}>
+          {ready ? '在' : '没在'}
+        </span>
+      </div>
+      {!ready && (
+        <div className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+          {storage.detail}。文件还在盘上，没有丢；插回去就会自己好。
+        </div>
+      )}
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-slate-600">文件系统</span>
+        <span className="text-xs text-slate-500 font-mono">{storage.filesystem || '未知'}</span>
+      </div>
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-slate-600">区分大小写</span>
+        <span className="text-xs text-slate-500">
+          {storage.case_insensitive ? '不区分（Windows 常见的盘）' : '区分'}
+        </span>
+      </div>
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-slate-600">Unix 权限</span>
+        <span className="text-xs text-slate-500">
+          {storage.keeps_permissions ? '保留' : '不保留（挂载参数决定谁能写）'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The index rows whose files are not there.
+ *
+ * They are not thrown away on their own: a file that comes back
+ * should be found again.  The administrator says when they are gone
+ * for good.
+ */
+function MissingIndex({
+  entries,
+  onCleared,
+  onToast,
+}: {
+  entries: { path: string; last_seen: number }[];
+  onCleared: () => void;
+  onToast: (message: string, kind: 'success' | 'error') => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  if (entries.length === 0) {
+    return <div className="text-sm text-slate-400">没有。索引里的每一条都还指着一个在的文件。</div>;
+  }
+  return (
+    <div className="space-y-3">
+      <div className="text-xs text-slate-500">
+        有 {entries.length} 条索引指向的文件现在不在了。文件可能真的被删了，也可能只是盘没插上；
+        这些条目没有自动删掉，等着人来看一眼。
+      </div>
+      <div className="max-h-40 overflow-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+        {entries.slice(0, 50).map(entry => (
+          <div key={entry.path} className="px-3 py-1.5 text-xs font-mono text-slate-600 break-all">
+            {entry.path}
+          </div>
+        ))}
+      </div>
+      <button
+        onClick={async () => {
+          if (!window.confirm(`把这 ${entries.length} 条索引条目删掉？文件回来的话会重新索引。`)) return;
+          setBusy(true);
+          try {
+            const body = await clearMissingIndex();
+            onToast(`清掉了 ${body.removed} 条`, 'success');
+            onCleared();
+          } catch (e) {
+            onToast(e instanceof Error ? e.message : '清理失败', 'error');
+          } finally { setBusy(false); }
+        }}
+        disabled={busy}
+        className="px-3 py-1.5 rounded-lg text-xs text-amber-700 bg-amber-50 hover:bg-amber-100 disabled:opacity-40 transition-colors"
+      >
+        {busy ? '清理中...' : '这些文件确实没了，清掉这些条目'}
+      </button>
+    </div>
+  );
+}
+
 /**
  * What the service is and where it keeps things.
  *
@@ -50,13 +152,31 @@ export function InfoSection({
   storagePath: string;
   dataPath: string;
 }) {
+  const { toast } = useToast();
   const [health, setHealth] = useState<ServiceHealth | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [storage, setStorage] = useState<StorageInfo | null>(null);
+  const [missing, setMissing] = useState<{ path: string; last_seen: number }[]>([]);
 
   useEffect(() => {
     fetchHealth()
       .then(setHealth)
       .catch(e => setError(e instanceof Error ? e.message : '读取失败'));
+  }, []);
+
+  useEffect(() => {
+    const load = () => {
+      import('../../api')
+        .then(m => m.fetchStorageStatus())
+        .then(body => setStorage(body.storage))
+        .catch(() => {});
+      fetchMissingIndex()
+        .then(body => setMissing(body.entries ?? []))
+        .catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 20000);
+    return () => clearInterval(timer);
   }, []);
 
   const disk = health?.checks.disk;
@@ -98,6 +218,7 @@ export function InfoSection({
       </Card>
 
       <Card icon="database" tone="text-blue-500" title="磁盘">
+        <StorageStatus storage={storage} />
         {disk ? (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-sm">
@@ -123,6 +244,12 @@ export function InfoSection({
         ) : (
           <div className="text-sm text-slate-400">{error || '读取中...'}</div>
         )}
+      </Card>
+
+      <Card icon="alert" tone="text-amber-500" title="索引里指向丢失文件的条目">
+        <MissingIndex entries={missing} onCleared={() => {
+          fetchMissingIndex().then(body => setMissing(body.entries ?? [])).catch(() => {});
+        }} onToast={(m, kind) => toast(m, kind)} />
       </Card>
 
       <Card icon="info" tone="text-slate-500" title="运行状态">

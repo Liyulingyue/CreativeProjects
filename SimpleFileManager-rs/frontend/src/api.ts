@@ -725,6 +725,50 @@ export interface TokenAcl {
 }
 
 /**
+ * Whether the storage root is really there.
+ *
+ * A disk of its own can be unplugged, and the path stays behind as an
+ * empty directory on the system disk.  This says which of the two it
+ * is, so that the page can say it out loud instead of showing an
+ * empty netdisk as if that were normal.
+ */
+export interface StorageInfo {
+  status: 'ready' | 'missing' | 'not_mounted';
+  /** What is wrong, when something is. */
+  detail: string;
+  path: string;
+  filesystem: string;
+  /** Whether the disk keeps upper case and lower case apart. */
+  case_insensitive: boolean;
+  /** Whether the disk keeps Unix permissions. */
+  keeps_permissions: boolean;
+}
+
+export async function fetchStorageStatus(): Promise<{ storage: StorageInfo; missing_index: number }> {
+  const res = await authFetch(`${API_BASE}/fs/storage`);
+  if (!res.ok) throw await apiError(res, '读取存储状态失败');
+  return res.json();
+}
+
+/**
+ * The index rows whose files are not there.
+ *
+ * They are not thrown away on their own: a file that comes back should
+ * be found again.  The administrator says when they are gone for good.
+ */
+export async function fetchMissingIndex(): Promise<{ entries: { path: string; first_seen: number; last_seen: number }[]; count: number }> {
+  const res = await authFetch(`${API_BASE}/index/missing`);
+  if (!res.ok) throw await apiError(res, '读取索引丢失条目失败');
+  return res.json();
+}
+
+export async function clearMissingIndex(): Promise<{ removed: number }> {
+  const res = await authFetch(`${API_BASE}/index/missing`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, '清理索引丢失条目失败');
+  return res.json();
+}
+
+/**
  * Throw away the audit entries older than a day.
  *
  * The day is written as it is on a calendar: "2026-12-01".  Everything

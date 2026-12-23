@@ -349,6 +349,21 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
                 detail TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_audit_log_at ON audit_log(at DESC);
+
+            -- Index rows whose file is not there.
+            --
+            -- A file that was deleted is a file that was deleted.  A
+            -- file that is not there because the disk was unplugged is
+            -- a different thing entirely, and the difference is the
+            -- whole point: the first is the user's business, the
+            -- second is a cable.  So a row whose file is missing is
+            -- written down here and waited over, rather than being
+            -- thrown away behind the user's back.
+            CREATE TABLE IF NOT EXISTS missing_index (
+                path TEXT PRIMARY KEY,
+                first_seen INTEGER NOT NULL,
+                last_seen INTEGER NOT NULL
+            );
             "#,
         )
     })?;

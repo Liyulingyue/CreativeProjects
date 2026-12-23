@@ -39,6 +39,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/fs/browse", get(core::fs_browse))
         .route("/api/fs/tree", get(core::fs_tree))
         .route("/api/fs/info", get(core::fs_info))
+        .route("/api/fs/storage", get(core::fs_storage_status))
         .route("/api/fs/create_folder", post(core::fs_create_folder))
         .route("/api/fs/move", post(core::fs_move))
         .route("/api/fs/copy", post(core::fs_copy))
@@ -148,6 +149,8 @@ pub fn build(state: Arc<AppState>) -> Router {
             "/api/audit",
             get(core::audit_list).delete(core::audit_delete),
         )
+        .route("/api/index/missing", get(core::index_missing))
+        .route("/api/index/missing", delete(core::index_missing_clear))
         .route("/api/uploads", get(core::uploads_list))
         .route("/api/uploads", delete(core::uploads_clear))
         // ai / providers / chat / rag / images / ocr / plans / digest / organizer / skills

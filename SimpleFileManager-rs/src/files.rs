@@ -329,6 +329,9 @@ pub fn create_folder(
     let Some(name) = safe_filename(name) else {
         return Err(AppError::BadRequest("文件夹名不合法".into()));
     };
+    // A disk that is not plugged in is not an empty netdisk: writing
+    // here would scatter the files over the system disk.
+    crate::storage::ensure_writable(state)?;
     let parent_path = resolve_under_root(&state.cfg.storage_root, parent)?;
     let target = parent_path.join(&name);
     let target = resolve_under_root(&state.cfg.storage_root, &target.to_string_lossy())?;
@@ -336,6 +339,7 @@ pub fn create_folder(
     if target.exists() {
         return Err(AppError::Conflict("这个文件夹已经在了".into()));
     }
+    crate::storage::ensure_no_case_conflict(state, &parent_path, &name)?;
     std::fs::create_dir_all(&target)?;
     state.invalidate_size(&parent_path);
     crate::audit::record(
@@ -358,12 +362,20 @@ pub fn move_path(
     dest: &str,
     overwrite: &str,
 ) -> AppResult<FileOperation> {
+    crate::storage::ensure_writable(state)?;
     let src_path = resolve_under_root(&state.cfg.storage_root, src)?;
     let mut dest_path = resolve_under_root(&state.cfg.storage_root, dest)?;
     check_access(state, user, &src_path, AccessMode::Write)?;
     check_access(state, user, &dest_path, AccessMode::Write)?;
     if !src_path.exists() {
         return Err(AppError::NotFound("文件不存在".into()));
+    }
+    // A move that lands next to a name it only differs from by upper
+    // case would overwrite it on a disk that cannot tell them apart.
+    if let Some(name) = dest_path.file_name().and_then(|n| n.to_str()) {
+        if let Some(parent) = dest_path.parent() {
+            crate::storage::ensure_no_case_conflict(state, parent, name)?;
+        }
     }
     // A mode nobody knows is a mistake in the request, and it is caught
     // whether or not the destination happens to be there. Left inside the
@@ -451,12 +463,18 @@ pub fn copy_path(
     dest: &str,
     overwrite: &str,
 ) -> AppResult<FileOperation> {
+    crate::storage::ensure_writable(state)?;
     let src_path = resolve_under_root(&state.cfg.storage_root, src)?;
     let mut dest_path = resolve_under_root(&state.cfg.storage_root, dest)?;
     check_access(state, user, &src_path, AccessMode::Read)?;
     check_access(state, user, &dest_path, AccessMode::Write)?;
     if !src_path.exists() {
         return Err(AppError::NotFound("文件不存在".into()));
+    }
+    if let Some(name) = dest_path.file_name().and_then(|n| n.to_str()) {
+        if let Some(parent) = dest_path.parent() {
+            crate::storage::ensure_no_case_conflict(state, parent, name)?;
+        }
     }
     if dest_path.exists() {
         match overwrite {
@@ -588,6 +606,7 @@ pub fn delete_path(
     requested: &str,
     permanent: bool,
 ) -> AppResult<FileOperation> {
+    crate::storage::ensure_writable(state)?;
     let target = resolve_under_root(&state.cfg.storage_root, requested)?;
     check_access(state, user, &target, AccessMode::Write)?;
     if !target.exists() {

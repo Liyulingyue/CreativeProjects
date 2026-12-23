@@ -12,6 +12,7 @@ import { VersionHistory } from './VersionHistory';
 import { useToast } from './ui/Toast';
 import { Icon } from './ui/Icon';
 import { useCollapse } from '../hooks/useCollapse';
+import { StorageBanner } from './StorageBanner';
 
 type ViewMode = 'grid' | 'list' | 'compact';
 
@@ -896,6 +897,7 @@ export function FileManagerPage() {
               <Breadcrumb path={currentPath} onNavigate={handleNavigate} />
             </div>
           </div>
+          <StorageBanner />
           {queue.items.length > 0 && (
             <div className="border-b border-slate-200 bg-slate-50 flex-shrink-0">
               <div className="flex items-center gap-3 px-4 py-2">

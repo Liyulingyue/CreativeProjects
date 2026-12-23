@@ -458,6 +458,55 @@ pub struct AuditDeleteQuery {
     pub before: String,
 }
 
+// ---- the storage root ------------------------------------------------
+
+/// Whether the storage root is really there.
+///
+/// A disk of its own can be unplugged, and the path stays behind as
+/// an empty directory on the system disk.  This says which of the two
+/// it is, so that the page can say it out loud.
+pub async fn fs_storage_status(
+    State(state): State<Arc<AppState>>,
+    Extension(_user): Extension<AuthUser>,
+) -> Json<Value> {
+    Json(json!({
+        "storage": crate::storage::info(&state),
+        "missing_index": crate::search::missing_count(&state),
+    }))
+}
+
+/// The index rows whose files are not there.
+pub async fn index_missing(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let entries = crate::search::missing_index(&state)?;
+    Ok(Json(json!({
+        "entries": entries,
+        "count": entries.len(),
+    })))
+}
+
+/// Forget the index rows whose files are not there.
+///
+/// The administrator saying "these are gone for good".
+pub async fn index_missing_clear(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let removed = crate::search::clear_missing_index(&state)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "index.missing_cleared",
+        "",
+        &format!("清掉了 {removed} 条指向丢失文件的索引"),
+    );
+    Ok(Json(json!({"success": true, "removed": removed})))
+}
+
 // ---- files -----------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -862,6 +911,10 @@ pub async fn fs_upload_init(
     Extension(user): Extension<AuthUser>,
     Query(q): Query<UploadInitQuery>,
 ) -> AppResult<Json<Value>> {
+    // The chunks are written into the storage root before they are
+    // put in place, so an upload into an unplugged disk would leave
+    // pieces of it on the system disk.
+    crate::storage::ensure_writable(&state)?;
     let target_dir = resolve_under_root(&state.cfg.storage_root, &q.path)?;
     check_access(&state, &user, &target_dir, AccessMode::Write)?;
     if !target_dir.is_dir() {
@@ -875,6 +928,7 @@ pub async fn fs_upload_init(
     }
     let sub = crate::files::safe_subdir(&target_dir, &q.rel_dir)?;
     check_access(&state, &user, &sub.join(&name), AccessMode::Write)?;
+    crate::storage::ensure_no_case_conflict(&state, &sub, &name)?;
     let manager = UploadManager::new(&state);
     let owner = user.username.clone();
     let result = manager.init(

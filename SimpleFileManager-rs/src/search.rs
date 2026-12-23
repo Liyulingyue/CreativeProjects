@@ -190,6 +190,13 @@ pub async fn index_file(state: &AppState, path: &Path) -> AppResult<bool> {
 }
 
 pub async fn scan_once(state: &AppState) -> AppResult<usize> {
+    // A disk that is not plugged in is not an empty netdisk, and
+    // scanning it would take every index row with it.  So the scan
+    // waits for the disk.
+    let storage_status = crate::storage::status(state);
+    if !storage_status.is_ready() {
+        return Ok(0);
+    }
     if state
         .scan
         .running
@@ -303,6 +310,13 @@ fn collect_candidates(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Write down the index rows whose files are not there.
+///
+/// The rows are not thrown away: a file that comes back -- because the
+/// disk was plugged in again, or because somebody undid a deletion --
+/// should be found again without being indexed from scratch.  What is
+/// written down is the list, so that the administrator can see it and
+/// decide.
 fn remove_missing(state: &AppState) -> AppResult<()> {
     let known: Vec<String> = state.index_db.call_sync(|conn| {
         let mut stmt = conn.prepare("SELECT path FROM file_index")?;
@@ -312,20 +326,30 @@ fn remove_missing(state: &AppState) -> AppResult<()> {
             .collect();
         Ok(rows)
     })?;
+    let now = crate::util::now_secs();
     for path in known {
         // The key is resolved against the current root: the file is
         // here or it is not, whatever machine the index was built on.
         if !key_to_path(&state.cfg.storage_root, &path).exists() {
-            let _ = state.index_db.call_sync(|conn| {
-                conn.execute("DELETE FROM file_index WHERE path = ?1", [&path])?;
-                Ok(())
-            });
+            // The text of a file that is not there should not be
+            // searchable: the words in it are not in the netdisk
+            // either.  The index row stays, so that the file is
+            // recognised when it comes back.
             let _ = state.search_db.call_sync(|conn| {
                 conn.execute("DELETE FROM fts_files WHERE path = ?1", [&path])?;
                 Ok(())
             });
             let _ = state.db.call_sync(|conn| {
                 conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [&path])?;
+                Ok(())
+            });
+            let _ = state.index_db.call_sync(|conn| {
+                conn.execute(
+                    "INSERT INTO missing_index (path, first_seen, last_seen)
+                     VALUES (?1, ?2, ?2)
+                     ON CONFLICT(path) DO UPDATE SET last_seen = ?2",
+                    rusqlite::params![path, now],
+                )?;
                 Ok(())
             });
         }
@@ -718,6 +742,84 @@ pub async fn hybrid_search(
         "semantic_error": semantic_error,
         "query": query,
     }))
+}
+
+/// The index rows whose files are not there.
+///
+/// They are not thrown away: a file that comes back should be found
+/// again.  But somebody has to be able to see them and say "these are
+/// gone for good", so they are listed here and can be cleared.
+pub fn missing_index(state: &AppState) -> AppResult<Vec<Value>> {
+    let rows: Vec<(String, i64, i64)> = state.index_db.call_sync(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT path, first_seen, last_seen FROM missing_index ORDER BY last_seen DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|(path, first_seen, last_seen)| {
+            json!({
+                "path": virtual_from_key(&path),
+                "first_seen": first_seen,
+                "last_seen": last_seen,
+            })
+        })
+        .collect())
+}
+
+/// Forget the index rows whose files are not there.
+///
+/// This is the administrator saying "these are gone for good": the
+/// rows are dropped, and the text that was indexed with them.
+pub fn clear_missing_index(state: &AppState) -> AppResult<usize> {
+    let paths: Vec<String> = state.index_db.call_sync(|conn| {
+        let mut stmt = conn.prepare("SELECT path FROM missing_index")?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    })?;
+    let count = paths.len();
+    for path in &paths {
+        let _ = state.index_db.call_sync(|conn| {
+            conn.execute("DELETE FROM file_index WHERE path = ?1", [path])?;
+            conn.execute("DELETE FROM missing_index WHERE path = ?1", [path])?;
+            Ok(())
+        });
+        let _ = state.search_db.call_sync(|conn| {
+            conn.execute("DELETE FROM fts_files WHERE path = ?1", [path])?;
+            Ok(())
+        });
+        let _ = state.db.call_sync(|conn| {
+            conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [path])?;
+            Ok(())
+        });
+    }
+    Ok(count)
+}
+
+/// How many index rows point at files that are not there.
+pub fn missing_count(state: &AppState) -> i64 {
+    state
+        .index_db
+        .call_sync(|conn| {
+            let total: i64 =
+                conn.query_row("SELECT COUNT(*) FROM missing_index", [], |row| row.get(0))?;
+            Ok(total)
+        })
+        .unwrap_or(0)
 }
 
 /// The files that have vectors, and how far along each one is.

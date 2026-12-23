@@ -3,6 +3,10 @@ Description=SimpleFileManager 网盘 (SimpleFileManager-rs)
 Documentation=file:///home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/docs/
 After=network-online.target
 Wants=network-online.target
+# 存储根如果在一块会拔插的硬盘上，服务要等它挂上。
+# 没有这一句也能跑：服务自己会看出盘在不在。但加上了更干净——
+# 不然服务可能在盘挂上之前就起来，那时存储根是本机上的一个空目录。
+#RequiresMountsFor=/mnt/netdisk
 
 [Service]
 Type=simple

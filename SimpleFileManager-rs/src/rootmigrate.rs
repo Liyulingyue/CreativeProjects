@@ -111,7 +111,11 @@ fn resolved(path: &Path) -> PathBuf {
 /// resets them makes the whole netdisk look changed.
 pub fn copy_tree(src: &Path, dst: &Path, skip: Option<&Path>) -> Result<CopyStats> {
     let mut stats = CopyStats::default();
-    copy_dir(src, dst, skip, &mut stats)?;
+    // A disk of Windows' making does not keep Unix permissions, and
+    // asking it to will fail.  So the copy is told what the disk can
+    // do, and leaves the permissions alone when it cannot.
+    let keeps_permissions = keeps_unix_permissions(dst);
+    copy_dir(src, dst, skip, &mut stats, keeps_permissions)?;
     // The destination itself has to look like the source.  The service
     // runs as the owner of the files, and it has to be able to write
     // into the root it was given -- a root that belongs to root and
@@ -123,7 +127,13 @@ pub fn copy_tree(src: &Path, dst: &Path, skip: Option<&Path>) -> Result<CopyStat
     Ok(stats)
 }
 
-fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) -> Result<()> {
+fn copy_dir(
+    src: &Path,
+    dst: &Path,
+    skip: Option<&Path>,
+    stats: &mut CopyStats,
+    keeps_permissions: bool,
+) -> Result<()> {
     fs::create_dir_all(dst).with_context(|| format!("建不了目录 {}", dst.display()))?;
     let entries = fs::read_dir(src).with_context(|| format!("读不了目录 {}", src.display()))?;
     for entry in entries {
@@ -143,11 +153,13 @@ fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) 
                     continue;
                 }
             }
-            copy_dir(&from, &to, skip, stats)?;
+            copy_dir(&from, &to, skip, stats, keeps_permissions)?;
             stats.dirs += 1;
             keep_times(&to, &meta)?;
-            keep_permissions(&to, &meta)?;
-            keep_owner(&to, &meta);
+            if keeps_permissions {
+                keep_permissions(&to, &meta)?;
+                keep_owner(&to, &meta);
+            }
         } else if meta.is_file() {
             fs::copy(&from, &to).with_context(|| {
                 format!("复制不了 {} 到 {}", from.display(), to.display())
@@ -157,13 +169,15 @@ fn copy_dir(src: &Path, dst: &Path, skip: Option<&Path>, stats: &mut CopyStats) 
             // times are set.  So it is made writable for a moment, and
             // the permissions of the source go back afterwards.
             let mut perms = meta.permissions();
-            if perms.readonly() {
+            if perms.readonly() && keeps_permissions {
                 perms.set_readonly(false);
                 fs::set_permissions(&to, perms)?;
             }
             keep_times(&to, &meta)?;
-            fs::set_permissions(&to, meta.permissions())?;
-            keep_owner(&to, &meta);
+            if keeps_permissions {
+                fs::set_permissions(&to, meta.permissions())?;
+                keep_owner(&to, &meta);
+            }
             stats.files += 1;
             stats.bytes += meta.len();
         }
@@ -197,6 +211,22 @@ fn keep_times(path: &Path, meta: &fs::Metadata) -> Result<()> {
 fn keep_permissions(path: &Path, meta: &fs::Metadata) -> Result<()> {
     fs::set_permissions(path, meta.permissions())?;
     Ok(())
+}
+
+/// Whether the disk keeps Unix permissions.
+///
+/// exFAT and NTFS do not, and asking them to will fail with a
+/// permission error that has nothing to do with the copy.  On such a
+/// disk the ownership is decided by how the disk is mounted, and the
+/// copy leaves it alone.
+fn keeps_unix_permissions(path: &Path) -> bool {
+    match crate::storage::filesystem_of(path) {
+        Some(fstype) => !matches!(
+            fstype.as_str(),
+            "exfat" | "vfat" | "ntfs" | "ntfs3" | "msdos" | "fuseblk"
+        ),
+        None => true,
+    }
 }
 
 /// Who owns the file stays who owns the file.
@@ -696,6 +726,13 @@ pub fn run(argv: &[String]) -> Result<()> {
                 set_owner_to(&new_manager, &user)?;
             }
         }
+        // The device the new storage root is on is written down, so
+        // that a disk that is unplugged later can be told from a
+        // netdisk that is empty.
+        if let Some(device) = crate::storage::device_of(&to) {
+            let _ = fs::write(new_manager.join("storage-device"), device.to_string());
+        }
+
         Ok(())
     })();
 

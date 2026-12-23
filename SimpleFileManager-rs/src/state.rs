@@ -96,7 +96,13 @@ impl AppState {
             .build()?;
 
         std::fs::create_dir_all(cfg.thumbnails_dir())?;
-        std::fs::create_dir_all(cfg.uploads_dir())?;
+        // The uploads directory lives in the storage root, and the
+        // storage root may be a disk that is not plugged in.  Making
+        // the directory here would put it on the system disk, where it
+        // would sit next to the real one and be found later.
+        if crate::storage::status_probe(&cfg).is_ready() {
+            std::fs::create_dir_all(cfg.uploads_dir())?;
+        }
 
         let state = Arc::new(Self {
             cfg,

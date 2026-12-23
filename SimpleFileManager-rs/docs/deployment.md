@@ -306,3 +306,5 @@ sudo bash deploy/deploy.sh
 
 拉代码 → 在 Docker 里编译 → 取出二进制 → 装到 `/opt/sfm-rs/sfm-rs` → systemd 重启 → 健康检查。
 脚本在仓库里，不在谁家的临时目录里。
+
+存储根放在会拔插的硬盘上：见 [external-disk.md](external-disk.md)。
