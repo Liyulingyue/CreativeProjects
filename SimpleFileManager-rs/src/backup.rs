@@ -213,6 +213,10 @@ impl<'a> Mirror<'a> {
                     if skip(&path) {
                         continue;
                     }
+                    if self.cancelled() {
+                        self.complete = false;
+                        return;
+                    }
                     self.seen.insert(rel);
                     let meta = match entry.metadata() {
                         Ok(meta) => meta,
@@ -430,6 +434,19 @@ fn real_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Whether two paths are on the same filesystem.
+fn same_filesystem(a: &Path, b: &Path) -> bool {
+    match (
+        crate::storage::filesystem_id(a),
+        crate::storage::filesystem_id(b),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        // Without a way to tell, the answer that keeps the data
+        // safe is "they are the same".
+        _ => true,
+    }
+}
+
 /// The target and the sources may not be inside one another.
 ///
 /// A target inside a source would copy itself, forever; a source
@@ -495,10 +512,21 @@ pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
         None => return Err("这台机器没有允许冷备的目录".into()),
     }
     if !target.is_dir() {
-        return Err(format!(
-            "冷备目录不在：{}（目标盘是不是没插上？）",
-            target.display()
-        ));
+        // The directory can be made -- but only where the backup disk
+        // is.  A mount point that is empty because the disk was
+        // unplugged is on the system disk, and a backup written there
+        // is no backup at all.
+        if let Some(parent) = target.parent() {
+            if parent.is_dir() && !same_filesystem(parent, Path::new("/")) {
+                let _ = std::fs::create_dir_all(&target);
+            }
+        }
+        if !target.is_dir() {
+            return Err(format!(
+                "冷备目录不在：{}（目标盘是不是没插上？）",
+                target.display()
+            ));
+        }
     }
 
     // The target cannot be the source, or inside it: the copy would
