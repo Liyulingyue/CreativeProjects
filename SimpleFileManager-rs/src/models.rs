@@ -74,6 +74,17 @@ pub struct AuthUser {
     /// `None` means a normal session token: permissions come from the
     /// account role. `Some` means an API token with explicit scopes.
     pub scopes: Option<Vec<String>>,
+    /// The API token this identity came from, if any.
+    ///
+    /// A key is a delegation of the account, and a delegation can be
+    /// narrower than the account it belongs to.  The account may be an
+    /// administrator and still not see through this key what the
+    /// administrator sees.  A session has no token here: it is the
+    /// account itself.
+    pub token_id: Option<String>,
+    /// What this key sees where no rule says otherwise: "all" or
+    /// "none".  Only a key has one.
+    pub default_mode: Option<String>,
 }
 
 impl AuthUser {
@@ -92,14 +103,31 @@ impl AuthUser {
         }
     }
 
+    /// Whether this identity is a key rather than a person at a keyboard.
+    pub fn is_key(&self) -> bool {
+        self.token_id.is_some()
+    }
+
     pub fn anonymous_admin() -> Self {
         Self {
             id: "".into(),
             username: "admin".into(),
             role: "admin".into(),
             scopes: None,
+            token_id: None,
+            default_mode: None,
         }
     }
+}
+
+/// One rule of a key's view: what it may do at this path.
+#[derive(Debug, Clone, Serialize)]
+pub struct TokenRule {
+    pub id: String,
+    pub path: String,
+    /// "none" (not even visible), "read" or "write".
+    pub mode: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,6 +136,10 @@ pub struct ApiTokenInfo {
     pub name: String,
     pub prefix: String,
     pub scopes: Vec<String>,
+    /// What the key sees where no rule says otherwise: "all" or "none".
+    pub default_mode: String,
+    /// How many rules the key has.
+    pub rule_count: i64,
     pub created_at: i64,
     pub expires_at: i64,
     pub last_used_at: Option<i64>,
@@ -196,6 +228,13 @@ pub struct Settings {
     pub max_output_tokens: usize,
     pub digest_max_tokens: usize,
     pub thinking_enabled: bool,
+    /// Whether a key may run commands in the sandbox.
+    ///
+    /// The sandbox mounts the storage root, and it cannot be narrowed
+    /// to one key's view of it, so a key is kept out of it by default.
+    /// Turning this on gives every key the whole root, and it says so
+    /// here.
+    pub key_sandbox_enabled: bool,
 }
 
 impl Default for Settings {
@@ -219,6 +258,7 @@ impl Default for Settings {
             max_output_tokens: 4096,
             digest_max_tokens: 4096,
             thinking_enabled: false,
+            key_sandbox_enabled: false,
         }
     }
 }

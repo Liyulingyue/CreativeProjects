@@ -1428,6 +1428,8 @@ mod move_tests {
             username: "admin".into(),
             role: "admin".into(),
             scopes: None,
+            token_id: None,
+            default_mode: None,
         }
     }
 

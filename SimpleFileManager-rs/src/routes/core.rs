@@ -111,6 +111,11 @@ pub struct CreateApiTokenRequest {
     pub scopes: Vec<String>,
     #[serde(default = "default_token_expiry_days")]
     pub expires_days: i64,
+    /// What the key sees where no rule says otherwise: "all" or
+    /// "none".  A key that starts out seeing nothing is a key whose
+    /// owner meant to hand out a narrow view.
+    #[serde(default)]
+    pub default_mode: String,
 }
 
 fn default_token_expiry_days() -> i64 {
@@ -122,20 +127,112 @@ pub async fn api_tokens_create(
     Extension(user): Extension<AuthUser>,
     Json(req): Json<CreateApiTokenRequest>,
 ) -> AppResult<Json<Value>> {
-    let (info, token) =
-        state
-            .auth
-            .create_api_token(&user, &req.name, &req.scopes, req.expires_days)?;
+    let (info, token) = state.auth.create_api_token(
+        &user,
+        &req.name,
+        &req.scopes,
+        req.expires_days,
+        &req.default_mode,
+    )?;
     Ok(Json(json!({
         "id": info.id,
         "name": info.name,
         "prefix": info.prefix,
         "scopes": info.scopes,
+        "default_mode": info.default_mode,
         "created_at": info.created_at,
         "expires_at": info.expires_at,
         "token": token,
         "warning": "这个 token 只显示一次，请现在保存。",
     })))
+}
+
+// ---- the view of a key ------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct AclRuleRequest {
+    /// The path the rule is about, in the netdisk's own form.
+    #[serde(default)]
+    pub path: String,
+    /// "none" (not even visible), "read" or "write".
+    #[serde(default)]
+    pub mode: String,
+    /// Whose rule it is: "token" for this key alone, "all" for every
+    /// key.  A rule of every key is how a folder that no key may see
+    /// is written down once.
+    #[serde(default)]
+    pub scope: String,
+}
+
+#[derive(Deserialize)]
+pub struct AclDefaultRequest {
+    /// "all" or "none".
+    #[serde(default)]
+    pub mode: String,
+}
+
+pub async fn api_token_acl(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.token_exists(&id)? {
+        return Err(AppError::NotFound("没有这个密钥".into()));
+    }
+    let default_mode = state.auth.token_default_mode(&id)?;
+    let rules = state.auth.token_rules(&id)?;
+    let global_rules = state.auth.global_token_rules()?;
+    Ok(Json(json!({
+        "token_id": id,
+        "default_mode": default_mode,
+        "rules": rules,
+        "global_rules": global_rules,
+    })))
+}
+
+pub async fn api_token_acl_set(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<AclRuleRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.token_exists(&id)? {
+        return Err(AppError::NotFound("没有这个密钥".into()));
+    }
+    let subject = match req.scope.trim().to_ascii_lowercase().as_str() {
+        "all" | "global" | "every" => crate::auth::ALL_KEYS.to_string(),
+        _ => id.clone(),
+    };
+    let rule = state.auth.set_token_rule(&subject, &req.path, &req.mode)?;
+    Ok(Json(json!(rule)))
+}
+
+pub async fn api_token_acl_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(rule_id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.delete_token_rule(&rule_id)? {
+        return Err(AppError::NotFound("没有这条规则".into()));
+    }
+    Ok(Json(json!({"success": true, "id": rule_id})))
+}
+
+pub async fn api_token_acl_default(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<AclDefaultRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.token_exists(&id)? {
+        return Err(AppError::NotFound("没有这个密钥".into()));
+    }
+    let mode = state.auth.set_token_default_mode(&id, &req.mode)?;
+    Ok(Json(json!({"default_mode": mode})))
 }
 
 pub async fn api_tokens_list(

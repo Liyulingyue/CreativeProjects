@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { createApiToken, listApiTokens, revokeApiToken, type ApiTokenInfo } from '../../api';
+import {
+  createApiToken,
+  deleteTokenAclRule,
+  fetchTokenAcl,
+  listApiTokens,
+  revokeApiToken,
+  setTokenAclDefault,
+  setTokenAclRule,
+  type ApiTokenInfo,
+  type TokenAcl,
+  type TokenRule,
+} from '../../api';
 import { copyToClipboard } from '../../clipboard';
 import { useToast } from '../ui/Toast';
 import { Card, inputClass } from './shared';
@@ -17,6 +28,12 @@ const EXPIRY_OPTIONS = [
   { days: 0, label: '永不过期' },
 ];
 
+const MODES: { id: string; label: string; hint: string }[] = [
+  { id: 'none', label: '不可见', hint: '连目录都列不出来' },
+  { id: 'read', label: '只读', hint: '能看，不能改' },
+  { id: 'write', label: '可读写', hint: '和平时一样' },
+];
+
 function formatDate(seconds: number): string {
   if (!seconds) return '永不过期';
   const d = new Date(seconds * 1000);
@@ -26,6 +43,167 @@ function formatDate(seconds: number): string {
 
 function scopeLabel(scope: string): string {
   return SCOPES.find(s => s.id === scope)?.label ?? scope;
+}
+
+function modeLabel(mode: string): string {
+  return MODES.find(m => m.id === mode)?.label ?? mode;
+}
+
+/** One rule, with a way to take it away. */
+function RuleRow({ rule, onDelete }: { rule: TokenRule; onDelete: () => void }) {
+  return (
+    <div className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1.5">
+      <code className="font-mono text-slate-700 truncate flex-1 min-w-0">{rule.path || '/'}</code>
+      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 flex-shrink-0">
+        {modeLabel(rule.mode)}
+      </span>
+      <button
+        onClick={onDelete}
+        className="flex-shrink-0 text-[11px] text-red-500 hover:text-red-700 transition-colors"
+      >
+        删掉
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The view of one key: what it may see and what it may change.
+ *
+ * A key is a delegation of the account it belongs to, and a delegation
+ * can be narrower than the account.  So the key has a default -- all of
+ * the netdisk, or nothing of it -- and a list of rules that say
+ * otherwise.
+ *
+ * A rule can be about this key alone, or about every key.  The second
+ * kind is how a folder that no key may see is written down once
+ * instead of once per key; a key may still override it by having a
+ * rule of its own at the same path.
+ */
+function AclEditor({
+  token,
+  acl,
+  onChanged,
+}: {
+  token: ApiTokenInfo;
+  acl: TokenAcl | null;
+  onChanged: () => void;
+}) {
+  const { toast } = useToast();
+  const [path, setPath] = useState('');
+  const [mode, setMode] = useState('none');
+  const [scope, setScope] = useState('token');
+  const [busy, setBusy] = useState(false);
+
+  const add = async () => {
+    if (!path.trim()) {
+      toast('先写一个路径', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      await setTokenAclRule(token.id, path.trim(), mode, scope);
+      setPath('');
+      toast('规则已保存', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '保存失败', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (rule: TokenRule) => {
+    try {
+      await deleteTokenAclRule(rule.id);
+      toast('规则已删掉', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '删除失败', 'error');
+    }
+  };
+
+  const setDefault = async (value: string) => {
+    try {
+      await setTokenAclDefault(token.id, value);
+      toast('默认可见范围已改', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '保存失败', 'error');
+    }
+  };
+
+  const defaultMode = acl?.default_mode ?? token.default_mode ?? 'all';
+
+  return (
+    <div className="mt-2 pt-2 border-t border-slate-100 space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[11px] text-slate-500">默认能看到</span>
+        {[
+          { id: 'all', label: '全部' },
+          { id: 'none', label: '什么都没有' },
+        ].map(option => (
+          <button
+            key={option.id}
+            onClick={() => setDefault(option.id)}
+            disabled={defaultMode === option.id}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+              defaultMode === option.id
+                ? 'bg-indigo-600 text-white'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+        <span className="text-[11px] text-slate-400">
+          {defaultMode === 'all' ? '（除非下面有规则挡住）' : '（只有规则放行的路径才看得见）'}
+        </span>
+      </div>
+
+      {acl && acl.rules.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-[11px] text-slate-400">这把 key 自己的规则</div>
+          {acl.rules.map(rule => (
+            <RuleRow key={rule.id} rule={rule} onDelete={() => remove(rule)} />
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input
+          className={`${inputClass} flex-1 min-w-[8rem]`}
+          placeholder="路径，如 /合同 或 /合同/2026"
+          value={path}
+          onChange={e => setPath(e.target.value)}
+        />
+        <select
+          className={`${inputClass} w-auto`}
+          value={mode}
+          onChange={e => setMode(e.target.value)}
+        >
+          {MODES.map(m => (
+            <option key={m.id} value={m.id}>{m.label}</option>
+          ))}
+        </select>
+        <select
+          className={`${inputClass} w-auto`}
+          value={scope}
+          onChange={e => setScope(e.target.value)}
+        >
+          <option value="token">只对这把 key</option>
+          <option value="all">对所有 key</option>
+        </select>
+        <button
+          onClick={add}
+          disabled={busy}
+          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors"
+        >
+          {busy ? '保存中...' : '加一条'}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
@@ -42,6 +220,12 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
   // that revoking that token takes the secret off the screen too --
   // there is no point showing a token that no longer works.
   const [fresh, setFresh] = useState<{ id: string; token: string } | null>(null);
+  // Which key has its rules open, and what they are.
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [acl, setAcl] = useState<TokenAcl | null>(null);
+  // The rules that hold for every key. They are shown once, above the
+  // list, because they are not about any one key.
+  const [globalRules, setGlobalRules] = useState<TokenRule[]>([]);
 
   const refresh = useCallback(async () => {
     try {
@@ -50,6 +234,16 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
       toast(e instanceof Error ? e.message : '读取 API Token 列表失败', 'error');
     } finally {
       setIsLoading(false);
+    }
+  }, [toast]);
+
+  const loadAcl = useCallback(async (tokenId: string) => {
+    try {
+      const loaded = await fetchTokenAcl(tokenId);
+      setAcl(loaded);
+      setGlobalRules(loaded.global_rules);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '读取密钥可见范围失败', 'error');
     }
   }, [toast]);
 
@@ -91,6 +285,32 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  const toggleOpen = async (token: ApiTokenInfo) => {
+    if (openId === token.id) {
+      setOpenId(null);
+      setAcl(null);
+      return;
+    }
+    setOpenId(token.id);
+    setAcl(null);
+    await loadAcl(token.id);
+  };
+
+  const reloadAcl = async () => {
+    await refresh();
+    if (openId) await loadAcl(openId);
+  };
+
+  const removeGlobal = async (rule: TokenRule) => {
+    try {
+      await deleteTokenAclRule(rule.id);
+      toast('规则已删掉', 'success');
+      await reloadAcl();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '删除失败', 'error');
+    }
+  };
+
   const now = Math.floor(Date.now() / 1000);
 
   return (
@@ -129,6 +349,20 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
           </div>
         )}
 
+        {globalRules.length > 0 && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+            <div className="text-xs font-medium text-slate-700">
+              所有 key 共同的规则
+              <span className="text-slate-400 font-normal">
+                （对每把 key 都生效，除非那把 key 在同一个路径上有自己的规则）
+              </span>
+            </div>
+            {globalRules.map(rule => (
+              <RuleRow key={rule.id} rule={rule} onDelete={() => removeGlobal(rule)} />
+            ))}
+          </div>
+        )}
+
         {isLoading ? (
           <div className="text-xs text-slate-400">加载中...</div>
         ) : tokens.length === 0 ? (
@@ -137,41 +371,58 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
           <div className="space-y-2">
             {tokens.map(token => {
               const expired = token.expires_at !== 0 && token.expires_at < now;
+              const isOpen = openId === token.id;
               return (
-                <div key={token.id} className="rounded-lg border border-slate-200 bg-white p-3 flex items-start gap-3">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium text-sm text-slate-800 truncate">{token.name}</span>
-                      {token.scopes.map(scope => (
-                        <span
-                          key={scope}
-                          className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                            scope === 'admin'
-                              ? 'bg-red-100 text-red-700'
-                              : scope === 'write'
-                                ? 'bg-amber-100 text-amber-700'
-                                : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {scopeLabel(scope)}
-                        </span>
-                      ))}
-                      {expired && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 font-medium">已过期</span>
-                      )}
+                <div key={token.id} className="rounded-lg border border-slate-200 bg-white p-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-sm text-slate-800 truncate">{token.name}</span>
+                        {token.scopes.map(scope => (
+                          <span
+                            key={scope}
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                              scope === 'admin'
+                                ? 'bg-red-100 text-red-700'
+                                : scope === 'write'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {scopeLabel(scope)}
+                          </span>
+                        ))}
+                        {expired && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 font-medium">已过期</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">{token.prefix}…</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        创建于 {formatDate(token.created_at)} · 过期于 {formatDate(token.expires_at)}
+                        {token.last_used_at ? ` · 最近使用 ${formatDate(token.last_used_at)}` : ' · 还没用过'}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">{token.prefix}…</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      创建于 {formatDate(token.created_at)} · 过期于 {formatDate(token.expires_at)}
-                      {token.last_used_at ? ` · 最近使用 ${formatDate(token.last_used_at)}` : ' · 还没用过'}
+                    <div className="flex flex-shrink-0 flex-col items-end gap-1">
+                      {isAdmin && (
+                        <button
+                          onClick={() => toggleOpen(token)}
+                          className="px-2 py-1 rounded text-xs text-indigo-600 hover:bg-indigo-50 transition-colors"
+                        >
+                          {isOpen ? '收起可见范围' : '可见范围'}
+                          {token.rule_count > 0 && !isOpen ? `（${token.rule_count}）` : ''}
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleRevoke(token)}
+                        className="px-2 py-1 rounded text-xs text-red-500 hover:bg-red-50 transition-colors"
+                      >
+                        吊销
+                      </button>
                     </div>
                   </div>
-                  <button
-                    onClick={() => handleRevoke(token)}
-                    className="flex-shrink-0 px-2 py-1 rounded text-xs text-red-500 hover:bg-red-50 transition-colors"
-                  >
-                    吊销
-                  </button>
+                  {isOpen && (
+                    <AclEditor token={token} acl={acl} onChanged={reloadAcl} />
+                  )}
                 </div>
               );
             })}

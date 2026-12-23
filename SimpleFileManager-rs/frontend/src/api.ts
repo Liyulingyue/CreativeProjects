@@ -636,6 +636,14 @@ export interface ApiTokenInfo {
   /** The first 12 characters of the token, enough to recognise it. */
   prefix: string;
   scopes: string[];
+  /**
+   * What the key sees where no rule says otherwise: "all" (it sees the
+   * whole netdisk) or "none" (it sees nothing until a rule opens
+   * something).
+   */
+  default_mode: string;
+  /** How many rules the key has of its own. */
+  rule_count: number;
   /** Unix seconds. */
   created_at: number;
   /** Unix seconds; 0 means it never expires. */
@@ -669,6 +677,70 @@ export async function createApiToken(input: { name: string; scopes: string[]; ex
 export async function revokeApiToken(id: string): Promise<void> {
   const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw await apiError(res, '吊销 API Token 失败');
+}
+
+/**
+ * One rule of a key's view: what it may do at a path.
+ *
+ * "none" means the path is not even visible, "read" means it can be
+ * looked at but not changed, "write" means it can be changed too.
+ */
+export interface TokenRule {
+  id: string;
+  path: string;
+  mode: string;
+  created_at: number;
+}
+
+/** The view of one key: its own rules, and the rules of every key. */
+export interface TokenAcl {
+  token_id: string;
+  default_mode: string;
+  rules: TokenRule[];
+  global_rules: TokenRule[];
+}
+
+export async function fetchTokenAcl(tokenId: string): Promise<TokenAcl> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(tokenId)}/acl`);
+  if (!res.ok) throw await apiError(res, '读取密钥可见范围失败');
+  return res.json();
+}
+
+/**
+ * Give a key a rule, or change the one it has.
+ *
+ * The scope says whose rule it is: "token" for this key alone, "all"
+ * for every key.  A rule of every key is how a folder that no key may
+ * see is written down once instead of once per key.
+ */
+export async function setTokenAclRule(
+  tokenId: string,
+  path: string,
+  mode: string,
+  scope: string,
+): Promise<TokenRule> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(tokenId)}/acl`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, mode, scope }),
+  });
+  if (!res.ok) throw await apiError(res, '保存规则失败');
+  return res.json();
+}
+
+export async function deleteTokenAclRule(ruleId: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/acl/${encodeURIComponent(ruleId)}`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, '删除规则失败');
+}
+
+export async function setTokenAclDefault(tokenId: string, mode: string): Promise<{ default_mode: string }> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(tokenId)}/acl/default`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) throw await apiError(res, '保存默认可见范围失败');
+  return res.json();
 }
 
 /**

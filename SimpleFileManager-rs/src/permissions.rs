@@ -3,36 +3,210 @@ use crate::models::AuthUser;
 use crate::state::AppState;
 use std::path::Path;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum AccessMode {
     Read,
     Write,
 }
 
-pub fn effective_restriction(
-    relative_path: &str,
-    restrictions: &[(String, String)],
-) -> Option<String> {
-    let rel = relative_path.trim().trim_matches('/');
-    let mut best: Option<&str> = None;
-    let mut best_depth: i64 = -1;
-    for (path, restriction) in restrictions {
-        let g = path.trim().trim_matches('/');
-        let matches = if g.is_empty() {
-            true
+/// What a path may be used for.
+///
+/// The order of the variants is the order of strictness: `None` is
+/// stricter than `Read`, and `Read` is stricter than `Write`.  That is
+/// what lets two rules be combined by taking the smaller one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Mode {
+    /// Not even visible.
+    None = 0,
+    /// Visible, not writable.
+    Read = 1,
+    /// Visible and writable.
+    Write = 2,
+}
+
+impl Mode {
+    pub fn parse(value: &str) -> Option<Mode> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "deny" | "hidden" | "no" => Some(Mode::None),
+            "read" | "ro" => Some(Mode::Read),
+            "write" | "rw" | "all" | "yes" => Some(Mode::Write),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::None => "none",
+            Mode::Read => "read",
+            Mode::Write => "write",
+        }
+    }
+
+    /// The stricter of two.
+    pub fn strictest(self, other: Mode) -> Mode {
+        if other < self {
+            other
         } else {
-            rel == g || rel.starts_with(&format!("{g}/"))
-        };
+            self
+        }
+    }
+}
+
+/// What one principal may do, and where.
+///
+/// A principal is either a person at a keyboard (a session) or a key.
+/// Both have rules; they differ in where the rules come from and in
+/// what the default is.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    /// The mode where no rule says otherwise.
+    pub default_mode: Mode,
+    /// The rules of this key, as (path, mode).
+    pub rules: Vec<(String, Mode)>,
+    /// The rules of every key, as (path, mode).
+    ///
+    /// A rule of every key is how a folder that no key may see is
+    /// written down once instead of once per key.  A key may still
+    /// override it by having a rule of its own at the same path.
+    pub global: Vec<(String, Mode)>,
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Mode::Write
+    }
+}
+
+/// The deepest rule that reaches a path.
+fn deepest(rules: &[(String, Mode)], relative: &str) -> Option<(usize, Mode)> {
+    let rel = relative.trim().trim_matches('/');
+    let mut best: Option<(usize, Mode)> = None;
+    for (path, mode) in rules {
+        let g = path.trim().trim_matches('/');
+        let matches = g.is_empty() || rel == g || rel.starts_with(&format!("{g}/"));
         if !matches {
             continue;
         }
-        let depth = g.len() as i64;
-        if depth >= best_depth {
-            best = Some(restriction);
-            best_depth = depth;
+        let depth = g.len();
+        if best.map(|(d, _)| depth >= d).unwrap_or(true) {
+            best = Some((depth, *mode));
         }
     }
-    best.map(|s| s.to_string())
+    best
+}
+
+impl View {
+    /// The mode at a path.
+    ///
+    /// The deepest path that reaches it wins.  Where a rule of this key
+    /// and a rule of every key reach the same depth, the rule of this
+    /// key wins: it is the more specific one.
+    pub fn mode_at(&self, relative: &str) -> Mode {
+        let own = deepest(&self.rules, relative);
+        let global = deepest(&self.global, relative);
+        match (own, global) {
+            (Some((own_depth, own_mode)), Some((global_depth, global_mode))) => {
+                if global_depth > own_depth {
+                    global_mode
+                } else {
+                    own_mode
+                }
+            }
+            (Some((_, mode)), None) => mode,
+            (None, Some((_, mode))) => mode,
+            (None, None) => self.default_mode,
+        }
+    }
+}
+
+/// The path of a target relative to the storage root.
+fn relative_to_root(state: &AppState, target: &Path) -> AppResult<String> {
+    let root = state
+        .cfg
+        .storage_root
+        .canonicalize()
+        .unwrap_or_else(|_| state.cfg.storage_root.clone());
+    let canonical = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    canonical
+        .strip_prefix(&root)
+        .map(|p| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .map_err(|_| AppError::Forbidden("没有访问这个位置的权限".into()))
+}
+
+/// The restrictions of the account itself.
+///
+/// They are the floor: whatever a key is given, it cannot be given
+/// more than the account it was handed out by.
+fn account_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
+    let restrictions = state.auth.restrictions_for(&user.id)?;
+    if restrictions.is_empty() {
+        return Ok(None);
+    }
+    let rules = restrictions
+        .into_iter()
+        .filter_map(|(path, restriction)| match restriction.trim() {
+            "none" => Some((path, Mode::None)),
+            "read" => Some((path, Mode::Read)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(View {
+        default_mode: Mode::Write,
+        rules,
+        global: Vec::new(),
+    }))
+}
+
+/// The view of the key, if this identity is a key.
+fn key_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
+    let Some(token_id) = user.token_id.as_deref() else {
+        return Ok(None);
+    };
+    let rules = rules_of(state.auth.token_rules(token_id)?);
+    let global = rules_of(state.auth.global_token_rules()?);
+    let default_mode = user
+        .default_mode
+        .as_deref()
+        .and_then(Mode::parse)
+        .unwrap_or(Mode::Write);
+    Ok(Some(View {
+        default_mode,
+        rules,
+        global,
+    }))
+}
+
+/// The rules of a set of rows, in the shape the view wants them.
+fn rules_of(rows: Vec<crate::models::TokenRule>) -> Vec<(String, Mode)> {
+    rows.into_iter()
+        .filter_map(|rule| Mode::parse(&rule.mode).map(|mode| (rule.path, mode)))
+        .collect()
+}
+
+/// What this principal may do at this path.
+///
+/// Three things are combined, and the strictest wins: the scope of
+/// the key, the restrictions of the account, and the rules of the key.
+pub fn allowed_mode(state: &AppState, user: &AuthUser, target: &Path) -> AppResult<Mode> {
+    let relative = relative_to_root(state, target)?;
+    let mut allowed = Mode::Write;
+    if let Some(view) = account_view(state, user)? {
+        allowed = allowed.strictest(view.mode_at(&relative));
+    }
+    if let Some(view) = key_view(state, user)? {
+        allowed = allowed.strictest(view.mode_at(&relative));
+    }
+    Ok(allowed)
 }
 
 pub fn check_access(
@@ -47,35 +221,26 @@ pub fn check_access(
     if mode == AccessMode::Write && !user.has_scope("write") {
         return Err(AppError::Forbidden("这个 token 没有写权限".into()));
     }
-    if user.is_admin() {
+
+    // A person at a keyboard who is an administrator sees everything.
+    // A key never gets that: a key is a delegation, and a delegation
+    // can be narrower than the account it was handed out by.  The
+    // administrator who hands out the key still sees everything; that
+    // is the point of delegating.
+    if user.is_admin() && !user.is_key() {
         return Ok(());
     }
-    let root = state
-        .cfg
-        .storage_root
-        .canonicalize()
-        .unwrap_or_else(|_| state.cfg.storage_root.clone());
-    let canonical = target
-        .canonicalize()
-        .unwrap_or_else(|_| target.to_path_buf());
-    let relative = canonical
-        .strip_prefix(&root)
-        .map(|p| {
-            p.components()
-                .map(|c| c.as_os_str().to_string_lossy().to_string())
-                .collect::<Vec<_>>()
-                .join("/")
-        })
-        .map_err(|_| AppError::Forbidden("没有访问这个位置的权限".into()))?;
 
-    let restrictions = state.auth.restrictions_for(&user.id)?;
-    match effective_restriction(&relative, &restrictions).as_deref() {
-        None => Ok(()),
-        Some("none") => Err(AppError::Forbidden("没有访问这个位置的权限".into())),
-        Some("read") if mode == AccessMode::Write => {
-            Err(AppError::Forbidden("这个位置是只读的".into()))
+    match allowed_mode(state, user, target)? {
+        Mode::None => Err(AppError::Forbidden("没有访问这个位置的权限".into())),
+        Mode::Read => {
+            if mode == AccessMode::Write {
+                Err(AppError::Forbidden("这个位置是只读的".into()))
+            } else {
+                Ok(())
+            }
         }
-        _ => Ok(()),
+        Mode::Write => Ok(()),
     }
 }
 
@@ -88,11 +253,126 @@ pub fn visible_children<'a>(
     user: &AuthUser,
     entries: &'a [std::path::PathBuf],
 ) -> Vec<&'a std::path::PathBuf> {
-    if user.is_admin() {
+    if user.is_admin() && !user.is_key() {
         return entries.iter().collect();
     }
     entries
         .iter()
         .filter(|entry| can_access(state, user, entry, AccessMode::Read))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(default_mode: Mode, rules: &[(&str, Mode)]) -> View {
+        View {
+            default_mode,
+            rules: rules
+                .iter()
+                .map(|(path, mode)| (path.to_string(), *mode))
+                .collect(),
+            global: Vec::new(),
+        }
+    }
+
+    fn view_with_global(
+        default_mode: Mode,
+        rules: &[(&str, Mode)],
+        global: &[(&str, Mode)],
+    ) -> View {
+        View {
+            default_mode,
+            rules: rules
+                .iter()
+                .map(|(path, mode)| (path.to_string(), *mode))
+                .collect(),
+            global: global
+                .iter()
+                .map(|(path, mode)| (path.to_string(), *mode))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_default_is_used_where_no_rule_reaches() {
+        let v = view(Mode::Write, &[("a", Mode::None)]);
+        assert_eq!(v.mode_at("b/c"), Mode::Write);
+        assert_eq!(v.mode_at("a"), Mode::None);
+        assert_eq!(v.mode_at("a/b"), Mode::None);
+    }
+
+    #[test]
+    fn the_deepest_rule_wins() {
+        let v = view(Mode::Write, &[("a", Mode::None), ("a/b", Mode::Read)]);
+        assert_eq!(v.mode_at("a"), Mode::None);
+        assert_eq!(v.mode_at("a/b"), Mode::Read);
+        assert_eq!(v.mode_at("a/b/c"), Mode::Read);
+    }
+
+    #[test]
+    fn a_folder_does_not_match_a_folder_with_the_same_start() {
+        let v = view(Mode::Write, &[("doc", Mode::None)]);
+        assert_eq!(v.mode_at("doc/a"), Mode::None);
+        assert_eq!(v.mode_at("doc-old/a"), Mode::Write);
+    }
+
+    #[test]
+    fn a_key_that_sees_nothing_by_default_sees_nothing() {
+        let v = view(Mode::None, &[]);
+        assert_eq!(v.mode_at("a"), Mode::None);
+        assert_eq!(v.mode_at(""), Mode::None);
+    }
+
+    #[test]
+    fn a_whitelist_key_sees_only_what_it_was_given() {
+        let v = view(Mode::None, &[("public", Mode::Read)]);
+        assert_eq!(v.mode_at("public/a"), Mode::Read);
+        assert_eq!(v.mode_at("private/a"), Mode::None);
+    }
+
+    #[test]
+    fn the_stricter_of_two_wins() {
+        assert_eq!(Mode::None.strictest(Mode::Write), Mode::None);
+        assert_eq!(Mode::Read.strictest(Mode::Write), Mode::Read);
+        assert_eq!(Mode::Write.strictest(Mode::Read), Mode::Read);
+    }
+
+    #[test]
+    fn a_rule_of_every_key_applies_to_a_key_without_one_of_its_own() {
+        let v = view_with_global(Mode::Write, &[], &[("private", Mode::None)]);
+        assert_eq!(v.mode_at("private/a"), Mode::None);
+        assert_eq!(v.mode_at("other/a"), Mode::Write);
+    }
+
+    #[test]
+    fn a_key_may_override_a_rule_of_every_key_at_the_same_path() {
+        let v = view_with_global(
+            Mode::Write,
+            &[("private", Mode::Read)],
+            &[("private", Mode::None)],
+        );
+        assert_eq!(v.mode_at("private/a"), Mode::Read);
+    }
+
+    #[test]
+    fn a_deeper_rule_of_every_key_wins_over_a_shallower_one_of_the_key() {
+        let v = view_with_global(
+            Mode::Write,
+            &[("work", Mode::Read)],
+            &[("work/private", Mode::None)],
+        );
+        assert_eq!(v.mode_at("work/private/a"), Mode::None);
+        assert_eq!(v.mode_at("work/other"), Mode::Read);
+    }
+
+    #[test]
+    fn a_mode_is_read_from_its_name() {
+        assert_eq!(Mode::parse("none"), Some(Mode::None));
+        assert_eq!(Mode::parse("read"), Some(Mode::Read));
+        assert_eq!(Mode::parse("write"), Some(Mode::Write));
+        assert_eq!(Mode::parse("all"), Some(Mode::Write));
+        assert_eq!(Mode::parse("nonsense"), None);
+    }
 }

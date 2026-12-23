@@ -524,6 +524,8 @@ mod tests {
             username: username.into(),
             role: role.into(),
             scopes: None,
+            token_id: None,
+            default_mode: None,
         }
     }
 

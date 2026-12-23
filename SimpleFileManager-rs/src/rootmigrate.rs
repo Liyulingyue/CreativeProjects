@@ -437,6 +437,7 @@ fn unit_user(unit: &str) -> Option<String> {
 }
 
 /// The number a user is, from the passwd file.
+#[cfg(unix)]
 fn uid_gid_of(user: &str) -> Option<(u32, u32)> {
     let text = fs::read_to_string("/etc/passwd").ok()?;
     for line in text.lines() {

@@ -2295,6 +2295,16 @@ async fn execute_agent_tool(
             read_skill_value(state, skill_id, file)
         }
         "run_command" => {
+            // The sandbox mounts the storage root, and it cannot be
+            // narrowed to one key's view of it: the mount is the whole
+            // root or nothing.  So a key is not given it.  A key that
+            // needs to run something has the plain API, where every
+            // path is checked.
+            if user.is_key() && !state.settings.get().key_sandbox_enabled {
+                return Err(AppError::Forbidden(
+                    "这个凭证不能执行命令：沙箱是给在键盘前的人用的".into(),
+                ));
+            }
             let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
             let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
             let timeout = args

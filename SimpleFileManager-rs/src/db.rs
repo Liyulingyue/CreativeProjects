@@ -308,6 +308,30 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
                 content_hash TEXT NOT NULL,
                 indexed_at INTEGER NOT NULL
             );
+
+            -- What a key may do at a path.
+            --
+            -- A key is a delegation of the account it belongs to, and
+            -- a delegation can be narrower than the account.  The
+            -- rules live with the key rather than with the folder,
+            -- because the number of keys is small and stable while the
+            -- number of folders grows: a new private folder costs one
+            -- rule per key, not one rule per folder.
+            --
+            -- The subject says whose rule it is: the id of a key, or
+            -- "*" for every key.  A rule of every key is how a folder
+            -- that nobody may see is expressed once instead of once
+            -- per key, and a key may still override it by having a
+            -- rule of its own at the same path.
+            CREATE TABLE IF NOT EXISTS token_acl (
+                id TEXT PRIMARY KEY,
+                subject TEXT NOT NULL,
+                path TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'none',
+                created_at INTEGER NOT NULL,
+                UNIQUE (subject, path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_token_acl_subject ON token_acl(subject);
             "#,
         )
     })?;
@@ -315,19 +339,22 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
     // Columns added after the first schema. SQLite has no
     // ADD COLUMN IF NOT EXISTS, so each one is checked first.
     app.call_sync(|conn| {
-        let plans_cols: Vec<String> = {
-            let mut stmt = conn.prepare("PRAGMA table_info(plans)")?;
-            let mapped = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            let cols: Vec<String> = mapped.filter_map(Result::ok).collect();
-            cols
-        };
-        for (name, decl) in [
-            ("source", "TEXT NOT NULL DEFAULT ''"),
-            ("decided_at", "INTEGER"),
-            ("executed_at", "INTEGER"),
+        for (table, name, decl) in [
+            ("plans", "source", "TEXT NOT NULL DEFAULT ''"),
+            ("plans", "decided_at", "INTEGER"),
+            ("plans", "executed_at", "INTEGER"),
+            // What a key sees where no rule says otherwise: "all" or
+            // "none".  The keys that existed before this column was
+            // added saw everything, which is what "all" means.
+            ("api_tokens", "default_mode", "TEXT NOT NULL DEFAULT 'all'"),
         ] {
-            if !plans_cols.iter().any(|c| c == name) {
-                conn.execute(&format!("ALTER TABLE plans ADD COLUMN {name} {decl}"), [])?;
+            let cols: Vec<String> = {
+                let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+                let mapped = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                mapped.filter_map(Result::ok).collect()
+            };
+            if !cols.iter().any(|c| c == name) {
+                conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {decl}"), [])?;
             }
         }
         Ok(())

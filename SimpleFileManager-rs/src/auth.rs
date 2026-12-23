@@ -28,7 +28,23 @@ pub struct AuthService {
     init_password: String,
     allow_insecure: bool,
     secret: [u8; 32],
+    /// The rules of the keys, by subject.
+    ///
+    /// Every access check asks for the rules of the key that is asking,
+    /// and a directory of a thousand files is a thousand checks.  So
+    /// they are kept for a moment rather than read from the database
+    /// every time.  A rule that changes throws the whole cache away at
+    /// once, so the only thing that can be stale is a change made by
+    /// another process, and there is only one.
+    rules_cache: std::sync::Arc<
+        parking_lot::Mutex<
+            std::collections::HashMap<String, (Vec<crate::models::TokenRule>, std::time::Instant)>,
+        >,
+    >,
 }
+
+/// How long a set of rules is kept before it is read again.
+const RULES_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl AuthService {
     pub fn new(db: Db, init_password: String, allow_insecure: bool) -> AppResult<Self> {
@@ -57,6 +73,9 @@ impl AuthService {
             init_password,
             allow_insecure,
             secret,
+            rules_cache: std::sync::Arc::new(parking_lot::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         };
         service.bootstrap()?;
         Ok(service)
@@ -335,6 +354,10 @@ impl AuthService {
                         username,
                         role,
                         scopes: None,
+                        // A session is the account at a keyboard, not a
+                        // delegation of it.
+                        token_id: None,
+                        default_mode: None,
                     })
                 }
             }))
@@ -388,8 +411,16 @@ impl AuthService {
         name: &str,
         scopes: &[String],
         expires_days: i64,
+        default_mode: &str,
     ) -> AppResult<(ApiTokenInfo, String)> {
         let scopes = self.normalize_scopes(user, scopes)?;
+        // What the key sees where no rule says otherwise: "all" or
+        // "none".  A key that sees nothing by default is a key whose
+        // owner meant to hand out a narrow view.
+        let default_mode = match crate::permissions::Mode::parse(default_mode) {
+            Some(crate::permissions::Mode::None) => "none".to_string(),
+            _ => "all".to_string(),
+        };
         let name: String = if name.trim().is_empty() {
             "api-token".to_string()
         } else {
@@ -411,6 +442,8 @@ impl AuthService {
             name: name.clone(),
             prefix: prefix.clone(),
             scopes: scopes.clone(),
+            default_mode: default_mode.clone(),
+            rule_count: 0,
             created_at,
             expires_at,
             last_used_at: None,
@@ -420,8 +453,9 @@ impl AuthService {
         self.db.call_sync(move |conn| {
             conn.execute(
                 "INSERT INTO api_tokens
-                 (id, user_id, username, name, prefix, token_hash, scopes, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (id, user_id, username, name, prefix, token_hash, scopes, created_at, expires_at,
+                  default_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 rusqlite::params![
                     id,
                     user_id,
@@ -431,7 +465,8 @@ impl AuthService {
                     token_hash,
                     scopes_json,
                     created_at,
-                    expires_at
+                    expires_at,
+                    default_mode
                 ],
             )?;
             Ok(())
@@ -443,7 +478,9 @@ impl AuthService {
         let user_id = user_id.to_string();
         self.db.call_sync(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at
+                "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
+                        default_mode,
+                        (SELECT COUNT(*) FROM token_acl WHERE token_id = api_tokens.id)
                  FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -454,6 +491,8 @@ impl AuthService {
                         name: row.get(1)?,
                         prefix: row.get(2)?,
                         scopes: serde_json::from_str(&scopes_text).unwrap_or_default(),
+                        default_mode: row.get(7)?,
+                        rule_count: row.get(8)?,
                         created_at: row.get(4)?,
                         expires_at: row.get(5)?,
                         last_used_at: row.get(6)?,
@@ -483,7 +522,8 @@ impl AuthService {
         self.db.call_sync(move |conn| {
             let row = conn
                 .query_row(
-                    "SELECT t.id, u.id, u.username, u.role, u.disabled, t.scopes, t.expires_at
+                    "SELECT t.id, u.id, u.username, u.role, u.disabled, t.scopes, t.expires_at,
+                            t.default_mode
                      FROM api_tokens t JOIN users u ON u.id = t.user_id
                      WHERE t.token_hash = ?1",
                     [token_hash],
@@ -496,12 +536,22 @@ impl AuthService {
                             row.get::<_, i64>(4)?,
                             row.get::<_, String>(5)?,
                             row.get::<_, i64>(6)?,
+                            row.get::<_, String>(7)?,
                         ))
                     },
                 )
                 .ok();
             Ok(row.and_then(
-                |(token_id, user_id, username, role, disabled, scopes_text, expires_at)| {
+                |(
+                    token_id,
+                    user_id,
+                    username,
+                    role,
+                    disabled,
+                    scopes_text,
+                    expires_at,
+                    default_mode,
+                )| {
                     if disabled != 0 || (expires_at != 0 && expires_at < now) {
                         return None;
                     }
@@ -517,6 +567,10 @@ impl AuthService {
                         username,
                         role,
                         scopes: Some(scopes),
+                        // The key is a delegation of the account, and
+                        // it has a view of its own.
+                        token_id: Some(token_id),
+                        default_mode: Some(default_mode),
                     })
                 },
             ))
@@ -739,6 +793,186 @@ impl AuthService {
     }
 
 
+    // ---- the view of a key -------------------------------------------
+
+    /// The rules of one key.
+    pub fn token_rules(&self, token_id: &str) -> AppResult<Vec<crate::models::TokenRule>> {
+        self.rules_of(token_id)
+    }
+
+    /// The rules that hold for every key.
+    ///
+    /// A folder that no key may see is written down once here, instead
+    /// of once per key.
+    pub fn global_token_rules(&self) -> AppResult<Vec<crate::models::TokenRule>> {
+        self.rules_of(crate::auth::ALL_KEYS)
+    }
+
+    /// The rules of a subject, from the cache when they are there.
+    fn rules_of(&self, subject: &str) -> AppResult<Vec<crate::models::TokenRule>> {
+        {
+            let mut cache = self.rules_cache.lock();
+            if let Some((rules, at)) = cache.get(subject) {
+                if at.elapsed() < RULES_CACHE_TTL {
+                    return Ok(rules.clone());
+                }
+            }
+        }
+        let rules = self.read_rules(subject)?;
+        self.rules_cache
+            .lock()
+            .insert(subject.to_string(), (rules.clone(), std::time::Instant::now()));
+        Ok(rules)
+    }
+
+    /// Forget every set of rules that is known.
+    fn forget_rules(&self) {
+        self.rules_cache.lock().clear();
+    }
+
+    fn read_rules(&self, subject: &str) -> AppResult<Vec<crate::models::TokenRule>> {
+        let subject = subject.to_string();
+        self.db.call_sync(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, mode, created_at FROM token_acl
+                 WHERE subject = ?1 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([subject], |row| {
+                    Ok(crate::models::TokenRule {
+                        id: row.get(0)?,
+                        path: row.get(1)?,
+                        mode: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    /// Give a key a rule, or change the one it has.
+    ///
+    /// The subject says whose rule it is: the id of a key, or
+    /// `ALL_KEYS` for every key.
+    pub fn set_token_rule(
+        &self,
+        subject: &str,
+        path: &str,
+        mode: &str,
+    ) -> AppResult<crate::models::TokenRule> {
+        let path = path.trim().trim_matches('/').to_string();
+        if path.is_empty() {
+            return Err(AppError::BadRequest(
+                "路径不能为空：规则说的是某个位置".into(),
+            ));
+        }
+        let mode = match crate::permissions::Mode::parse(mode) {
+            Some(m) => m.as_str().to_string(),
+            None => {
+                return Err(AppError::BadRequest(format!(
+                    "不认识的权限：{mode}。可以是 none、read 或 write"
+                )))
+            }
+        };
+        let subject = subject.to_string();
+        let id = random_hex(16);
+        let created_at = now_secs();
+        self.db.call_sync(move |conn| {
+            conn.execute(
+                "INSERT INTO token_acl (id, subject, path, mode, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(subject, path) DO UPDATE SET mode = excluded.mode",
+                rusqlite::params![id, subject, path, mode, created_at],
+            )?;
+            let id: String = conn.query_row(
+                "SELECT id FROM token_acl WHERE subject = ?1 AND path = ?2",
+                rusqlite::params![subject, path],
+                |row| row.get(0),
+            )?;
+            Ok(crate::models::TokenRule {
+                id,
+                path,
+                mode,
+                created_at,
+            })
+        })
+        .map(|rule| {
+            // A rule that changed is a rule that may be read from the
+            // database again at once.
+            self.forget_rules();
+            rule
+        })
+    }
+
+    /// Take a rule away.
+    pub fn delete_token_rule(&self, rule_id: &str) -> AppResult<bool> {
+        let rule_id = rule_id.to_string();
+        let changed = self.db.call_sync(move |conn| {
+            let changed = conn.execute(
+                "DELETE FROM token_acl WHERE id = ?1",
+                rusqlite::params![rule_id],
+            )?;
+            Ok(changed > 0)
+        })?;
+        if changed {
+            self.forget_rules();
+        }
+        Ok(changed)
+    }
+
+    /// What a key sees where no rule says otherwise.
+    pub fn set_token_default_mode(&self, token_id: &str, mode: &str) -> AppResult<String> {
+        let mode = match crate::permissions::Mode::parse(mode) {
+            Some(crate::permissions::Mode::None) => "none".to_string(),
+            Some(_) => "all".to_string(),
+            None => {
+                return Err(AppError::BadRequest(format!(
+                    "不认识的默认权限：{mode}。可以是 all 或 none"
+                )))
+            }
+        };
+        let token_id = token_id.to_string();
+        let mode_for_db = mode.clone();
+        self.db.call_sync(move |conn| {
+            conn.execute(
+                "UPDATE api_tokens SET default_mode = ?1 WHERE id = ?2",
+                rusqlite::params![mode_for_db, token_id],
+            )?;
+            Ok(())
+        })?;
+        Ok(mode)
+    }
+
+    /// What a key sees where no rule says otherwise.
+    pub fn token_default_mode(&self, token_id: &str) -> AppResult<String> {
+        let token_id = token_id.to_string();
+        self.db.call_sync(move |conn| {
+            let mode: Option<String> = conn
+                .query_row(
+                    "SELECT default_mode FROM api_tokens WHERE id = ?1",
+                    [token_id],
+                    |row| row.get(0),
+                )
+                .ok();
+            Ok(mode.unwrap_or_else(|| "all".to_string()))
+        })
+    }
+
+    /// The key with that id, if it is one.
+    pub fn token_exists(&self, token_id: &str) -> AppResult<bool> {
+        let token_id = token_id.to_string();
+        self.db.call_sync(move |conn| {
+            let found: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM api_tokens WHERE id = ?1",
+                [token_id],
+                |row| row.get(0),
+            )?;
+            Ok(found > 0)
+        })
+    }
+
     // ---- short-lived tokens ------------------------------------------
 
     pub fn issue_stream_token(&self, path: &str, ttl: i64) -> (String, i64) {
@@ -902,6 +1136,9 @@ pub async fn require_auth(
     Err(AppError::Unauthorized("没有登录".into()))
 }
 
+/// The subject of a rule that holds for every key.
+pub const ALL_KEYS: &str = "*";
+
 pub fn ensure_admin(user: &AuthUser) -> AppResult<()> {
     if user.is_admin() && user.has_scope("admin") {
         Ok(())
@@ -935,6 +1172,8 @@ mod tests {
             username: user.username.clone(),
             role: user.role.clone(),
             scopes: None,
+            token_id: None,
+            default_mode: None,
         }
     }
 
@@ -1041,6 +1280,8 @@ mod tests {
             username: "admin".into(),
             role: "admin".into(),
             scopes: Some(scopes.into_iter().map(|s| s.to_string()).collect()),
+            token_id: None,
+            default_mode: None,
         }
     }
 
@@ -1074,6 +1315,8 @@ mod tests {
             username: "admin".into(),
             role: "admin".into(),
             scopes: None,
+            token_id: None,
+            default_mode: None,
         };
         assert!(ensure_admin(&session).is_ok());
     }
