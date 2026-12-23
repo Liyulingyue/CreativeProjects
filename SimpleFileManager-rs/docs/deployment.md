@@ -280,3 +280,44 @@ security_opt:
 ```bash
 sudo apparmor_parser -r docker/apparmor/sfm-rs
 ```
+
+## 机器上留一份编译环境
+
+Docker 的世界是随手可扔的：一次 `docker image prune -a` 就把编译器带走了，
+下次构建只能重新从镜像源拉——而镜像源和代理不一定都在。
+
+所以编译环境在这台机器上留一份**不会动的**拷贝：
+
+| 文件 | 是什么 |
+|---|---|
+| `/opt/sfm-build/build-images.tar.gz` | 编译镜像 + 三个基础镜像（层共享，只存一份，约 666MB） |
+| `/opt/sfm-build/manifest.txt` | 里面是哪几个镜像、多大、什么时候存的 |
+
+```bash
+# 存（每次部署后自动跑一次）
+sudo bash deploy/save-images.sh
+
+# 取回（不碰网络）
+sudo bash deploy/restore-images.sh
+```
+
+存进去的 `sfm-rs:build` 里就是编好的二进制。**镜像没了、代理没了、镜像源没了，
+照样能把服务放上去**：
+
+```bash
+cid=$(sudo docker create sfm-rs:build)
+sudo docker cp "$cid:/app/sfm-rs" /tmp/sfm-rs && sudo docker rm "$cid"
+sudo install -m 0755 /tmp/sfm-rs /opt/sfm-rs/sfm-rs && sudo systemctl restart sfm-rs
+```
+
+> 注意 `docker image prune -a` 会连这份存档用到的镜像一起删掉——存档本身没事，
+> `restore-images.sh` 能把它们原样拉回来。
+
+## 部署脚本在仓库里
+
+```bash
+sudo bash deploy/deploy.sh
+```
+
+拉代码 → 在 Docker 里编译 → 取出二进制 → 装到 `/opt/sfm-rs/sfm-rs` → systemd 重启 → 健康检查。
+脚本在仓库里，不在谁家的临时目录里。
