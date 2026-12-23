@@ -24,7 +24,7 @@ UNIT="/etc/systemd/system/${UNIT_NAME}.service"
 # itself rather than leaving the caller to remember.  sudo sets
 # SUDO_USER, which is who the service runs as.
 if [ "$(id -u)" != "0" ]; then
-  exec sudo --preserve-env=SFM_ENV_FILE bash "$0" "$@"
+  exec sudo --preserve-env=SFM_ENV_FILE,UNIT_NAME bash "$0" "$@"
 fi
 
 # Under sudo, $HOME is root's home, and the config lives in the home

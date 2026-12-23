@@ -453,6 +453,58 @@ pub fn update_unit_paths(unit: &str, storage: &Path, manager: &Path) -> Result<(
 }
 
 /// The user a unit runs as.
+/// Where the unit file says the repository is.
+///
+/// The unit is rendered from a template that lives in the repository,
+/// so the repository is one line above it: the working directory of
+/// the service.
+fn unit_repo(unit: &str) -> Option<PathBuf> {
+    let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
+    let text = fs::read_to_string(file).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("WorkingDirectory=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(PathBuf::from(value));
+            }
+        }
+    }
+    None
+}
+
+/// Render the unit again from the template.
+///
+/// The unit on the machine is rendered from the template in the
+/// repository, and the paths in it come from the env file.  So after
+/// the env file has been changed, the unit is rendered again rather
+/// than patched: that way the file on the machine and the template
+/// cannot say different things about the same paths.
+///
+/// When the repository is not where it should be -- a machine that was
+/// set up by hand, or one that was moved -- there is no template to
+/// render from, and the unit is patched in place as it always was.
+fn render_unit(unit: &str, env_file: &Path) -> Result<bool> {
+    let Some(repo) = unit_repo(unit) else {
+        return Ok(false);
+    };
+    let script = repo.join("deploy").join("install-unit.sh");
+    if !script.exists() {
+        return Ok(false);
+    }
+    println!("从模板重新渲染单元 {}", unit);
+    let status = std::process::Command::new("bash")
+        .arg(&script)
+        .env("UNIT_NAME", unit)
+        .env("SFM_ENV_FILE", env_file)
+        .status()
+        .map_err(|e| anyhow!("跑不了 {}：{e}", script.display()))?;
+    if !status.success() {
+        bail!("渲染单元失败：{}", script.display());
+    }
+    Ok(true)
+}
+
 fn unit_user(unit: &str) -> Option<String> {
     let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
     let text = fs::read_to_string(file).ok()?;
@@ -714,8 +766,15 @@ pub fn run(argv: &[String]) -> Result<()> {
             // and it has to say the new ones.  Without this the service
             // comes back up against a read-only root, because
             // ProtectSystem=strict is doing its job.
-            println!("改单元 {} 的可写目录", unit);
-            update_unit_paths(unit, &to, &new_manager)?;
+            // The unit is rendered from the template in the repository,
+            // and the paths in it come from the env file that was just
+            // written.  So it is rendered again rather than patched.
+            // Only when there is no template to render from -- a
+            // machine set up by hand -- is it patched in place.
+            if !render_unit(unit, &env_file)? {
+                println!("改单元 {} 的可写目录", unit);
+                update_unit_paths(unit, &to, &new_manager)?;
+            }
 
             // The roots themselves have to belong to the user the
             // service runs as.  They were made by whoever ran the
@@ -758,7 +817,9 @@ pub fn run(argv: &[String]) -> Result<()> {
                 if let Some(unit) = &options.systemd {
                     eprintln!("把配置和单元改回原来的样子，再重启服务 ...");
                     let _ = update_env_file(&env_file, &current_storage, Some(&current_manager));
-                    let _ = update_unit_paths(unit, &current_storage, &current_manager);
+                    if !render_unit(unit, &env_file).unwrap_or(false) {
+                        let _ = update_unit_paths(unit, &current_storage, &current_manager);
+                    }
                     let _ = systemctl(unit, &["start"]);
                 }
             }
