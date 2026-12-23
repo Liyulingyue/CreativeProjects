@@ -1490,7 +1490,10 @@ pub async fn settings_get(
     Extension(user): Extension<AuthUser>,
 ) -> Json<Settings> {
     let mut settings = state.settings.get();
-    if !user.is_admin() {
+    // A key carries the role of the account it was issued from, so the
+    // role alone does not make the reader an administrator here: a key
+    // is a delegation and never gets the whole picture.
+    if !user.is_admin() || user.is_key() {
         settings.storage_path.clear();
         settings.data_path.clear();
     }
