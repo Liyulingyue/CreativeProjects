@@ -2325,7 +2325,8 @@ async fn execute_agent_tool(
                     crate::permissions::AccessMode::Read,
                 )?;
             }
-            let view = crate::permissions::grants(&state, &user)?;
+            let mut view = crate::permissions::grants(&state, &user)?;
+            hide_the_service_dirs(&state, &user, &mut view);
             let result = crate::sandbox::run_command(
                 &state.cfg.storage_root,
                 &state.cfg.data_dir,
@@ -2356,6 +2357,26 @@ async fn execute_agent_tool(
             result
         }
         other => Err(AppError::BadRequest(format!("不认识的工具：{other}"))),
+    }
+}
+
+/// Take the service's own directories out of a key's sandbox.
+///
+/// The bin, the uploads and the versions are hidden from every listing
+/// of the netdisk, and a command reads the filesystem directly: a key
+/// that could read the bin would be reading what other people deleted.
+/// The administrator at the keyboard keeps them: they are the
+/// administrator's to look at.
+fn hide_the_service_dirs(
+    state: &AppState,
+    user: &AuthUser,
+    view: &mut crate::permissions::Grants,
+) {
+    if user.is_admin_session() {
+        return;
+    }
+    for path in crate::permissions::internal_paths(state) {
+        view.hide(&path);
     }
 }
 
@@ -4265,7 +4286,8 @@ pub async fn plans_execute(
                         "这个凭证不能执行命令：沙箱没有对它开放".into(),
                     ));
                 }
-                let view = crate::permissions::grants(&state, &user)?;
+                let mut view = crate::permissions::grants(&state, &user)?;
+                hide_the_service_dirs(&state, &user, &mut view);
                 crate::audit::record(
                     &state,
                     &user,

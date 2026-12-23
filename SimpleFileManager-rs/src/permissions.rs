@@ -176,6 +176,38 @@ impl Grants {
     pub fn depth(path: &str) -> usize {
         path.trim_matches('/').matches('/').count()
     }
+
+    /// Take a path away, whatever the rules say.
+    pub fn hide(&mut self, path: &str) {
+        let path = path.trim_matches('/').to_string();
+        if path.is_empty() {
+            return;
+        }
+        match self.paths.iter_mut().find(|(p, _)| p == &path) {
+            Some(entry) => entry.1 = Mode::None,
+            None => self.paths.push((path, Mode::None)),
+        }
+    }
+}
+
+/// The service's own directories inside the storage root.
+///
+/// They are hidden from every listing of the netdisk -- a name that
+/// begins with a dot is not shown -- and the bin in particular holds
+/// what other people deleted: a file in there is a file its owner may
+/// not be able to read any more.  A command in the sandbox reads the
+/// filesystem directly, so these have to be taken away by hand.
+pub fn internal_paths(state: &AppState) -> Vec<String> {
+    let mut out: Vec<String> = vec![".trash".into(), ".uploads".into(), ".versions".into()];
+    if let Ok(entries) = std::fs::read_dir(&state.cfg.storage_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 /// The paths this principal may do things with.
