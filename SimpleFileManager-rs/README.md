@@ -40,6 +40,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | 计划审批（创建 / 批准 / 驳回 / 执行 / 日志） | ✅ 基础版 |
 | 知识日报（生成 / 列表 / 查看） | ✅ 基础版 |
 | 目录快照与对比 | ✅ 基础版 |
+| 冷备（增量镜像到另一块盘 + 手动/定时触发） | ✅ |
 | 前端内嵌进二进制 | ✅ |
 | API Token 调用说明（[docs/api-tokens.md](docs/api-tokens.md)） | ✅ |
 | Agent / 技能说明（[docs/agent-skills.md](docs/agent-skills.md)） | ✅ |
@@ -203,6 +204,8 @@ sudo systemctl status sfm-rs
 | `EMBEDDING_MODEL` | 空 | 文本 embedding 模型 |
 | `IMAGE_EMBEDDING_BASE_URL` | 空 | jina 风格图片服务 |
 | `OCR_BASE_URL` | 空 | 外部 OCR 服务 |
+| `SFM_DATA_DIR` | `<存储根>/.simplefilemanager` | 管理目录：数据库、设置、缩略图 |
+| `SFM_BACKUP_ROOT` | 空 | 冷备目录的上一级：备份盘的挂载点。不写就是不许冷备 |
 | `MAX_CHUNK_BYTES` | 16 MiB | 单个分片上限 |
 
 这些是**部署级**的配置。其余（索引间隔、回收站保留天数、上下文预算、Agent 步数、
@@ -216,6 +219,13 @@ sudo systemctl status sfm-rs
 
 模型服务（LLM / 向量）在页面「设置 → 模型服务」里添加；写进 `llm_providers` 表后，
 `LLM_BASE_URL` 这类环境变量只是没有 provider 时的兜底。
+
+还有一个值得单独说：**冷备**（设置 → 冷备）。`SFM_BACKUP_ROOT` 说的是服务可以往
+哪块盘上写冷备（备份盘的挂载点），页面只能在那个目录下面挑一个地方；部署里不写
+这一行，页面上就会说「这台机器不允许冷备」。冷备是增量镜像：大小和时间都对得上的
+文件不动，源里删掉的文件目标里也删掉，两边始终一样；三个数据库用 SQLite 自己的
+备份接口拍快照，不直接拷文件。删东西只发生在 `netdisk/` 和 `manager/` 这两个目录
+里面，源没有从头读完的时候一个都不删。
 
 ---
 
