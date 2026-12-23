@@ -34,6 +34,28 @@ UUID=<DISK-UUID> /mnt/netdisk exfat defaults,uid=1000,gid=1000,fmask=0022,dmask=
 盘上分了一个分区（GPT + 一个 exFAT 分区），这样插到 Windows 上它就是一块
 正常的磁盘，而不是"未分配的磁盘"。
 
+### 另一块盘：sdb
+
+`sdb` 是另一块 500GB 的 2.5 寸盘（也在 USB 盒里），**ext4**（标签 `sdb_data`），
+挂载点 **`/mnt/data`**。上面放的是个人的东西：专利、证书、PPTs、学习资料等，
+40038 个文件，占 108G。
+
+```
+# /etc/fstab
+UUID=<DISK-UUID> /mnt/data ext4 defaults,noatime,nofail,x-systemd.device-timeout=10 0 2
+```
+
+`nofail` 是因为它也在 USB 盒里：拔了盘，机器照常开机，不会卡在等设备上。
+`x-systemd.device-timeout=10` 是不等它 90 秒。
+
+`/mnt/data` 现在是个**软链**指向 `/mnt/data`——老路径还能用，想换回去或者
+给别的盘用，把软链删掉就行。
+
+这块盘之前是手工 `mount` 上去的，**fstab 里没有它**——机器一重启就挂不上，
+四万个文件看着像全没了。现在写进 fstab 了，`mount -a` 也验过。
+
+它就是备份该落的地方：ext4、有日志，比 exFAT 那块盘可靠。
+
 ---
 
 ## 格式：exFAT 还是 ext4
