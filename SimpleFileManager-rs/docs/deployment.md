@@ -214,7 +214,32 @@ After=mount.硬盘盒.mount
 ## 容器部署（仍然可用）
 
 ```bash
-sudo docker compose up -d
+docker compose build
+docker compose up -d
+```
+
+容器挂两个目录，用的是服务自己的命名：
+
+```yaml
+volumes:
+  - ${STORAGE_PATH:-./data}:/data          # 用户的文件
+  - ${SFM_DATA_DIR:-/data/.simplefilemanager}:/manager   # 数据库、设置、缩略图
+environment:
+  STORAGE_PATH: /data
+  SFM_DATA_DIR: /manager
+```
+
+注意第一个变量的名字以前是 `SFM_DATA_DIR`（那时候它指的是存储根）。现在
+`STORAGE_PATH` 是存储根、`SFM_DATA_DIR` 是管理目录，和 systemd 那套一致——
+同名两义会让挂载挂错地方。
+
+**回滚到容器前先想一件事**：管理目录已经从存储根里搬出去了。旧二进制找不到
+`<存储根>/.simplefilemanager`，会**新建一个空的**，起来就是一个没有账号的空网盘。
+所以回滚用的镜像必须是现在的这个，而且 `.env` 里要有：
+
+```
+STORAGE_PATH=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/data
+SFM_DATA_DIR=/home/<user>/.local/share/sfm-rs
 ```
 
 compose 里的加固是这套：
