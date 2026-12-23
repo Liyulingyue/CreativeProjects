@@ -220,7 +220,8 @@ pub async fn scan_once(state: &AppState) -> AppResult<usize> {
 
 async fn scan_inner(state: &AppState) -> AppResult<usize> {
     let root = state.cfg.storage_root.clone();
-    let candidates = tokio::task::spawn_blocking(move || collect_candidates(&root))
+    let excluded = excluded_paths(&root, &state.settings.get().index_exclude_dirs);
+    let candidates = tokio::task::spawn_blocking(move || collect_candidates(&root, &excluded))
         .await
         .map_err(AppError::internal)?;
     let total = candidates.len();
@@ -289,12 +290,22 @@ async fn scan_inner(state: &AppState) -> AppResult<usize> {
     Ok(indexed)
 }
 
-fn collect_candidates(root: &Path) -> Vec<PathBuf> {
+fn collect_candidates(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || (!is_system_dir(e.path()) && !is_hidden(e.path())))
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            // A directory that is not to be indexed is not even
+            // entered: walking it would read every file in it.
+            if is_excluded(e.path(), excluded) {
+                return false;
+            }
+            !is_system_dir(e.path()) && !is_hidden(e.path())
+        })
         .filter_map(Result::ok)
     {
         if !entry.file_type().is_file() {
@@ -308,6 +319,26 @@ fn collect_candidates(root: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// The directories under the storage root that are not to be indexed.
+///
+/// The paths are given relative to the root, the way the page shows
+/// them: `未归档`.
+fn excluded_paths(root: &Path, dirs: &[String]) -> Vec<PathBuf> {
+    dirs.iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim().trim_start_matches('/');
+            if trimmed.is_empty() {
+                return None;
+            }
+            Some(root.join(trimmed))
+        })
+        .collect()
+}
+
+fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|dir| path.starts_with(dir))
 }
 
 /// Write down the index rows whose files are not there.
@@ -327,10 +358,30 @@ fn remove_missing(state: &AppState) -> AppResult<()> {
         Ok(rows)
     })?;
     let now = crate::util::now_secs();
+    let excluded = excluded_paths(&state.cfg.storage_root, &state.settings.get().index_exclude_dirs);
     for path in known {
         // The key is resolved against the current root: the file is
         // here or it is not, whatever machine the index was built on.
-        if !key_to_path(&state.cfg.storage_root, &path).exists() {
+        let abs = key_to_path(&state.cfg.storage_root, &path);
+        if is_excluded(&abs, &excluded) {
+            // The file is there, it is just not to be indexed.  Its
+            // rows go away entirely -- unlike a file that is
+            // missing, it is not waiting to come back.
+            let _ = state.search_db.call_sync(|conn| {
+                conn.execute("DELETE FROM fts_files WHERE path = ?1", [&path])?;
+                Ok(())
+            });
+            let _ = state.db.call_sync(|conn| {
+                conn.execute("DELETE FROM file_vectors WHERE file_path = ?1", [&path])?;
+                Ok(())
+            });
+            let _ = state.index_db.call_sync(|conn| {
+                conn.execute("DELETE FROM file_index WHERE path = ?1", [&path])?;
+                Ok(())
+            });
+            continue;
+        }
+        if !abs.exists() {
             // The text of a file that is not there should not be
             // searchable: the words in it are not in the netdisk
             // either.  The index row stays, so that the file is

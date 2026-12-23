@@ -70,6 +70,20 @@ fn validate_windows(settings: &Settings) -> AppResult<()> {
     if settings.index_interval < 30 {
         return Err(AppError::BadRequest("索引间隔不能小于 30 秒".into()));
     }
+    for dir in &settings.index_exclude_dirs {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // The paths are relative to the storage root.  An absolute
+        // path or a `..` would let a page point the exclusion at
+        // something outside the netdisk.
+        if trimmed.starts_with('/') || trimmed.contains("..") || trimmed.contains('\\') {
+            return Err(AppError::BadRequest(format!(
+                "不索引的目录只能是存储根里的相对路径：{trimmed}"
+            )));
+        }
+    }
     Ok(())
 }
 

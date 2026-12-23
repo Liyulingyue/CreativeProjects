@@ -50,4 +50,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# `panic = "abort"` is deliberately not set here.  With it, a parser
+# that trips over a malformed file -- pdf-extract panicking on a
+# broken PDF, say -- takes the whole service down.  Unwinding lets
+# the caller catch that panic and skip the one file.

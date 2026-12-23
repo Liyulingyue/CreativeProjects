@@ -21,13 +21,25 @@ pub fn extract_text(path: &Path) -> Result<String, String> {
         return Err("文件太大，无法抽取文本".into());
     }
     let ext = crate::util::extension(path);
-    let text = match ext.as_str() {
-        ".pdf" => extract_pdf(path)?,
-        ".docx" => extract_docx(path)?,
-        ".xlsx" => extract_xlsx(path)?.0,
-        ".pptx" => extract_pptx(path)?,
-        _ => {
-            return Err("这个格式不支持文本抽取".into());
+    // A parser that trips over a malformed file panics: pdf-extract
+    // does it on a broken PDF, for one.  The panic is caught here so
+    // that one bad file is skipped instead of taking the service
+    // down with it.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ext.as_str() {
+        ".pdf" => extract_pdf(path),
+        ".docx" => extract_docx(path),
+        ".xlsx" => extract_xlsx(path).map(|(text, _)| text),
+        ".pptx" => extract_pptx(path),
+        _ => Err("这个格式不支持文本抽取".into()),
+    }));
+    let text = match outcome {
+        Ok(result) => result?,
+        Err(_) => {
+            tracing::warn!(
+                "文档解析时内部出错，已跳过这个文件：{}",
+                path.display()
+            );
+            return Err("解析这个文件时出了内部错误（文件可能已损坏），已跳过".into());
         }
     };
     let text = text.trim().to_string();

@@ -262,6 +262,13 @@ pub struct Settings {
     /// Turning this on gives every key the whole root, and it says so
     /// here.
     pub key_sandbox_enabled: bool,
+    /// Directories under the storage root that are not indexed.
+    ///
+    /// They stay in the netdisk -- they can be browsed, downloaded and
+    /// found by name -- but their contents are not read, chunked and
+    /// put into the search index.  A folder of archives or a pile of
+    /// large binaries is not worth reading again on every scan.
+    pub index_exclude_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -285,6 +292,7 @@ impl Default for Settings {
             max_output_tokens: 4096,
             digest_max_tokens: 4096,
             thinking_enabled: false,
+            index_exclude_dirs: Vec::new(),
             key_sandbox_enabled: false,
         }
     }
