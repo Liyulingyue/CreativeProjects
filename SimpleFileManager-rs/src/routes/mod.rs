@@ -144,7 +144,10 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/shares/purge", post(core::shares_purge))
         .route("/api/shares/{id}", delete(core::shares_revoke))
         .route("/api/shares/{id}", patch(core::shares_set_expiry))
-        .route("/api/audit", get(core::audit_list))
+        .route(
+            "/api/audit",
+            get(core::audit_list).delete(core::audit_delete),
+        )
         .route("/api/uploads", get(core::uploads_list))
         .route("/api/uploads", delete(core::uploads_clear))
         // ai / providers / chat / rag / images / ocr / plans / digest / organizer / skills

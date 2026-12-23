@@ -154,6 +154,19 @@ pub fn list(
     })
 }
 
+/// Forget the entries that are older than the given moment.
+///
+/// The log is a record, and a record that cannot be thrown away is a
+/// record that grows forever.  The administrator decides when enough
+/// is enough: everything before a day is dropped, and the dropping is
+/// itself written down.
+pub fn delete_before(state: &AppState, before: i64) -> AppResult<i64> {
+    state.db.call_sync(move |conn| {
+        let gone = conn.execute("DELETE FROM audit_log WHERE at < ?1", [before])?;
+        Ok(gone as i64)
+    })
+}
+
 /// How many entries there are, for the ones that were dropped.
 pub fn count(state: &AppState) -> i64 {
     state

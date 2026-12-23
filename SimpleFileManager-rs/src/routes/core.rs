@@ -370,6 +370,41 @@ pub struct AuditQuery {
     pub action: Option<String>,
 }
 
+/// The midnight at the start of a day, in this machine's own time.
+///
+/// The day is given as it is written on a calendar -- "2026-12-01" --
+/// because that is how a person reads it.  The time of day is the
+/// start of it: everything before that moment goes.
+fn midnight_of(day: &str) -> AppResult<i64> {
+    let day = day.trim();
+    let mut parts = day.split('-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(AppError::BadRequest("日期写成 2026-12-01 这样的样子".into()));
+    };
+    if parts.next().is_some() {
+        return Err(AppError::BadRequest("日期写成 2026-12-01 这样的样子".into()));
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        y.parse::<i32>(),
+        m.parse::<u32>(),
+        d.parse::<u32>(),
+    ) else {
+        return Err(AppError::BadRequest("日期写成 2026-12-01 这样的样子".into()));
+    };
+    let Some(date) = chrono::NaiveDate::from_ymd_opt(y, m, d) else {
+        return Err(AppError::BadRequest("没有这一天".into()));
+    };
+    let midnight = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| AppError::BadRequest("没有这一天".into()))?;
+    use chrono::TimeZone;
+    Ok(chrono::Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| midnight.and_utc().timestamp()))
+}
+
 /// What was done, and by whom.
 ///
 /// The administrator's own record: who deleted what, who was given
@@ -391,6 +426,36 @@ pub async fn audit_list(
         "count": entries.len(),
         "total": crate::audit::count(&state),
     })))
+}
+
+/// Throw away the entries older than a day.
+///
+/// The administrator's own hand: the log is a record, and a record
+/// that cannot be thrown away grows forever.  What goes is written
+/// down, so the throwing away is on the record too.
+pub async fn audit_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<AuditDeleteQuery>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let before = midnight_of(&q.before)?;
+    let removed = crate::audit::delete_before(&state, before)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "audit.pruned",
+        &q.before,
+        &format!("删掉了 {} 条更早的记录", removed),
+    );
+    Ok(Json(json!({"success": true, "removed": removed, "before": q.before})))
+}
+
+#[derive(Deserialize)]
+pub struct AuditDeleteQuery {
+    /// The day, written as it is on a calendar: "2026-12-01".
+    #[serde(default)]
+    pub before: String,
 }
 
 // ---- files -----------------------------------------------------------

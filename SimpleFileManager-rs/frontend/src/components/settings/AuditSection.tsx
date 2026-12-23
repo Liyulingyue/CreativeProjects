@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAudit, type AuditEntry } from '../../api';
+import { deleteAuditBefore, fetchAudit, type AuditEntry } from '../../api';
+import { useToast } from '../ui/Toast';
 import { Card, inputClass } from './shared';
 
 /** A time, said the way a person would say it. */
@@ -58,12 +59,20 @@ function actionWord(action: string): string {
  * which rule.
  */
 export function AuditSection() {
+  const { toast } = useToast();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // The day before which the log may be thrown away.
+  const [before, setBefore] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 30);
+    return d.toISOString().slice(0, 10);
+  });
+  const [pruning, setPruning] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -82,6 +91,20 @@ export function AuditSection() {
   }, [actor, action]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Throwing the log away is the administrator's own hand, so it asks
+  // first, and says what it is about to do.
+  const prune = async () => {
+    if (!window.confirm(`把 ${before} 之前的记录都删掉？删了就找不回来了。`)) return;
+    setPruning(true);
+    try {
+      const body = await deleteAuditBefore(before);
+      toast(`删掉了 ${body.removed} 条`, 'success');
+      await load();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '删除失败', 'error');
+    } finally { setPruning(false); }
+  };
 
   return (
     <div className="space-y-4">
@@ -113,6 +136,26 @@ export function AuditSection() {
             </button>
             <span className="text-xs text-slate-400">
               共 {total} 条，现在显示 {entries.length} 条
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+            <span className="text-xs text-slate-500">删掉这之前的：</span>
+            <input
+              type="date"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400/30"
+              value={before}
+              onChange={e => setBefore(e.target.value)}
+            />
+            <button
+              onClick={prune}
+              disabled={pruning || !before}
+              className="px-3 py-1.5 rounded-lg text-xs text-red-600 bg-red-50 hover:bg-red-100 disabled:opacity-40 transition-colors"
+            >
+              {pruning ? '删除中...' : '删除旧记录'}
+            </button>
+            <span className="text-xs text-slate-400">
+              记录是留底的，不能一直攒着；删除这件事本身也会记下来。
             </span>
           </div>
 

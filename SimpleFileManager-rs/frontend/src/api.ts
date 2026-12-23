@@ -725,6 +725,20 @@ export interface TokenAcl {
 }
 
 /**
+ * Throw away the audit entries older than a day.
+ *
+ * The day is written as it is on a calendar: "2026-12-01".  Everything
+ * before it goes; the throwing away is written down too.
+ */
+export async function deleteAuditBefore(before: string): Promise<{ removed: number }> {
+  const res = await authFetch(`${API_BASE}/audit?before=${encodeURIComponent(before)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw await apiError(res, '删除审计日志失败');
+  return res.json();
+}
+
+/**
  * One line of the audit log: what was done, and by whom.
  */
 export interface AuditEntry {
