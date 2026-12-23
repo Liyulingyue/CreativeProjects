@@ -469,7 +469,8 @@ impl AuthService {
                     scopes_json,
                     created_at,
                     expires_at,
-                    default_mode
+                    default_mode,
+                    sandbox
                 ],
             )?;
             Ok(())
@@ -1196,6 +1197,37 @@ mod tests {
             default_mode: None,
             sandbox: None,
         }
+    }
+
+    /// A key that was signed has to work again afterwards.
+    ///
+    /// The row is written with everything the key is: its scopes, what
+    /// it may see by default, and whether it may run commands.  A
+    /// column that is written but not read back is a key that is
+    /// broken in a way nobody notices until an agent tries it.
+    #[test]
+    fn a_signed_key_can_be_used_again() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, token) = auth
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "none", true)
+            .unwrap();
+        assert!(info.sandbox);
+
+        let found = auth
+            .user_for_api_token(&token)
+            .unwrap()
+            .expect("the key should be found");
+        assert_eq!(found.token_id.as_deref(), Some(info.id.as_str()));
+        assert_eq!(found.default_mode.as_deref(), Some("none"));
+        assert_eq!(found.sandbox, Some(true));
+
+        // And it shows up in the list, with what it is.
+        let listed = auth.list_api_tokens(&user.id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].sandbox);
+        assert_eq!(listed[0].default_mode, "none");
     }
 
     #[test]
