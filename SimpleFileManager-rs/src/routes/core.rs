@@ -39,9 +39,18 @@ pub async fn login(
     Json(req): Json<LoginRequest>,
 ) -> AppResult<Json<Value>> {
     let Some(user) = state.auth.verify_login(&req.username, &req.password)? else {
+        crate::audit::record_as(
+            &state,
+            if req.username.trim().is_empty() { "admin" } else { req.username.trim() },
+            "person",
+            "auth.login_failed",
+            "",
+            "密码不对",
+        );
         return Err(AppError::Unauthorized("用户名或密码不正确".into()));
     };
     let token = state.auth.issue_token(&user.username)?;
+    crate::audit::record_as(&state, &user.username, "session", "auth.login", "", "");
     Ok(Json(json!({
         "token": token,
         "requires_auth": true,
@@ -66,6 +75,9 @@ pub async fn verify(
 
 pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
     if let Some(token) = bearer(&headers) {
+        if let Some(user) = state.auth.authenticate_token(&token).ok().flatten() {
+            crate::audit::record(&state, &user, "auth.logout", "", "");
+        }
         let _ = state.auth.revoke_token(&token);
     }
     Json(json!({"success": true}))
@@ -86,6 +98,7 @@ pub async fn change_password(
     let token = state
         .auth
         .change_password(&user, &req.old_password, &req.new_password)?;
+    crate::audit::record(&state, &user, "auth.password_changed", &user.username, "");
     Ok(Json(json!({
         "success": true,
         "token": token,
@@ -116,6 +129,13 @@ pub struct CreateApiTokenRequest {
     /// owner meant to hand out a narrow view.
     #[serde(default)]
     pub default_mode: String,
+    /// Whether the key may run commands inside the sandbox.
+    ///
+    /// Off unless it is asked for: the sandbox gives a command the
+    /// machine, and the sandbox itself is narrowed to what this key
+    /// may see.
+    #[serde(default)]
+    pub sandbox: bool,
 }
 
 fn default_token_expiry_days() -> i64 {
@@ -141,13 +161,28 @@ pub async fn api_tokens_create(
         &req.scopes,
         req.expires_days,
         &req.default_mode,
+        req.sandbox,
     )?;
+    crate::audit::record(
+        &state,
+        &user,
+        "token.created",
+        &info.id,
+        &format!(
+            "名字：{}；权限：{}；默认可见：{}；沙箱：{}",
+            info.name,
+            info.scopes.join(","),
+            info.default_mode,
+            if info.sandbox { "开" } else { "关" }
+        ),
+    );
     Ok(Json(json!({
         "id": info.id,
         "name": info.name,
         "prefix": info.prefix,
         "scopes": info.scopes,
         "default_mode": info.default_mode,
+        "sandbox": info.sandbox,
         "created_at": info.created_at,
         "expires_at": info.expires_at,
         "token": token,
@@ -214,6 +249,17 @@ pub async fn api_token_acl_set(
         _ => id.clone(),
     };
     let rule = state.auth.set_token_rule(&subject, &req.path, &req.mode)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "token.rule_set",
+        &req.path,
+        &format!(
+            "对象：{}；可见范围：{}",
+            if subject == crate::auth::ALL_KEYS { "所有 key" } else { &id },
+            req.mode
+        ),
+    );
     Ok(Json(json!(rule)))
 }
 
@@ -226,6 +272,7 @@ pub async fn api_token_acl_delete(
     if !state.auth.delete_token_rule(&rule_id)? {
         return Err(AppError::NotFound("没有这条规则".into()));
     }
+    crate::audit::record(&state, &user, "token.rule_deleted", &rule_id, "");
     Ok(Json(json!({"success": true, "id": rule_id})))
 }
 
@@ -276,7 +323,74 @@ pub async fn api_tokens_revoke(
     if !state.auth.revoke_api_token(&user.id, &id)? {
         return Err(AppError::NotFound("找不到这个 token".into()));
     }
+    crate::audit::record(&state, &user, "token.revoked", &id, "");
     Ok(Json(json!({"success": true})))
+}
+
+/// Whether this key may run commands in the sandbox.
+///
+/// The sandbox gives a command the machine.  It is not handed out by
+/// accident: it is off for every key, and the administrator turns it
+/// on for the one key that needs it.  What the command sees of the
+/// netdisk is that key's own view.
+pub async fn api_token_sandbox(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<SandboxRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.set_token_sandbox(&id, req.enabled)? {
+        return Err(AppError::NotFound("找不到这个 token".into()));
+    }
+    crate::audit::record(
+        &state,
+        &user,
+        "token.sandbox_changed",
+        &id,
+        if req.enabled { "开启沙箱" } else { "关闭沙箱" },
+    );
+    Ok(Json(json!({"success": true, "id": id, "sandbox": req.enabled})))
+}
+
+#[derive(Deserialize)]
+pub struct SandboxRequest {
+    pub enabled: bool,
+}
+
+// ---- the audit log ----------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    #[serde(default)]
+    pub limit: i64,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+/// What was done, and by whom.
+///
+/// The administrator's own record: who deleted what, who was given
+/// which key, who changed which rule.
+pub async fn audit_list(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<AuditQuery>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let entries = crate::audit::list(
+        &state,
+        q.limit.clamp(1, 1000),
+        q.actor.as_deref(),
+        q.action.as_deref(),
+    )?;
+    Ok(Json(json!({
+        "entries": entries,
+        "count": entries.len(),
+        "total": crate::audit::count(&state),
+    })))
 }
 
 // ---- files -----------------------------------------------------------
@@ -855,7 +969,9 @@ pub async fn fs_trash_restore(
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(entry_id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(crate::trash::restore(&state, &user, &entry_id)?))
+    let result = crate::trash::restore(&state, &user, &entry_id)?;
+    crate::audit::record(&state, &user, "file.restored", &entry_id, "从回收站取回");
+    Ok(Json(result))
 }
 
 pub async fn fs_trash_purge(
@@ -863,7 +979,9 @@ pub async fn fs_trash_purge(
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(entry_id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(crate::trash::purge(&state, &user, &entry_id)?))
+    let result = crate::trash::purge(&state, &user, &entry_id)?;
+    crate::audit::record(&state, &user, "file.purged", &entry_id, "彻底销毁");
+    Ok(Json(result))
 }
 
 pub async fn fs_trash_empty(
@@ -871,6 +989,7 @@ pub async fn fs_trash_empty(
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
+    crate::audit::record(&state, &user, "trash.emptied", "", "清空了回收站");
     Ok(Json(crate::trash::empty(&state)?))
 }
 
@@ -880,6 +999,13 @@ pub async fn fs_trash_purge_expired(
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
     let removed = crate::trash::purge_expired(&state, state.retention_days())?;
+    crate::audit::record(
+        &state,
+        &user,
+        "trash.purged_expired",
+        "",
+        &format!("清掉 {} 项过期的东西", removed.len()),
+    );
     Ok(Json(json!({"removed": removed.len(), "entries": removed})))
 }
 
@@ -1065,6 +1191,13 @@ pub async fn users_create(
     let created = state
         .auth
         .create_user(&req.username, &req.password, &req.role)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "user.created",
+        &created.username,
+        &format!("角色：{}", created.role),
+    );
     Ok(Json(json!({
         "id": created.id,
         "username": created.username,
@@ -1090,6 +1223,7 @@ pub async fn users_set_password(
     if !state.auth.admin_set_password(&user_id, &req.password)? {
         return Err(AppError::NotFound("用户不存在".into()));
     }
+    crate::audit::record(&state, &user, "user.password_changed", &user_id, "");
     Ok(Json(json!({"success": true})))
 }
 
@@ -1108,6 +1242,13 @@ pub async fn users_set_disabled(
     if !state.auth.set_disabled(&user_id, req.disabled)? {
         return Err(AppError::NotFound("用户不存在".into()));
     }
+    crate::audit::record(
+        &state,
+        &user,
+        if req.disabled { "user.disabled" } else { "user.enabled" },
+        &user_id,
+        "",
+    );
     Ok(Json(json!({"success": true})))
 }
 
@@ -1120,6 +1261,7 @@ pub async fn users_delete(
     if !state.auth.delete_user(&user_id)? {
         return Err(AppError::NotFound("用户不存在".into()));
     }
+    crate::audit::record(&state, &user, "user.deleted", &user_id, "");
     Ok(Json(json!({"success": true})))
 }
 
@@ -1533,7 +1675,19 @@ pub async fn settings_update(
     Json(updates): Json<Value>,
 ) -> AppResult<Json<Settings>> {
     ensure_admin(&user)?;
-    Ok(Json(state.settings.update(updates)?))
+    let changed: Vec<String> = updates
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    let settings = state.settings.update(updates)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "settings.updated",
+        "",
+        &format!("改了：{}", changed.join("、")),
+    );
+    Ok(Json(settings))
 }
 
 /// The OCR and image-embedding addresses as the page stored them, plus

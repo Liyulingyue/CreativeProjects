@@ -4,7 +4,18 @@ import { useToast } from '../ui/Toast';
 import { Card, Field, inputClass } from './shared';
 import { ApiTokensCard } from './ApiTokensCard';
 
-export function SecuritySection({ hasPassword, isAdmin }: { hasPassword: boolean; isAdmin: boolean }) {
+export function SecuritySection({
+  hasPassword,
+  isAdmin,
+  sandboxEnabled = false,
+  onSandboxEnabled,
+}: {
+  hasPassword: boolean;
+  isAdmin: boolean;
+  /** The master switch for the sandbox. */
+  sandboxEnabled?: boolean;
+  onSandboxEnabled?: (enabled: boolean) => void;
+}) {
   const { toast } = useToast();
   const [oldPwd, setOldPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
@@ -52,7 +63,11 @@ export function SecuritySection({ hasPassword, isAdmin }: { hasPassword: boolean
         </div>
       </Card>
 
-      <ApiTokensCard isAdmin={isAdmin} />
+      <ApiTokensCard
+        isAdmin={isAdmin}
+        sandboxEnabled={sandboxEnabled}
+        onSandboxEnabled={onSandboxEnabled}
+      />
     </div>
   );
 }

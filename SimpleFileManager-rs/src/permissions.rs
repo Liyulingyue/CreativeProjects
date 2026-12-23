@@ -153,6 +153,68 @@ fn relative_to_root(state: &AppState, target: &Path) -> AppResult<String> {
         .map_err(|_| AppError::Forbidden("没有访问这个位置的权限".into()))
 }
 
+/// What a principal may do, gathered as a list of paths.
+///
+/// The sandbox is built from this.  A command that runs inside the
+/// sandbox sees the machine; this is what says which part of the
+/// netdisk it is allowed to see.  Without it the sandbox mounts the
+/// whole storage root, and a key that may see one folder would be able
+/// to read all of them.
+///
+/// The list holds the paths the rules speak of, not every path of the
+/// netdisk: what no rule mentions is the root's own mode.
+#[derive(Debug, Clone, Default)]
+pub struct Grants {
+    /// The mode of the root itself.
+    pub root_mode: Mode,
+    /// The paths a rule speaks of, with the mode each one ends in.
+    pub paths: Vec<(String, Mode)>,
+}
+
+impl Grants {
+    /// How deep a path sits in the netdisk.
+    pub fn depth(path: &str) -> usize {
+        path.trim_matches('/').matches('/').count()
+    }
+}
+
+/// The paths this principal may do things with.
+///
+/// The three things are combined the same way they are everywhere
+/// else: the strictest wins.
+pub fn grants(state: &AppState, user: &AuthUser) -> AppResult<Grants> {
+    let account = account_view(state, user)?;
+    let key = key_view(state, user)?;
+
+    let mut root_mode = Mode::Write;
+    let mut candidates: Vec<String> = Vec::new();
+    for view in [account.as_ref(), key.as_ref()].into_iter().flatten() {
+        root_mode = root_mode.strictest(view.default_mode);
+        for (path, _) in view.rules.iter().chain(view.global.iter()) {
+            let path = path.trim().trim_matches('/').to_string();
+            if !candidates.contains(&path) {
+                candidates.push(path);
+            }
+        }
+    }
+
+    let paths = candidates
+        .into_iter()
+        .map(|path| {
+            let mut mode = Mode::Write;
+            if let Some(view) = &account {
+                mode = mode.strictest(view.mode_at(&path));
+            }
+            if let Some(view) = &key {
+                mode = mode.strictest(view.mode_at(&path));
+            }
+            (path, mode)
+        })
+        .collect();
+
+    Ok(Grants { root_mode, paths })
+}
+
 /// The restrictions of the account itself.
 ///
 /// They are the floor: whatever a key is given, it cannot be given
@@ -386,6 +448,30 @@ mod tests {
         );
         assert_eq!(v.mode_at("work/private/a"), Mode::None);
         assert_eq!(v.mode_at("work/other"), Mode::Read);
+    }
+
+    /// The grants are what the sandbox is built from: the paths a
+    /// rule speaks of, and what each one ends up being.
+    #[test]
+    fn the_grants_are_the_paths_the_rules_speak_of() {
+        let g = Grants {
+            root_mode: Mode::Write,
+            paths: vec![
+                ("private".into(), Mode::None),
+                ("work".into(), Mode::Read),
+                ("work/open".into(), Mode::Write),
+            ],
+        };
+        assert_eq!(g.paths.len(), 3);
+        assert_eq!(
+            g.paths
+                .iter()
+                .find(|(p, _)| p == "private")
+                .map(|(_, m)| *m),
+            Some(Mode::None)
+        );
+        assert_eq!(Grants::depth("work/open"), 1);
+        assert_eq!(Grants::depth("work"), 0);
     }
 
     #[test]

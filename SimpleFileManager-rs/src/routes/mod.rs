@@ -34,6 +34,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/auth/tokens/{id}/acl", post(core::api_token_acl_set))
         .route("/api/auth/tokens/{id}/acl/default", post(core::api_token_acl_default))
         .route("/api/auth/tokens/acl/{rule_id}", delete(core::api_token_acl_delete))
+        .route("/api/auth/tokens/{id}/sandbox", post(core::api_token_sandbox))
         // files
         .route("/api/fs/browse", get(core::fs_browse))
         .route("/api/fs/tree", get(core::fs_tree))
@@ -143,6 +144,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/shares/purge", post(core::shares_purge))
         .route("/api/shares/{id}", delete(core::shares_revoke))
         .route("/api/shares/{id}", patch(core::shares_set_expiry))
+        .route("/api/audit", get(core::audit_list))
         .route("/api/uploads", get(core::uploads_list))
         .route("/api/uploads", delete(core::uploads_clear))
         // ai / providers / chat / rag / images / ocr / plans / digest / organizer / skills

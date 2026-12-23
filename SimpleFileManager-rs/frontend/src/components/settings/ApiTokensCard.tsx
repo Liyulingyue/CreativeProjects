@@ -7,6 +7,7 @@ import {
   revokeApiToken,
   setTokenAclDefault,
   setTokenAclRule,
+  setTokenSandbox,
   type ApiTokenInfo,
   type TokenAcl,
   type TokenRule,
@@ -206,7 +207,16 @@ function AclEditor({
   );
 }
 
-export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
+export function ApiTokensCard({
+  isAdmin,
+  sandboxEnabled = false,
+  onSandboxEnabled,
+}: {
+  isAdmin: boolean;
+  /** The master switch: whether any key may use the sandbox at all. */
+  sandboxEnabled?: boolean;
+  onSandboxEnabled?: (enabled: boolean) => void;
+}) {
   const { toast } = useToast();
   const [tokens, setTokens] = useState<ApiTokenInfo[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -285,6 +295,18 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  // The sandbox gives a command the machine.  It is off for every key
+  // until somebody says otherwise, for that key.
+  const toggleSandbox = async (token: ApiTokenInfo) => {
+    try {
+      await setTokenSandbox(token.id, !token.sandbox);
+      toast(token.sandbox ? '沙箱已关闭' : '沙箱已打开', 'success');
+      await refresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '设置沙箱失败', 'error');
+    }
+  };
+
   const toggleOpen = async (token: ApiTokenInfo) => {
     if (openId === token.id) {
       setOpenId(null);
@@ -320,6 +342,25 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
           脚本、命令行、定时任务用这个代替账号密码：拿到「地址 + token」就能调接口，
           权限由下面的勾选决定。完整说明见 <span className="font-mono">docs/api-tokens.md</span>。
         </p>
+
+        {isAdmin && onSandboxEnabled && (
+          <label className="flex items-start gap-2 cursor-pointer rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={sandboxEnabled}
+              onChange={e => onSandboxEnabled(e.target.checked)}
+            />
+            <span>
+              <span className="text-sm font-medium text-slate-700">允许 key 使用沙箱（总开关）</span>
+              <span className="block text-xs text-slate-400 mt-0.5">
+                沙箱让命令能在这台机器上跑起来，本来是给坐在键盘前的人用的权宜之计，
+                外接 agent 一般用不着。开着也只是把钥匙递出去：每把 key 还要单独打开，
+                而且它在沙箱里能看到的，只有那把 key 自己能看到的那些目录。
+              </span>
+            </span>
+          </label>
+        )}
 
         {fresh && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
@@ -403,6 +444,22 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
                       </div>
                     </div>
                     <div className="flex flex-shrink-0 flex-col items-end gap-1">
+                      {isAdmin && (
+                        <button
+                          onClick={() => toggleSandbox(token)}
+                          disabled={!sandboxEnabled}
+                          title={sandboxEnabled ? '让这把 key 可以在沙箱里执行命令' : '总开关没开'}
+                          className={`px-2 py-1 rounded text-xs transition-colors ${
+                            !sandboxEnabled
+                              ? 'text-slate-300 cursor-not-allowed'
+                              : token.sandbox
+                                ? 'text-indigo-600 hover:bg-indigo-50'
+                                : 'text-slate-400 hover:bg-slate-50'
+                          }`}
+                        >
+                          沙箱{token.sandbox ? '（开）' : '（关）'}
+                        </button>
+                      )}
                       {isAdmin && (
                         <button
                           onClick={() => toggleOpen(token)}

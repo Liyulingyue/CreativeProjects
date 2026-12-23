@@ -358,6 +358,7 @@ impl AuthService {
                         // delegation of it.
                         token_id: None,
                         default_mode: None,
+                        sandbox: None,
                     })
                 }
             }))
@@ -412,6 +413,7 @@ impl AuthService {
         scopes: &[String],
         expires_days: i64,
         default_mode: &str,
+        sandbox: bool,
     ) -> AppResult<(ApiTokenInfo, String)> {
         let scopes = self.normalize_scopes(user, scopes)?;
         // What the key sees where no rule says otherwise: "all" or
@@ -444,6 +446,7 @@ impl AuthService {
             scopes: scopes.clone(),
             default_mode: default_mode.clone(),
             rule_count: 0,
+            sandbox,
             created_at,
             expires_at,
             last_used_at: None,
@@ -454,8 +457,8 @@ impl AuthService {
             conn.execute(
                 "INSERT INTO api_tokens
                  (id, user_id, username, name, prefix, token_hash, scopes, created_at, expires_at,
-                  default_mode)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                  default_mode, sandbox)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 rusqlite::params![
                     id,
                     user_id,
@@ -480,7 +483,8 @@ impl AuthService {
             let mut stmt = conn.prepare(
                 "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
                         default_mode,
-                        (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id)
+                        (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
+                        sandbox
                  FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -493,6 +497,7 @@ impl AuthService {
                         scopes: serde_json::from_str(&scopes_text).unwrap_or_default(),
                         default_mode: row.get(7)?,
                         rule_count: row.get(8)?,
+                        sandbox: row.get::<_, i64>(9)? != 0,
                         created_at: row.get(4)?,
                         expires_at: row.get(5)?,
                         last_used_at: row.get(6)?,
@@ -501,6 +506,18 @@ impl AuthService {
                 .filter_map(Result::ok)
                 .collect();
             Ok(rows)
+        })
+    }
+
+    /// Whether this key may run commands in the sandbox.
+    pub fn set_token_sandbox(&self, id: &str, enabled: bool) -> AppResult<bool> {
+        let id = id.to_string();
+        self.db.call_sync(move |conn| {
+            let changed = conn.execute(
+                "UPDATE api_tokens SET sandbox = ?1 WHERE id = ?2",
+                rusqlite::params![if enabled { 1 } else { 0 }, id],
+            )?;
+            Ok(changed > 0)
         })
     }
 
@@ -523,7 +540,7 @@ impl AuthService {
             let row = conn
                 .query_row(
                     "SELECT t.id, u.id, u.username, u.role, u.disabled, t.scopes, t.expires_at,
-                            t.default_mode
+                            t.default_mode, t.sandbox
                      FROM api_tokens t JOIN users u ON u.id = t.user_id
                      WHERE t.token_hash = ?1",
                     [token_hash],
@@ -537,6 +554,7 @@ impl AuthService {
                             row.get::<_, String>(5)?,
                             row.get::<_, i64>(6)?,
                             row.get::<_, String>(7)?,
+                            row.get::<_, i64>(8)?,
                         ))
                     },
                 )
@@ -551,6 +569,7 @@ impl AuthService {
                     scopes_text,
                     expires_at,
                     default_mode,
+                    sandbox,
                 )| {
                     if disabled != 0 || (expires_at != 0 && expires_at < now) {
                         return None;
@@ -571,6 +590,7 @@ impl AuthService {
                         // it has a view of its own.
                         token_id: Some(token_id),
                         default_mode: Some(default_mode),
+                        sandbox: Some(sandbox != 0),
                     })
                 },
             ))
@@ -1174,6 +1194,7 @@ mod tests {
             scopes: None,
             token_id: None,
             default_mode: None,
+            sandbox: None,
         }
     }
 
@@ -1282,6 +1303,7 @@ mod tests {
             scopes: Some(scopes.into_iter().map(|s| s.to_string()).collect()),
             token_id: None,
             default_mode: None,
+            sandbox: None,
         }
     }
 
@@ -1317,6 +1339,7 @@ mod tests {
             scopes: None,
             token_id: None,
             default_mode: None,
+            sandbox: None,
         };
         assert!(ensure_admin(&session).is_ok());
     }

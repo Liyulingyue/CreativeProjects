@@ -8,9 +8,10 @@ import { IndexSection } from './IndexSection';
 import { UsersSection } from './UsersSection';
 import { SecuritySection } from './SecuritySection';
 import { InfoSection } from './InfoSection';
+import { AuditSection } from './AuditSection';
 import type { ProbeResult } from './shared';
 
-type TabId = 'models' | 'index' | 'users' | 'security' | 'info';
+type TabId = 'models' | 'index' | 'users' | 'security' | 'info' | 'audit';
 
 const TABS: { id: TabId; label: string; icon: string; adminOnly: boolean }[] = [
   { id: 'models', label: '模型服务', icon: 'bot', adminOnly: true },
@@ -18,6 +19,7 @@ const TABS: { id: TabId; label: string; icon: string; adminOnly: boolean }[] = [
   { id: 'users', label: '用户与权限', icon: 'shield', adminOnly: true },
   { id: 'security', label: '安全', icon: 'key', adminOnly: false },
   { id: 'info', label: '信息', icon: 'info', adminOnly: true },
+  { id: 'audit', label: '审计', icon: 'clock', adminOnly: true },
 ];
 
 export function SettingsPage() {
@@ -164,11 +166,17 @@ export function SettingsPage() {
             <UsersSection />
           )}
           {activeTab === 'security' && (
-            <SecuritySection hasPassword={hasPassword} isAdmin={isAdmin === true} />
+            <SecuritySection
+              hasPassword={hasPassword}
+              isAdmin={isAdmin === true}
+              sandboxEnabled={settings.key_sandbox_enabled === true}
+              onSandboxEnabled={v => set({ key_sandbox_enabled: v })}
+            />
           )}
           {activeTab === 'info' && isAdmin === true && (
             <InfoSection storagePath={settings.storage_path} dataPath={settings.data_path} />
           )}
+          {activeTab === 'audit' && isAdmin === true && <AuditSection />}
         </div>
       </div>
 

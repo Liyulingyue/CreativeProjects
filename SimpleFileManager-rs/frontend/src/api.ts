@@ -644,6 +644,14 @@ export interface ApiTokenInfo {
   default_mode: string;
   /** How many rules the key has of its own. */
   rule_count: number;
+  /**
+   * Whether this key may run commands inside the sandbox.
+   *
+   * Off unless the administrator turns it on for this key: the sandbox
+   * gives a command the machine.  What the command sees of the netdisk
+   * is the key's own view.
+   */
+  sandbox: boolean;
   /** Unix seconds. */
   created_at: number;
   /** Unix seconds; 0 means it never expires. */
@@ -664,7 +672,7 @@ export async function listApiTokens(): Promise<ApiTokenInfo[]> {
   return Array.isArray(body?.tokens) ? body.tokens : [];
 }
 
-export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number }): Promise<ApiTokenCreated> {
+export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; sandbox?: boolean }): Promise<ApiTokenCreated> {
   const res = await authFetch(`${API_BASE}/auth/tokens`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -672,6 +680,22 @@ export async function createApiToken(input: { name: string; scopes: string[]; ex
   });
   if (!res.ok) throw await apiError(res, '创建 API Token 失败');
   return res.json();
+}
+
+/**
+ * Whether this key may run commands in the sandbox.
+ *
+ * The sandbox is a place to run commands in, not a prize: it is off
+ * for every key until somebody says otherwise, and the view of the
+ * netdisk inside it is the key's own.
+ */
+export async function setTokenSandbox(id: string, enabled: boolean): Promise<void> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/sandbox`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw await apiError(res, '设置沙箱失败');
 }
 
 export async function revokeApiToken(id: string): Promise<void> {
@@ -698,6 +722,41 @@ export interface TokenAcl {
   default_mode: string;
   rules: TokenRule[];
   global_rules: TokenRule[];
+}
+
+/**
+ * One line of the audit log: what was done, and by whom.
+ */
+export interface AuditEntry {
+  id: number;
+  /** Unix seconds. */
+  at: number;
+  /** Who did it. */
+  actor: string;
+  /** What kind of caller it was: a person at a keyboard, or a key. */
+  actor_kind: string;
+  /** What was done: "file.deleted", "token.created". */
+  action: string;
+  /** What it was done to. */
+  target: string;
+  /** Anything else worth remembering about it. */
+  detail: string;
+}
+
+/**
+ * The record of what was done, and by whom.
+ *
+ * Only an administrator can read it.
+ */
+export async function fetchAudit(params?: { limit?: number; actor?: string; action?: string }): Promise<{ entries: AuditEntry[]; count: number; total: number }> {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.actor) query.set('actor', params.actor);
+  if (params?.action) query.set('action', params.action);
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  const res = await authFetch(`${API_BASE}/audit${suffix}`);
+  if (!res.ok) throw await apiError(res, '读取审计日志失败');
+  return res.json();
 }
 
 export async function fetchTokenAcl(tokenId: string): Promise<TokenAcl> {

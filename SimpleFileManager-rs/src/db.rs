@@ -332,6 +332,23 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
                 UNIQUE (subject, path)
             );
             CREATE INDEX IF NOT EXISTS idx_token_acl_subject ON token_acl(subject);
+
+            -- What was done, and by whom.
+            --
+            -- The other logs say what is there; this one says what
+            -- happened.  It is the record the person in charge of the
+            -- netdisk has to answer with: who deleted this file, who
+            -- handed out that key, who changed that rule.
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at INTEGER NOT NULL,
+                actor TEXT NOT NULL DEFAULT '',
+                actor_kind TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_log_at ON audit_log(at DESC);
             "#,
         )
     })?;
@@ -347,6 +364,10 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
             // "none".  The keys that existed before this column was
             // added saw everything, which is what "all" means.
             ("api_tokens", "default_mode", "TEXT NOT NULL DEFAULT 'all'"),
+            // Whether this key may run commands in the sandbox.  Off
+            // unless somebody says so: the sandbox gives a command the
+            // machine, and giving it away is a decision, not a default.
+            ("api_tokens", "sandbox", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let cols: Vec<String> = {
                 let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;

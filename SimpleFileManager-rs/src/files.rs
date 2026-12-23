@@ -338,6 +338,13 @@ pub fn create_folder(
     }
     std::fs::create_dir_all(&target)?;
     state.invalidate_size(&parent_path);
+    crate::audit::record(
+        state,
+        user,
+        "file.created",
+        &virtual_path(&state.cfg.storage_root, &target),
+        "新建了文件夹",
+    );
     Ok(FileOperation::ok(
         "文件夹已创建",
         Some(virtual_path(&state.cfg.storage_root, &target)),
@@ -424,6 +431,13 @@ pub fn move_path(
     state.invalidate_size(&src_path);
     state.invalidate_size(&dest_path);
     follow_move(state, &src_path, &dest_path);
+    crate::audit::record(
+        state,
+        user,
+        "file.moved",
+        &virtual_path(&state.cfg.storage_root, &dest_path),
+        &format!("原本在 {}", virtual_path(&state.cfg.storage_root, &src_path)),
+    );
     Ok(FileOperation::ok(
         "已移动",
         Some(virtual_path(&state.cfg.storage_root, &dest_path)),
@@ -475,6 +489,13 @@ pub fn copy_path(
     }
     copy_recursive(&src_path, &dest_path)?;
     state.invalidate_size(&dest_path);
+    crate::audit::record(
+        state,
+        user,
+        "file.copied",
+        &virtual_path(&state.cfg.storage_root, &dest_path),
+        &format!("原本是 {}", virtual_path(&state.cfg.storage_root, &src_path)),
+    );
     Ok(FileOperation::ok(
         "已复制",
         Some(virtual_path(&state.cfg.storage_root, &dest_path)),
@@ -579,11 +600,25 @@ pub fn delete_path(
         remove_recursive(&target)?;
         forget_path(state, &target);
         state.invalidate_size(&target);
+        crate::audit::record(
+            state,
+            user,
+            "file.deleted",
+            &virtual_path(&state.cfg.storage_root, &target),
+            "彻底删除",
+        );
         Ok(FileOperation::ok("已彻底删除", None))
     } else {
         let entry = crate::trash::trash(state, user, &target)?;
         forget_path(state, &target);
         state.invalidate_size(&target);
+        crate::audit::record(
+            state,
+            user,
+            "file.deleted",
+            &virtual_path(&state.cfg.storage_root, &target),
+            "移入回收站",
+        );
         Ok(FileOperation::ok(
             "已移入回收站",
             Some(
@@ -1454,6 +1489,7 @@ mod move_tests {
             scopes: None,
             token_id: None,
             default_mode: None,
+            sandbox: None,
         }
     }
 

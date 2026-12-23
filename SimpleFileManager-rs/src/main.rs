@@ -1,4 +1,5 @@
 mod ai;
+mod audit;
 mod auth;
 mod config;
 mod db;

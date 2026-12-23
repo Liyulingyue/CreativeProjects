@@ -2295,14 +2295,16 @@ async fn execute_agent_tool(
             read_skill_value(state, skill_id, file)
         }
         "run_command" => {
-            // The sandbox mounts the storage root, and it cannot be
-            // narrowed to one key's view of it: the mount is the whole
-            // root or nothing.  So a key is not given it.  A key that
-            // needs to run something has the plain API, where every
-            // path is checked.
-            if user.is_key() && !state.settings.get().key_sandbox_enabled {
+            // The sandbox gives a command the machine, so it is not
+            // handed out by accident: a key gets it only when the
+            // administrator says so for that key.  What the command
+            // sees of the netdisk is the key's own view -- the sandbox
+            // is narrowed to it, rather than the whole root.
+            if user.is_key()
+                && !(state.settings.get().key_sandbox_enabled && user.may_run_commands())
+            {
                 return Err(AppError::Forbidden(
-                    "这个凭证不能执行命令：沙箱是给在键盘前的人用的".into(),
+                    "这个凭证不能执行命令：沙箱没有对它开放".into(),
                 ));
             }
             let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -2311,14 +2313,47 @@ async fn execute_agent_tool(
                 .get("timeout")
                 .and_then(|v| v.as_u64())
                 .unwrap_or_else(crate::sandbox::default_timeout);
-            crate::sandbox::run_command(
+            // The working directory has to be somewhere the caller may
+            // read, or the command would be working in a place it is
+            // not allowed to look at.
+            if !cwd.trim().is_empty() {
+                let target = crate::util::resolve_under_root(&state.cfg.storage_root, cwd)?;
+                crate::permissions::check_access(
+                    &state,
+                    &user,
+                    &target,
+                    crate::permissions::AccessMode::Read,
+                )?;
+            }
+            let view = crate::permissions::grants(&state, &user)?;
+            let result = crate::sandbox::run_command(
                 &state.cfg.storage_root,
                 &state.cfg.data_dir,
                 command,
                 cwd,
                 timeout,
+                &view,
             )
-            .await
+            .await;
+            crate::audit::record(
+                &state,
+                &user,
+                "sandbox.command",
+                cwd,
+                &format!(
+                    "{} :: {}",
+                    command.chars().take(900).collect::<String>(),
+                    match &result {
+                        Ok(value) => value
+                            .get("exit_code")
+                            .and_then(|v| v.as_i64())
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "运行中".into()),
+                        Err(e) => format!("失败：{e}"),
+                    }
+                ),
+            );
+            result
         }
         other => Err(AppError::BadRequest(format!("不认识的工具：{other}"))),
     }
@@ -4221,12 +4256,30 @@ pub async fn plans_execute(
             "run" => {
                 let command = action.command.clone().unwrap_or_default();
                 let cwd = action.cwd.clone().unwrap_or_default();
+                // The same rule as the agent's own tool: a key is not
+                // given the machine unless the administrator says so.
+                if user.is_key()
+                    && !(state.settings.get().key_sandbox_enabled && user.may_run_commands())
+                {
+                    return Err(AppError::Forbidden(
+                        "这个凭证不能执行命令：沙箱没有对它开放".into(),
+                    ));
+                }
+                let view = crate::permissions::grants(&state, &user)?;
+                crate::audit::record(
+                    &state,
+                    &user,
+                    "sandbox.command",
+                    &cwd,
+                    &command.chars().take(900).collect::<String>(),
+                );
                 match crate::sandbox::run_command(
                     &state.cfg.storage_root,
                     &state.cfg.data_dir,
                     &command,
                     &cwd,
                     120,
+                    &view,
                 )
                 .await
                 {

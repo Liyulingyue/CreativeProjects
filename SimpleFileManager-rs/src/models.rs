@@ -85,6 +85,12 @@ pub struct AuthUser {
     /// What this key sees where no rule says otherwise: "all" or
     /// "none".  Only a key has one.
     pub default_mode: Option<String>,
+    /// Whether this key may run commands inside the sandbox.
+    ///
+    /// Off unless somebody turns it on for that key: the sandbox gives
+    /// a command the machine, and handing that out is a decision, not
+    /// a default.  Only a key has one.
+    pub sandbox: Option<bool>,
 }
 
 impl AuthUser {
@@ -108,6 +114,11 @@ impl AuthUser {
         self.token_id.is_some()
     }
 
+    /// Whether this key may run commands in the sandbox.
+    pub fn may_run_commands(&self) -> bool {
+        self.sandbox.unwrap_or(false)
+    }
+
     /// Whether this is an administrator at a keyboard.
     ///
     /// A key carries the role of the account it was issued from, so the
@@ -129,6 +140,7 @@ impl AuthUser {
             scopes: None,
             token_id: None,
             default_mode: None,
+            sandbox: None,
         }
     }
 }
@@ -153,6 +165,8 @@ pub struct ApiTokenInfo {
     pub default_mode: String,
     /// How many rules the key has.
     pub rule_count: i64,
+    /// Whether this key may run commands in the sandbox.
+    pub sandbox: bool,
     pub created_at: i64,
     pub expires_at: i64,
     pub last_used_at: Option<i64>,
