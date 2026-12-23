@@ -5,7 +5,7 @@
 ```
 编译：docker build --target build  →  /opt/sfm-rs/sfm-rs
 运行：systemd (sfm-rs.service)     →  0.0.0.0:16084
-公网：frpc → 阿里云 <SERVER-IP>:16084
+公网：frpc → <你的服务器>:<端口>
 ```
 
 容器里那套 `docker-compose.yml` 仍然留着，但现在的角色变了：**它是构建脚本，
@@ -131,7 +131,7 @@ bwrap: Can't mount proc on /newroot/proc: Operation not permitted
 **能，而且不用手写 `cp`。** 程序自带一个命令：
 
 ```bash
-sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager /home/<user>/.local/share/sfm-rs
+sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager /home/<用户名>/.local/share/sfm-rs
 ```
 
 它做这些事：检查目标（文件系统类型、空间够不够、路径关系对不对）→ 停服务 →
@@ -156,7 +156,7 @@ sudo sfm-rs migrate-root --to /mnt/硬盘盒/data --manager ~/.local/share/sfm-r
 命令会自己改；没带 `--systemd` 就得自己动手：
 
 ```ini
-ReadWritePaths=/mnt/硬盘盒/data /home/<user>/.local/share/sfm-rs
+ReadWritePaths=/mnt/硬盘盒/data /home/<用户名>/.local/share/sfm-rs
 ```
 
 ### 两个路径，两件事
@@ -260,8 +260,8 @@ environment:
 所以回滚用的镜像必须是现在的这个，而且 `.env` 里要有：
 
 ```
-STORAGE_PATH=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/data
-SFM_DATA_DIR=/home/<user>/.local/share/sfm-rs
+STORAGE_PATH=/home/<用户名>/Codes/CreativeProjects/SimpleFileManager-rs/data
+SFM_DATA_DIR=/home/<用户名>/.local/share/sfm-rs
 ```
 
 compose 里的加固是这套：

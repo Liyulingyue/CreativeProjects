@@ -19,42 +19,33 @@ sudo sfm-rs migrate-root --to /mnt/netdisk/storage --systemd sfm-rs
 
 ---
 
-## 这台机器上是怎么弄的
+## 长什么样
 
-存储根在 **`/mnt/netdisk/storage`**，一块 500GB 的 2.5 寸盘，装在 USB 盒里，
-格式化成 **exFAT**（标签 `NETDISK`），挂载点 `/mnt/netdisk`。
+一块会拔插的盘（2.5 寸盘 + USB 盒），格式化成 **exFAT**，挂载在
+**`/mnt/netdisk`**；存储根是它下面的 **`/mnt/netdisk/storage`**。
 
 ```
 # /etc/fstab
-UUID=<DISK-UUID> /mnt/netdisk exfat defaults,uid=1000,gid=1000,fmask=0022,dmask=0022,noatime,nofail 0 2
+UUID=<外接盘UUID> /mnt/netdisk exfat defaults,uid=1000,gid=1000,fmask=0022,dmask=0022,noatime,nofail 0 2
 ```
 
-管理目录留在本机：`/home/<user>/.local/share/sfm-rs`。
+管理目录留在本机：`/home/<用户名>/.local/share/sfm-rs`。
 
 盘上分了一个分区（GPT + 一个 exFAT 分区），这样插到 Windows 上它就是一块
 正常的磁盘，而不是"未分配的磁盘"。
 
-### 另一块盘：sdb
-
-`sdb` 是另一块 500GB 的 2.5 寸盘（也在 USB 盒里），**ext4**（标签 `sdb_data`），
-挂载点 **`/mnt/data`**。上面放的是个人的东西：专利、证书、PPTs、学习资料等，
-40038 个文件，占 108G。
+**另一块 ext4 盘**（备份该落的地方，比 exFAT 可靠，有日志）挂载在 `/mnt/data`：
 
 ```
 # /etc/fstab
-UUID=<DISK-UUID> /mnt/data ext4 defaults,noatime,nofail,x-systemd.device-timeout=10 0 2
+UUID=<数据盘UUID> /mnt/data ext4 defaults,noatime,nofail,x-systemd.device-timeout=10 0 2
 ```
 
-`nofail` 是因为它也在 USB 盒里：拔了盘，机器照常开机，不会卡在等设备上。
+`nofail` 是因为这些盘都在 USB 盒里：拔了盘，机器照常开机，不会卡在等设备上。
 `x-systemd.device-timeout=10` 是不等它 90 秒。
 
-老挂载点 `/mnt/data` 已经删掉了（2026-12-23）——原来它是个指向 `/mnt/data`
-的软链，留着没意义。现在只有 `/mnt/netdisk` 和 `/mnt/data` 两个挂载点。
-
-这块盘之前是手工 `mount` 上去的，**fstab 里没有它**——机器一重启就挂不上，
-四万个文件看着像全没了。现在写进 fstab 了，`mount -a` 也验过。
-
-它就是备份该落的地方：ext4、有日志，比 exFAT 那块盘可靠。
+> 这块盘一定要写进 fstab。手工 `mount` 上去的盘，机器一重启就挂不上，
+> 里面的文件看着像全没了——它只是没挂而已。
 
 ---
 
@@ -81,7 +72,7 @@ ntfs-3g（FUSE，慢很多）。跨平台省事还是 exFAT。
 UUID=1234-ABCD  /mnt/netdisk  exfat  defaults,uid=1000,gid=1000,fmask=0022,dmask=0022,noatime,nofail  0  0
 ```
 
-`uid` / `gid` 要填服务运行的那个用户（`id -u liyulingyue` → 1000）。
+`uid` / `gid` 要填服务运行的那个用户（`id -u <服务用户>` → 1000）。
 
 **Linux 挂 exFAT/NTFS 的默认值是 `uid=0,gid=0,fmask=0077,dmask=0077`**——
 只有 root 能读写。不写这几个参数的话，服务起来以后每个写操作都会失败，
@@ -95,7 +86,7 @@ UUID=1234-ABCD  /mnt/netdisk  exfat  defaults,uid=1000,gid=1000,fmask=0022,dmask
 ```bash
 sudo mount -a
 ls -ld /mnt/netdisk          # 属主应该是服务那个用户
-sudo runuser -u liyulingyue -- touch /mnt/netdisk/试试 && rm /mnt/netdisk/试试
+sudo runuser -u <服务用户> -- touch /mnt/netdisk/试试 && rm /mnt/netdisk/试试
 ```
 
 ---
@@ -119,13 +110,13 @@ sudo systemctl start sfm-rs
 ```
 
 **为什么必须先停服务。** 服务跑在 systemd 的沙箱里，有自己的挂载命名空间。
-主机上 `umount` 掉，主机这边是干净了，但服务看到的 `/mnt/netdisk` 还是挂着的
+主机上 `umount` 掉，主机这边是干净了，但服务看到的挂载点还是挂着的
 （它有自己那一份），它会继续往盘上写。这时候拔线，等于"服务正在写的
 时候把设备抽走"，比断电还乱。
 
 实测过两种做法：
 
-- 服务在跑时 `umount /mnt/netdisk`：**能卸掉**（不报 busy），但服务依然报
+- 服务在跑时 `umount <挂载点>`：**能卸掉**（不报 busy），但服务依然报
   `ready`——它没察觉，还以为盘在。
 - 先 `systemctl stop` 再卸：服务起来后状态变成 `not_mounted`，页面上是
   横幅，写入被拒，报的是"存储根所在的硬盘没有挂上"。
@@ -219,5 +210,5 @@ RequiresMountsFor=/mnt/netdisk
   见 [deployment.md](deployment.md)）
 - 回收站和版本快照跟着存储根走，所以本机盘保持干净
 - 外接盘是单点：坏了就是坏了，版本快照也在同一块盘上，救不了硬盘本身
-- 备份**目前没有配**——盘上的文件只有一份。真要稳，得往另一块盘上定时
-  镜像（sdb 的 `/mnt/data` 还有 108GB 空着）
+- 备份**目前没有配**——盘上的文件只有一份。真要稳，得往那块 ext4 盘上定时
+  镜像（ext4 有日志，比 exFAT 那块盘可靠）

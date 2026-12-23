@@ -311,7 +311,7 @@ export function QuickConnectPage() {
                 className={inputClass + ' font-mono text-xs'}
                 value={address}
                 onChange={e => setAddress(e.target.value)}
-                placeholder="http://<LAN-IP>:16084"
+                placeholder="http://192.168.0.10:16084"
                 spellCheck={false}
               />
               <div className="text-xs text-slate-400 flex items-start gap-1.5">

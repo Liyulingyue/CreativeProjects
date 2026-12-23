@@ -23,7 +23,7 @@ HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:16084/api/health}"
 
 # The proxy is only needed when the machine cannot reach the registries
 # by itself.  Set BUILD_PROXY to empty to build without one.
-BUILD_PROXY="${BUILD_PROXY:-http://<PROXY-IP>:7890}"
+BUILD_PROXY="${BUILD_PROXY:-http://127.0.0.1:7890}"
 
 SUDO=""
 if [ "$(id -u)" != "0" ]; then

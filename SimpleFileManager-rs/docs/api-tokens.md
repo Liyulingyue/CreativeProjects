@@ -13,7 +13,7 @@
 API token 不能凭空创建，先用自己的账号登录：
 
 ```bash
-export SFM_SERVER=http://<LAN-IP>:16084
+export SFM_SERVER=http://<主机>:<端口>
 export SFM_USER=admin
 read -s SFM_PASSWORD          # 输入密码，不留在 shell 历史里
 SESSION=$(curl -s -X POST "$SFM_SERVER/api/auth/login" \
