@@ -240,7 +240,7 @@ pub fn check_access(
     // can be narrower than the account it was handed out by.  The
     // administrator who hands out the key still sees everything; that
     // is the point of delegating.
-    if user.is_admin() && !user.is_key() {
+    if user.is_admin_session() {
         return Ok(());
     }
 
@@ -274,7 +274,7 @@ pub fn visible_children<'a>(
     user: &AuthUser,
     entries: &'a [std::path::PathBuf],
 ) -> Vec<&'a std::path::PathBuf> {
-    if user.is_admin() && !user.is_key() {
+    if user.is_admin_session() {
         return entries.iter().collect();
     }
     entries

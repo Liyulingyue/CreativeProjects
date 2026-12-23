@@ -860,9 +860,11 @@ pub async fn fs_trash_purge_expired(
 
 pub async fn fs_trash_log(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(json!({"entries": crate::trash::log(&state)?})))
+    Ok(Json(
+        json!({"entries": crate::trash::log(&state, &user)?}),
+    ))
 }
 
 // ---- versions --------------------------------------------------------
@@ -989,7 +991,7 @@ pub async fn users_me(Extension(user): Extension<AuthUser>) -> Json<CurrentUserR
     Json(CurrentUserResponse {
         username: user.username.clone(),
         role: user.role.clone(),
-        is_admin: user.is_admin(),
+        is_admin: user.is_admin_session(),
         authenticated: !user.id.is_empty(),
     })
 }
@@ -1493,7 +1495,7 @@ pub async fn settings_get(
     // A key carries the role of the account it was issued from, so the
     // role alone does not make the reader an administrator here: a key
     // is a delegation and never gets the whole picture.
-    if !user.is_admin() || user.is_key() {
+    if !user.is_admin_session() {
         settings.storage_path.clear();
         settings.data_path.clear();
     }
@@ -1594,10 +1596,16 @@ pub async fn settings_index_stats(
     Json(crate::search::stats(&state))
 }
 
+/// The files the indexer passed over, and why.
+///
+/// This is a diagnostic for the administrator: it says where the files
+/// are on the machine, not where they are in the netdisk.  A key is
+/// never shown it.
 pub async fn settings_index_skipped(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
-) -> Json<Value> {
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
     let skipped: Vec<Value> = state
         .scan
         .skipped
@@ -1605,7 +1613,7 @@ pub async fn settings_index_skipped(
         .iter()
         .map(|(path, reason)| json!({"path": path, "reason": reason}))
         .collect();
-    Json(json!({"skipped": skipped, "count": skipped.len()}))
+    Ok(Json(json!({"skipped": skipped, "count": skipped.len()})))
 }
 
 pub async fn settings_auto_index_status(
@@ -1668,7 +1676,7 @@ pub async fn settings_service_health(
     let mut health = crate::ai::service_health(&state);
     // Where the services live is the administrator's business. Everybody
     // else gets the plain yes-and-no the status lights are drawn from.
-    if !user.is_admin() {
+    if !user.is_admin_session() {
         for name in ["llm", "embedding", "ocr", "image_embedding"] {
             if let Some(entry) = health.get_mut(name) {
                 entry["detail"] = if entry["ok"] == json!(true) {

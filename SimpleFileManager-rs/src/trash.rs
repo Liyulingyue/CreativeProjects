@@ -195,7 +195,7 @@ pub fn list(state: &AppState, user: &AuthUser, retention_days: i64) -> Vec<Trash
             ) {
                 continue;
             }
-        } else if !user.is_admin() {
+        } else if !user.is_admin_session() {
             continue;
         }
         let expires_in_days = if retention_days > 0 {
@@ -241,7 +241,7 @@ pub fn listing(state: &AppState, user: &AuthUser, retention_days: i64) -> TrashL
 /// to deal with -- the alternative is letting a person claim a file
 /// they may never have deleted.
 fn owns_entry(user: &AuthUser, owner: Option<&str>) -> bool {
-    if user.is_admin() {
+    if user.is_admin_session() {
         return true;
     }
     matches!(owner, Some(owner) if owner == user.username)
@@ -481,8 +481,16 @@ fn record_log(state: &AppState, entry_id: &str, meta: &Value, reason: &str) -> A
     })
 }
 
-pub fn log(state: &AppState) -> AppResult<Vec<crate::models::TrashLogEntry>> {
-    state.db.call_sync(|conn| {
+/// The record of what was deleted, as far as the caller may see it.
+///
+/// The log is the same thing as the bin in a thinner form: it names
+/// files and where they were.  A file in a folder the caller may not
+/// read is not in it.
+pub fn log(
+    state: &AppState,
+    user: &AuthUser,
+) -> AppResult<Vec<crate::models::TrashLogEntry>> {
+    let rows: Vec<crate::models::TrashLogEntry> = state.db.call_sync(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, ts, entry_id, name, rel_path, size, reason FROM trash_log
              ORDER BY ts DESC LIMIT 200",
@@ -502,7 +510,17 @@ pub fn log(state: &AppState) -> AppResult<Vec<crate::models::TrashLogEntry>> {
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
-    })
+    })?;
+    Ok(rows
+        .into_iter()
+        .filter(|entry| {
+            if entry.rel_path.is_empty() {
+                return true;
+            }
+            let path = crate::util::key_to_path(&state.cfg.storage_root, &entry.rel_path);
+            crate::permissions::can_access(state, user, &path, crate::permissions::AccessMode::Read)
+        })
+        .collect())
 }
 
 #[cfg(test)]

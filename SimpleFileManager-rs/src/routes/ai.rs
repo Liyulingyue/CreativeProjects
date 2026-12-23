@@ -2666,10 +2666,10 @@ pub async fn rag_status(
 
 pub async fn rag_indexed_files(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        json!({"files": crate::search::indexed_files(&state)?}),
+        json!({"files": crate::search::indexed_files(&state, &user)?}),
     ))
 }
 
@@ -4082,7 +4082,7 @@ fn get_plan(state: &AppState, id: &str) -> AppResult<Option<AgentPlan>> {
 fn own_plan(state: &AppState, user: &AuthUser, id: &str) -> AppResult<AgentPlan> {
     let plan = get_plan(state, id)?
         .ok_or_else(|| AppError::NotFound("找不到这个计划".into()))?;
-    if !user.is_admin() && plan.owner != user.username {
+    if !user.is_admin_session() && plan.owner != user.username {
         // Not found, not forbidden: the id is not theirs to know about.
         return Err(AppError::NotFound("找不到这个计划".into()));
     }

@@ -108,6 +108,19 @@ impl AuthUser {
         self.token_id.is_some()
     }
 
+    /// Whether this is an administrator at a keyboard.
+    ///
+    /// A key carries the role of the account it was issued from, so the
+    /// role alone does not make it an administrator: a key is a
+    /// delegation, and a delegation never gets the administrator's
+    /// blanket powers -- not over the files, and not over the keys and
+    /// the users either.  Otherwise a key could hand out a key that is
+    /// wider than itself, and the whole idea of a narrower key would be
+    /// gone.
+    pub fn is_admin_session(&self) -> bool {
+        self.is_admin() && !self.is_key()
+    }
+
     pub fn anonymous_admin() -> Self {
         Self {
             id: "".into(),

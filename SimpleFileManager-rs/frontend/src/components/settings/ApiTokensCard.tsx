@@ -18,7 +18,7 @@ import { Card, inputClass } from './shared';
 const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: 'read', label: '读', hint: '看文件、搜索、下载' },
   { id: 'write', label: '写', hint: '上传、改名、删除（包含读）' },
-  { id: 'admin', label: '管理员', hint: '全部权限，只有管理员能签发' },
+  { id: 'admin', label: '管理员', hint: '对 key 无效：一把 key 拿不到管理员身份' },
 ];
 
 const EXPIRY_OPTIONS = [
@@ -444,7 +444,7 @@ export function ApiTokensCard({ isAdmin }: { isAdmin: boolean }) {
             <div>
               <div className="text-[11px] font-medium text-slate-500 mb-1.5">权限</div>
               <div className="space-y-1.5">
-                {SCOPES.filter(s => s.id !== 'admin' || isAdmin).map(scope => (
+                {SCOPES.filter(s => s.id !== 'admin').map(scope => (
                   <label key={scope.id} className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"

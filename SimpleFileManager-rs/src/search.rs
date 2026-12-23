@@ -727,7 +727,15 @@ pub async fn hybrid_search(
 /// The path handed out is the netdisk one: a host path tells the reader
 /// more about the machine than they need to know, and the delete button
 /// wants the same shape back.
-pub fn indexed_files(state: &AppState) -> AppResult<Vec<Value>> {
+/// The files that have vectors, as far as the caller may see them.
+///
+/// The list is a list of the whole netdisk, and each row carries a
+/// piece of the text of the file.  A file the caller may not read is
+/// not in it, preview and all.
+pub fn indexed_files(
+    state: &AppState,
+    user: &crate::models::AuthUser,
+) -> AppResult<Vec<Value>> {
     let embedded: Vec<(String, i64, String)> = state.db.call_sync(|conn| {
         let mut stmt = conn.prepare(
             "SELECT file_path, COUNT(*), MIN(content)
@@ -761,6 +769,15 @@ pub fn indexed_files(state: &AppState) -> AppResult<Vec<Value>> {
 
     Ok(embedded
         .into_iter()
+        .filter(|(key, _, _)| {
+            let path = crate::util::key_to_path(&state.cfg.storage_root, key);
+            crate::permissions::can_access(
+                state,
+                user,
+                &path,
+                crate::permissions::AccessMode::Read,
+            )
+        })
         .map(|(key, chunks, preview)| {
             let total = planned.get(&key).copied().unwrap_or(chunks);
             let percent = if total > 0 {

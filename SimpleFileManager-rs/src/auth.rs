@@ -1140,7 +1140,7 @@ pub async fn require_auth(
 pub const ALL_KEYS: &str = "*";
 
 pub fn ensure_admin(user: &AuthUser) -> AppResult<()> {
-    if user.is_admin() && user.has_scope("admin") {
+    if user.is_admin_session() && user.has_scope("admin") {
         Ok(())
     } else {
         Err(AppError::Forbidden(
