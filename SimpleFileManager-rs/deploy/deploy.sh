@@ -55,12 +55,17 @@ install_binary() {
   log "取出二进制"
   local cid
   cid="$($SUDO docker create "$IMAGE" | tr -d '\r\n')"
+  # `docker cp` runs as root, so the file it leaves behind belongs to
+  # root.  /tmp is sticky: only the owner may remove it, so the
+  # removal has to be done with sudo as well -- otherwise a deploy
+  # that follows one run as root stops here.
+  $SUDO rm -f /tmp/sfm-rs
   $SUDO docker cp "$cid:/app/sfm-rs" /tmp/sfm-rs
   $SUDO docker rm "$cid" >/dev/null
 
   log "装上"
   $SUDO install -m 0755 -o root -g root /tmp/sfm-rs "$BINARY"
-  rm -f /tmp/sfm-rs
+  $SUDO rm -f /tmp/sfm-rs
 }
 
 restart() {
