@@ -127,6 +127,14 @@ pub async fn api_tokens_create(
     Extension(user): Extension<AuthUser>,
     Json(req): Json<CreateApiTokenRequest>,
 ) -> AppResult<Json<Value>> {
+    // A key does not hand out keys.  Otherwise a key could give itself
+    // a brother with a wider view, and the narrower view would be a
+    // setting rather than a boundary.
+    if user.is_key() {
+        return Err(AppError::Forbidden(
+            "一把 key 不能签发另一把 key：这是管理员在键盘前做的事".into(),
+        ));
+    }
     let (info, token) = state.auth.create_api_token(
         &user,
         &req.name,
@@ -235,19 +243,36 @@ pub async fn api_token_acl_default(
     Ok(Json(json!({"default_mode": mode})))
 }
 
+/// The keys of this account.
+///
+/// A key sees only itself.  The account it was issued from may hold
+/// other keys -- the one the agent is using, the one a colleague has --
+/// and their names and prefixes are none of the key's business.
 pub async fn api_tokens_list(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
-    let tokens = state.auth.list_api_tokens(&user.id)?;
+    let mut tokens = state.auth.list_api_tokens(&user.id)?;
+    if let Some(token_id) = user.token_id.as_deref() {
+        tokens.retain(|token| token.id == token_id);
+    }
     Ok(Json(json!({"tokens": tokens, "count": tokens.len()})))
 }
 
+/// Call a key back.
+///
+/// A key may call itself back, and nothing else: the keys of the
+/// account it was issued from are not its to destroy.
 pub async fn api_tokens_revoke(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> AppResult<Json<Value>> {
+    if let Some(token_id) = user.token_id.as_deref() {
+        if token_id != id {
+            return Err(AppError::Forbidden("这把 key 只能吊销自己".into()));
+        }
+    }
     if !state.auth.revoke_api_token(&user.id, &id)? {
         return Err(AppError::NotFound("找不到这个 token".into()));
     }
