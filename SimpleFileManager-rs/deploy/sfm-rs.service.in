@@ -1,3 +1,4 @@
+# @template-note
 # 这是模板，不是可以直接装的东西。
 #
 # 里面双花括号包着的那些词是占位符，systemd 不认识它们。装到机器上的
@@ -7,6 +8,9 @@
 #
 # 模板进仓库，装好的那份不进：装好的那份里有这台机器的路径，而这份
 # 仓库不该记着别人机器上的路径——下一次换盘，这些路径就全成死路径了。
+#
+# 这一段在渲染时会被去掉：装好的那份上留着「这是模板」是没有意义的。
+# @end-template-note
 
 [Unit]
 Description=SimpleFileManager 网盘 (SimpleFileManager-rs)
