@@ -830,7 +830,7 @@ pub async fn public_file_response(target: &Path, range: Option<&str>) -> AppResu
 }
 
 pub async fn download_zip_response(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     user: &AuthUser,
     requested: &str,
 ) -> AppResult<Response> {
@@ -844,9 +844,13 @@ pub async fn download_zip_response(
     let zip_path = tmp_dir.join(format!("{}.zip", random_hex(8)));
     let zip_for_task = zip_path.clone();
     let target_for_task = target.clone();
-    tokio::task::spawn_blocking(move || build_zip(&target_for_task, &zip_for_task))
-        .await
-        .map_err(AppError::internal)??;
+    let state_for_task = state.clone();
+    let user_for_task = user.clone();
+    tokio::task::spawn_blocking(move || {
+        build_zip(&state_for_task, &user_for_task, &target_for_task, &zip_for_task)
+    })
+    .await
+    .map_err(AppError::internal)??;
 
     let file = tokio::fs::File::open(&zip_path).await?;
     let size = file.metadata().await?.len();
@@ -882,7 +886,18 @@ pub async fn download_zip_response(
     Ok(response)
 }
 
-fn build_zip(root: &Path, zip_path: &Path) -> AppResult<()> {
+/// Pack a directory up.
+///
+/// What goes in is what the caller may see.  A folder the caller may
+/// not see is not in the archive at all, and neither is anything under
+/// it: without that, a key that can list a directory could pack the
+/// whole of it up and take the parts it was not allowed to read.
+fn build_zip(
+    state: &AppState,
+    user: &crate::models::AuthUser,
+    root: &Path,
+    zip_path: &Path,
+) -> AppResult<()> {
     let file = std::fs::File::create(zip_path)?;
     let mut writer = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
@@ -893,6 +908,15 @@ fn build_zip(root: &Path, zip_path: &Path) -> AppResult<()> {
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || crate::permissions::can_access(
+                    state,
+                    user,
+                    entry.path(),
+                    crate::permissions::AccessMode::Read,
+                )
+        })
         .filter_map(Result::ok)
     {
         let path = entry.path();

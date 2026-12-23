@@ -119,6 +119,19 @@ impl View {
     }
 }
 
+/// Whether a path is the storage root itself.
+pub fn is_the_root(state: &AppState, target: &Path) -> bool {
+    let root = state
+        .cfg
+        .storage_root
+        .canonicalize()
+        .unwrap_or_else(|_| state.cfg.storage_root.clone());
+    let target = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    root == target
+}
+
 /// The path of a target relative to the storage root.
 fn relative_to_root(state: &AppState, target: &Path) -> AppResult<String> {
     let root = state
@@ -228,6 +241,14 @@ pub fn check_access(
     // administrator who hands out the key still sees everything; that
     // is the point of delegating.
     if user.is_admin() && !user.is_key() {
+        return Ok(());
+    }
+
+    // The root is the container, and a container is always listable:
+    // what a key may see of it is decided by its children.  A key
+    // whose default is "nothing" still has to be able to ask what is
+    // there -- the answer is the folders it was let in.
+    if mode == AccessMode::Read && is_the_root(state, target) {
         return Ok(());
     }
 
