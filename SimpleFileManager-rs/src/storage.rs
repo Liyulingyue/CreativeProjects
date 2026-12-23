@@ -126,14 +126,14 @@ fn uuid_of(path: &Path) -> Option<String> {
     let device = Path::new(&device);
     let entries = std::fs::read_dir("/dev/disk/by-uuid").ok()?;
     for entry in entries.flatten() {
-        let Ok(target) = std::fs::read_link(entry.path()) else {
-            continue;
-        };
         // The links are relative ("../../sda1"), and what /proc/mounts
         // says is absolute ("/dev/sda1"), so both are made absolute
-        // before they are compared.  A UUID that cannot be found is
-        // worse than the device number, which at least is something.
-        let target = std::fs::canonicalize(&target).unwrap_or(target);
+        // before they are compared.  The link itself is resolved --
+        // a relative link is read against the directory it is in, not
+        // against wherever the process happens to be standing.
+        let Ok(target) = std::fs::canonicalize(entry.path()) else {
+            continue;
+        };
         let device = std::fs::canonicalize(device).unwrap_or_else(|_| device.to_path_buf());
         if target == device {
             return Some(entry.file_name().to_string_lossy().to_string());
