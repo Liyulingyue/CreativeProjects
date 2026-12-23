@@ -48,8 +48,8 @@ UUID=<DISK-UUID> /mnt/data ext4 defaults,noatime,nofail,x-systemd.device-timeout
 `nofail` 是因为它也在 USB 盒里：拔了盘，机器照常开机，不会卡在等设备上。
 `x-systemd.device-timeout=10` 是不等它 90 秒。
 
-`/mnt/data` 现在是个**软链**指向 `/mnt/data`——老路径还能用，想换回去或者
-给别的盘用，把软链删掉就行。
+老挂载点 `/mnt/data` 已经删掉了（2026-12-23）——原来它是个指向 `/mnt/data`
+的软链，留着没意义。现在只有 `/mnt/netdisk` 和 `/mnt/data` 两个挂载点。
 
 这块盘之前是手工 `mount` 上去的，**fstab 里没有它**——机器一重启就挂不上，
 四万个文件看着像全没了。现在写进 fstab 了，`mount -a` 也验过。
