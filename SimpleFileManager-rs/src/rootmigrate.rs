@@ -404,15 +404,17 @@ pub fn update_env_file(path: &Path, storage: &Path, data: Option<&Path>) -> Resu
 /// a migration that is not what it said before.  Without this the
 /// service comes back up against a read-only root, because
 /// ProtectSystem=strict is doing its job.
-pub fn update_unit_paths(unit: &str, paths: &[&Path]) -> Result<()> {
+pub fn update_unit_paths(unit: &str, storage: &Path, manager: &Path) -> Result<()> {
     let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
     let text = fs::read_to_string(&file)
         .map_err(|e| anyhow!("读不了单元文件 {}：{e}", file.display()))?;
-    let value = paths
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
+    // The dash in front of the storage root says "this one may be
+    // missing": the root can be on a disk that is unplugged, and a
+    // service that refuses to start because a path is not there
+    // cannot tell anybody what is wrong.  The manager directory has no
+    // dash: it is on the machine's own disk, and systemd making it on
+    // the first start is what lets a fresh installation work.
+    let value = format!("-{} {}", storage.display(), manager.display());
 
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
     let mut written = false;
@@ -713,7 +715,7 @@ pub fn run(argv: &[String]) -> Result<()> {
             // comes back up against a read-only root, because
             // ProtectSystem=strict is doing its job.
             println!("改单元 {} 的可写目录", unit);
-            update_unit_paths(unit, &[&to, &new_manager])?;
+            update_unit_paths(unit, &to, &new_manager)?;
 
             // The roots themselves have to belong to the user the
             // service runs as.  They were made by whoever ran the
@@ -756,7 +758,7 @@ pub fn run(argv: &[String]) -> Result<()> {
                 if let Some(unit) = &options.systemd {
                     eprintln!("把配置和单元改回原来的样子，再重启服务 ...");
                     let _ = update_env_file(&env_file, &current_storage, Some(&current_manager));
-                    let _ = update_unit_paths(unit, &[&current_storage, &current_manager]);
+                    let _ = update_unit_paths(unit, &current_storage, &current_manager);
                     let _ = systemctl(unit, &["start"]);
                 }
             }

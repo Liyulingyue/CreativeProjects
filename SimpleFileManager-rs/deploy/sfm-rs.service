@@ -52,7 +52,11 @@ TasksMax=256
 # 所以可写的目录要排在 ProtectSystem / ProtectHome 之后。
 # 两个都要写：存储根放用户文件，管理目录放数据库。管理目录可以
 # 和存储根不在一个地方——那正是把文件搬到别的盘时想要的。
-ReadWritePaths=/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/data /home/<user>/.local/share/sfm-rs
+# 前面的短横线是给 systemd 的意思：这个路径可以不在。
+# 存储根可能在一块会拔插的硬盘上，盘拔了以后这个路径就不存在了；
+# 没有这个短横线的话，服务会因为「路径不在」而起不来——而那正是
+# 最需要有人能登录上去看到问题的时候。
+ReadWritePaths=-/home/<user>/Codes/CreativeProjects/SimpleFileManager-rs/data /home/<user>/.local/share/sfm-rs
 
 StandardOutput=journal
 StandardError=journal
