@@ -530,8 +530,6 @@ pub async fn hybrid_search(
         std::collections::HashMap::new();
     let mut keyword_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut semantic_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut keyword_hits = 0usize;
-    let mut semantic_hits = 0usize;
 
     if mode == "hybrid" || mode == "keyword" {
         let fts_query = format!("\"{}\"", query.replace('"', "\"\""));

@@ -811,7 +811,7 @@ impl AuthService {
     /// The rules of a subject, from the cache when they are there.
     fn rules_of(&self, subject: &str) -> AppResult<Vec<crate::models::TokenRule>> {
         {
-            let mut cache = self.rules_cache.lock();
+            let cache = self.rules_cache.lock();
             if let Some((rules, at)) = cache.get(subject) {
                 if at.elapsed() < RULES_CACHE_TTL {
                     return Ok(rules.clone());

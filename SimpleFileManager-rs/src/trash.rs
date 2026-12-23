@@ -173,6 +173,31 @@ pub fn list(state: &AppState, user: &AuthUser, retention_days: i64) -> Vec<Trash
         if !owns_entry(user, owner.as_deref()) {
             continue;
         }
+        // And a file the caller may not read is not listed either, even
+        // when the caller deleted it: the name of a file in a folder
+        // they cannot see is still the name of a file they cannot see.
+        let entry_path = if !rel_path.is_empty() {
+            Some(crate::util::key_to_path(&state.cfg.storage_root, &rel_path))
+        } else if !original_path.is_empty() {
+            crate::util::resolve_under_root(&state.cfg.storage_root, &original_path).ok()
+        } else {
+            None
+        };
+        // An entry whose place in the netdisk cannot be worked out is
+        // not listed: it might be a name from anywhere, and a name is
+        // what is being kept out.
+        if let Some(entry_path) = entry_path {
+            if !crate::permissions::can_access(
+                state,
+                user,
+                &entry_path,
+                crate::permissions::AccessMode::Read,
+            ) {
+                continue;
+            }
+        } else if !user.is_admin() {
+            continue;
+        }
         let expires_in_days = if retention_days > 0 {
             let expires = deleted_at + retention_days * 86400;
             Some(((expires - now_secs()).max(0)) / 86400)

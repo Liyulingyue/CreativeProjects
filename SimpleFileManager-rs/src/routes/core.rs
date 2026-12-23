@@ -1479,8 +1479,22 @@ pub async fn share_download(
 
 // ---- settings --------------------------------------------------------
 
-pub async fn settings_get(State(state): State<Arc<AppState>>) -> Json<Settings> {
-    Json(state.settings.get())
+/// The settings, as far as the caller has a use for them.
+///
+/// The two paths are where the files live on the machine.  A person
+/// administering the netdisk wants to know; a key does not, and telling
+/// one where the files sit on the host tells it things about the host
+/// that have nothing to do with the files it was lent.
+pub async fn settings_get(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> Json<Settings> {
+    let mut settings = state.settings.get();
+    if !user.is_admin() {
+        settings.storage_path.clear();
+        settings.data_path.clear();
+    }
+    Json(settings)
 }
 
 pub async fn settings_update(
@@ -1763,11 +1777,11 @@ fn default_upload_limit() -> i64 {
 
 pub async fn uploads_list(
     State(state): State<Arc<AppState>>,
-    Extension(_user): Extension<AuthUser>,
+    Extension(user): Extension<AuthUser>,
     Query(q): Query<UploadLogQuery>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(
-        json!({"entries": crate::upload_log::list(&state, q.limit.clamp(1, 1000))?}),
+        json!({"entries": crate::upload_log::list(&state, &user, q.limit.clamp(1, 1000))?}),
     ))
 }
 
