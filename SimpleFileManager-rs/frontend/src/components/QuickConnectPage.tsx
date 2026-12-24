@@ -35,6 +35,7 @@ const READ_OPS: [string, string][] = [
   ['看一个文件有几块（markdown 按章节，其它文本按行）', 'GET /api/fs/units?path=/笔记.md'],
   ['读其中一块', 'GET /api/fs/unit?path=/笔记.md&id=2'],
   ['预览文档（PDF/Word/Excel/PPT 抽正文）', 'GET /api/fs/preview?path=/报告.docx'],
+  ['在浏览器里显示一个文件（PDF 用它放进 iframe）', 'GET /api/fs/inline?path=/报告.pdf'],
   ['下载文件', 'GET /api/fs/download?path=/报告.pdf'],
   ['打包下载整个目录', 'GET /api/fs/download-zip?path=/文档'],
   ['按文件名找', 'GET /api/search/query?q=关键词'],

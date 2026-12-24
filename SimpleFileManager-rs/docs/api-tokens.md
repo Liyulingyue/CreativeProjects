@@ -311,6 +311,10 @@ curl -H "Authorization: Bearer $SFM_TOKEN" \
 curl -H "Authorization: Bearer $SFM_TOKEN" \
   "$SFM_SERVER/api/fs/preview?path=/docs/report.docx"
 
+# 在浏览器里显示（PDF 用它放进 <iframe>；下载那个会存到磁盘，页面是空的）
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/inline?path=/docs/report.pdf"
+
 # 下载
 curl -H "Authorization: Bearer $SFM_TOKEN" \
   -o report.pdf \
