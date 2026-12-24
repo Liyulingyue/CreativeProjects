@@ -783,6 +783,14 @@ export interface TokenRule {
   path: string;
   mode: string;
   created_at: number;
+  /**
+   * Whether the place this rule names is still there.
+   *
+   * A rule about a folder that has been renamed or removed says
+   * nothing about anything, and nobody notices until a key turns out
+   * to see something it should not.
+   */
+  exists?: boolean;
 }
 
 /** The view of one key: its own rules, and the rules of every key. */

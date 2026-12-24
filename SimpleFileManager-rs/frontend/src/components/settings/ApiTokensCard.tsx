@@ -17,6 +17,7 @@ import {
 } from '../../api';
 import { copyToClipboard } from '../../clipboard';
 import { useToast } from '../ui/Toast';
+import { FolderPicker } from '../ui/FolderPicker';
 import { Card, inputClass } from './shared';
 
 const SCOPES: { id: string; label: string; hint: string }[] = [
@@ -103,6 +104,7 @@ function PathList({
   onRemove: (rule: TokenRule) => void;
 }) {
   const [path, setPath] = useState('');
+  const [picking, setPicking] = useState(false);
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5">
@@ -123,6 +125,14 @@ function PathList({
               <code className="font-mono text-slate-700 truncate flex-1 min-w-0">
                 {rule.path || '/'}
               </code>
+              {rule.exists === false && (
+                <span
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 flex-shrink-0"
+                  title="这个位置已经不在了，所以这条规则什么也没说"
+                >
+                  已经不在了
+                </span>
+              )}
               <button
                 onClick={() => onRemove(rule)}
                 className="flex-shrink-0 text-[11px] text-red-500 hover:text-red-700 transition-colors"
@@ -151,6 +161,13 @@ function PathList({
           }}
         />
         <button
+          onClick={() => setPicking(true)}
+          title="从网盘里挑一个"
+          className="px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-700 transition-colors flex-shrink-0"
+        >
+          挑一个
+        </button>
+        <button
           onClick={() => {
             if (!path.trim()) return;
             onAdd(path.trim());
@@ -161,6 +178,13 @@ function PathList({
           加一条
         </button>
       </div>
+
+      <FolderPicker
+        open={picking}
+        onClose={() => setPicking(false)}
+        onPick={picked => setPath(picked)}
+        existing={paths.map(rule => rule.path)}
+      />
     </div>
   );
 }

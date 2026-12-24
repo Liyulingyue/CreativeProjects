@@ -245,8 +245,8 @@ pub async fn api_token_acl(
     }
     let default_mode = state.auth.token_default_mode(&id)?;
     let max_mode = state.auth.token_max_mode(&id)?;
-    let rules = state.auth.token_rules(&id)?;
-    let global_rules = state.auth.global_token_rules()?;
+    let rules = rules_with_existence(&state, state.auth.token_rules(&id)?)?;
+    let global_rules = rules_with_existence(&state, state.auth.global_token_rules()?)?;
     Ok(Json(json!({
         "token_id": id,
         "default_mode": default_mode,
@@ -254,6 +254,34 @@ pub async fn api_token_acl(
         "rules": rules,
         "global_rules": global_rules,
     })))
+}
+
+/// The rules, each with a note of whether the place it names is still there.
+///
+/// A rule about a folder that has been renamed or removed says nothing
+/// about anything, and nobody notices until a key turns out to see
+/// something it should not.  Saying so on the page is cheaper than
+/// finding out later.
+fn rules_with_existence(
+    state: &AppState,
+    rules: Vec<crate::models::TokenRule>,
+) -> AppResult<Vec<Value>> {
+    let root = state.cfg.storage_root.clone();
+    Ok(rules
+        .into_iter()
+        .map(|rule| {
+            let exists = crate::util::resolve_under_root(&root, &rule.path)
+                .map(|p| p.exists())
+                .unwrap_or(false);
+            json!({
+                "id": rule.id,
+                "path": rule.path,
+                "mode": rule.mode,
+                "created_at": rule.created_at,
+                "exists": exists,
+            })
+        })
+        .collect())
 }
 
 pub async fn api_token_acl_set(
@@ -308,7 +336,7 @@ pub async fn api_global_acl(
     Extension(user): Extension<AuthUser>,
 ) -> AppResult<Json<Value>> {
     ensure_admin(&user)?;
-    let rules = state.auth.global_token_rules()?;
+    let rules = rules_with_existence(&state, state.auth.global_token_rules()?)?;
     Ok(Json(json!({"rules": rules})))
 }
 
