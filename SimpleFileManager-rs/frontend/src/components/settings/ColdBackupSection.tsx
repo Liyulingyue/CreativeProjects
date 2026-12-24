@@ -132,6 +132,15 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
             />
           </Field>
 
+          {unsaved && (
+            <p className="text-xs text-amber-600">
+              改了目录以后，旧目录里的东西不会被自动删掉——新的那份是从零开始的，
+              旧的那份要你自己确认之后删。想把旧的那份搬过去，用命令行的
+              <code className="mx-1 px-1 rounded bg-slate-100 text-slate-600">sfm-rs migrate-backup</code>
+              （要 root）。
+            </p>
+          )}
+
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
             <div className="text-xs text-slate-400">
               {unsaved
@@ -218,6 +227,12 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
           <li>只复制改过的文件：大小和时间都对得上的文件不动，所以第二次冷备很快。</li>
           <li>源里删掉的文件，目标里也会删掉——两边始终一样。删的范围只限这两个目录里面，源没读完的时候一个都不删。</li>
         </ul>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          这里能改的只是允许目录下面的地方。要换一块盘，得在部署里改允许目录，
+          再重装单元——那是命令行的事：
+          <code className="mx-1 px-1 rounded bg-slate-100 text-slate-600">sudo sfm-rs migrate-backup /新盘/备份</code>
+          （先加 <code className="px-1 rounded bg-slate-100 text-slate-600">--dry-run</code> 看一遍）。
+        </p>
       </div>
     </div>
   );

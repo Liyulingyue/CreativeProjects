@@ -221,11 +221,25 @@ sudo systemctl status sfm-rs
 `LLM_BASE_URL` 这类环境变量只是没有 provider 时的兜底。
 
 还有一个值得单独说：**冷备**（设置 → 冷备）。`SFM_BACKUP_ROOT` 说的是服务可以往
-哪块盘上写冷备（备份盘的挂载点），页面只能在那个目录下面挑一个地方；部署里不写
-这一行，页面上就会说「这台机器不允许冷备」。冷备是增量镜像：大小和时间都对得上的
-文件不动，源里删掉的文件目标里也删掉，两边始终一样；三个数据库用 SQLite 自己的
-备份接口拍快照，不直接拷文件。删东西只发生在 `netdisk/` 和 `manager/` 这两个目录
-里面，源没有从头读完的时候一个都不删。
+哪块盘上写冷备（备份盘的挂载点），页面只能在那个目录下面挑一个地方，随时可以改；
+部署里不写这一行，页面上就会说「这台机器不允许冷备」。冷备是增量镜像：大小和时间
+都对得上的文件不动，源里删掉的文件目标里也删掉，两边始终一样；三个数据库用
+SQLite 自己的备份接口拍快照，不直接拷文件。删东西只发生在 `netdisk/` 和 `manager/`
+这两个目录里面，源没有从头读完的时候一个都不删。
+
+换一块备份盘是命令行的事（要 root：它要停服务、改单元）：
+
+```sh
+# 只改指向：新地方从零开始，旧的留在原处
+sudo /opt/sfm-rs/sfm-rs migrate-backup /srv/sdc/backup --dry-run
+sudo /opt/sfm-rs/sfm-rs migrate-backup /srv/sdc/backup
+
+# 连现有的冷备一起搬过去（同盘是改名，跨盘是拷贝加校验）
+sudo /opt/sfm-rs/sfm-rs migrate-backup /srv/sdc/backup --move
+
+# 上一次冷备是什么时候、成了没有
+/opt/sfm-rs/sfm-rs backup-status
+```
 
 ---
 

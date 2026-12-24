@@ -2,6 +2,7 @@ mod ai;
 mod audit;
 mod auth;
 mod backup;
+mod backupmigrate;
 mod config;
 mod db;
 mod doc_extract;
@@ -187,6 +188,16 @@ async fn main() -> anyhow::Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.len() > 1 && argv[1] == "migrate-root" {
         return rootmigrate::run(&argv[2..]);
+    }
+    // Moving the cold backup to another disk: the page can pick a
+    // directory, but it cannot change which disk the service may
+    // write to.
+    if argv.len() > 1 && argv[1] == "migrate-backup" {
+        return backupmigrate::run(&argv[2..]);
+    }
+    // What the last cold backup did.
+    if argv.len() > 1 && argv[1] == "backup-status" {
+        return backupmigrate::status(&argv[2..]);
     }
 
     let cfg = config::Config::load()?;

@@ -100,7 +100,7 @@ fn unescape_octal(raw: &str) -> String {
 }
 
 /// The path as it is, with `.` and `..` taken out.
-fn resolved(path: &Path) -> PathBuf {
+pub fn resolved(path: &Path) -> PathBuf {
     crate::util::canonicalize_lenient(path).unwrap_or_else(|_| normalize_lexically(path))
 }
 
@@ -398,13 +398,51 @@ pub fn update_env_file(path: &Path, storage: &Path, data: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// Write one value into the environment file.
+///
+/// The file belongs to the deployment, and the service reads it when
+/// it starts.  A line that is there already is replaced; one that is
+/// not there is added.  The old file is kept next to the new one.
+pub fn set_env_value(path: &Path, key: &str, value: &str) -> Result<()> {
+    let original = fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = original.lines().map(|l| l.to_string()).collect();
+    let prefix = format!("{key}=");
+    let mut written = false;
+    for line in lines.iter_mut() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(&prefix) && !trimmed.starts_with('#') {
+            *line = format!("{prefix}{value}");
+            written = true;
+        }
+    }
+    if !written {
+        lines.push(format!("{prefix}{value}"));
+    }
+    let mut text = lines.join("\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if path.exists() {
+        fs::copy(path, path.with_extension("bak"))?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Rewrite the directories a unit is allowed to write to.
 ///
 /// The unit says which directories the service may write to, and after
 /// a migration that is not what it said before.  Without this the
 /// service comes back up against a read-only root, because
 /// ProtectSystem=strict is doing its job.
-pub fn update_unit_paths(unit: &str, storage: &Path, manager: &Path) -> Result<()> {
+pub fn update_unit_paths(
+    unit: &str,
+    storage: &Path,
+    manager: &Path,
+    backup: Option<&Path>,
+) -> Result<()> {
     let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
     let text = fs::read_to_string(&file)
         .map_err(|e| anyhow!("读不了单元文件 {}：{e}", file.display()))?;
@@ -414,7 +452,13 @@ pub fn update_unit_paths(unit: &str, storage: &Path, manager: &Path) -> Result<(
     // cannot tell anybody what is wrong.  The manager directory has no
     // dash: it is on the machine's own disk, and systemd making it on
     // the first start is what lets a fresh installation work.
-    let value = format!("-{} {}", storage.display(), manager.display());
+    // The backup directory is on a disk that can be unplugged, so it
+    // has the dash as well.  Without it the service could not start
+    // while the backup disk is not there.
+    let mut value = format!("-{} {}", storage.display(), manager.display());
+    if let Some(backup) = backup {
+        value.push_str(&format!(" -{}", backup.display()));
+    }
 
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
     let mut written = false;
@@ -484,7 +528,7 @@ fn unit_repo(unit: &str) -> Option<PathBuf> {
 /// When the repository is not where it should be -- a machine that was
 /// set up by hand, or one that was moved -- there is no template to
 /// render from, and the unit is patched in place as it always was.
-fn render_unit(unit: &str, env_file: &Path) -> Result<bool> {
+pub fn render_unit(unit: &str, env_file: &Path) -> Result<bool> {
     let Some(repo) = unit_repo(unit) else {
         return Ok(false);
     };
@@ -505,7 +549,7 @@ fn render_unit(unit: &str, env_file: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn unit_user(unit: &str) -> Option<String> {
+pub fn unit_user(unit: &str) -> Option<String> {
     let file = Path::new("/etc/systemd/system").join(format!("{unit}.service"));
     let text = fs::read_to_string(file).ok()?;
     for line in text.lines() {
@@ -541,7 +585,7 @@ fn uid_gid_of(user: &str) -> Option<(u32, u32)> {
 
 /// Give a directory to a user.
 #[cfg(unix)]
-fn set_owner_to(path: &Path, user: &str) -> Result<()> {
+pub fn set_owner_to(path: &Path, user: &str) -> Result<()> {
     use std::os::unix::fs::chown;
     let (uid, gid) = uid_gid_of(user).ok_or_else(|| anyhow!("找不到用户 {user}"))?;
     chown(path, Some(uid), Some(gid))
@@ -550,7 +594,7 @@ fn set_owner_to(path: &Path, user: &str) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn set_owner_to(_path: &Path, _user: &str) -> Result<()> {
+pub fn set_owner_to(_path: &Path, _user: &str) -> Result<()> {
     Ok(())
 }
 
@@ -773,7 +817,7 @@ pub fn run(argv: &[String]) -> Result<()> {
             // machine set up by hand -- is it patched in place.
             if !render_unit(unit, &env_file)? {
                 println!("改单元 {} 的可写目录", unit);
-                update_unit_paths(unit, &to, &new_manager)?;
+                update_unit_paths(unit, &to, &new_manager, None)?;
             }
 
             // The roots themselves have to belong to the user the
@@ -818,7 +862,7 @@ pub fn run(argv: &[String]) -> Result<()> {
                     eprintln!("把配置和单元改回原来的样子，再重启服务 ...");
                     let _ = update_env_file(&env_file, &current_storage, Some(&current_manager));
                     if !render_unit(unit, &env_file).unwrap_or(false) {
-                        let _ = update_unit_paths(unit, &current_storage, &current_manager);
+                        let _ = update_unit_paths(unit, &current_storage, &current_manager, None);
                     }
                     let _ = systemctl(unit, &["start"]);
                 }
@@ -900,7 +944,7 @@ const HELP: &str = "\
   --force            目标目录不空也继续
 ";
 
-fn default_env_file() -> PathBuf {
+pub fn default_env_file() -> PathBuf {
     if let Ok(explicit) = std::env::var("SFM_ENV_FILE") {
         if !explicit.trim().is_empty() {
             return PathBuf::from(explicit.trim());
@@ -926,7 +970,7 @@ fn default_env_file() -> PathBuf {
 }
 
 /// The home directory of a user, from the passwd file.
-fn home_of(user: &str) -> Option<PathBuf> {
+pub fn home_of(user: &str) -> Option<PathBuf> {
     let text = std::fs::read_to_string("/etc/passwd").ok()?;
     for line in text.lines() {
         let mut fields = line.split(':');
@@ -949,7 +993,7 @@ fn home_of(user: &str) -> Option<PathBuf> {
 
 /// The path a service uses, from its own environment first and from the
 /// configuration file second.
-fn pick_path(
+pub fn pick_path(
     key: &str,
     from_file: &BTreeMap<String, String>,
     cwd: &Path,
@@ -971,7 +1015,7 @@ fn pick_path(
     Ok(Some(path))
 }
 
-fn absolute(path: &Path, cwd: &Path) -> PathBuf {
+pub fn absolute(path: &Path, cwd: &Path) -> PathBuf {
     if path.is_absolute() {
         normalize_lexically(path)
     } else {
@@ -980,13 +1024,13 @@ fn absolute(path: &Path, cwd: &Path) -> PathBuf {
 }
 
 /// The size and modification time of a file, or None if it is not there.
-fn file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+pub fn file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.len(), meta.modified().ok()))
 }
 
 /// The free space on the filesystem a path lives on.
-fn free_space(path: &Path) -> Option<u64> {
+pub fn free_space(path: &Path) -> Option<u64> {
     let mut probe = path.to_path_buf();
     while !probe.exists() {
         if !probe.pop() {
@@ -997,7 +1041,7 @@ fn free_space(path: &Path) -> Option<u64> {
 }
 
 /// A number a person can read.
-fn human(bytes: u64) -> String {
+pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -1013,7 +1057,7 @@ fn human(bytes: u64) -> String {
 }
 
 /// Tell systemd to do something with a unit.
-fn systemctl(unit: &str, action: &[&str]) -> Result<()> {
+pub fn systemctl(unit: &str, action: &[&str]) -> Result<()> {
     let status = Command::new("systemctl")
         .args(action)
         .arg(unit)
@@ -1027,7 +1071,7 @@ fn systemctl(unit: &str, action: &[&str]) -> Result<()> {
 
 /// Ask systemd to read the unit files again.  This one takes no unit:
 /// it reloads all of them.
-fn daemon_reload() -> Result<()> {
+pub fn daemon_reload() -> Result<()> {
     let status = Command::new("systemctl")
         .arg("daemon-reload")
         .status()

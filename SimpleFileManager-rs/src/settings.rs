@@ -30,6 +30,20 @@ impl SettingsStore {
             .unwrap_or_default();
         settings.storage_path = storage_root.to_string_lossy().to_string();
         settings.data_path = data_dir.to_string_lossy().to_string();
+        // A cold backup directory that the deployment no longer allows
+        // is dropped here.  The deployment may have changed since the
+        // settings were written -- a backup disk was moved -- and a
+        // directory that is not allowed any more would make every
+        // other setting fail to save.
+        if !cold_backup_allowed(&settings, backup_root.as_deref(), &settings.cold_backup_path) {
+            if !settings.cold_backup_path.trim().is_empty() {
+                tracing::warn!(
+                    "冷备目录 {} 现在不在允许的地方了，先不管它",
+                    settings.cold_backup_path
+                );
+            }
+            settings.cold_backup_path.clear();
+        }
         let store = Self {
             path,
             backup_root,
@@ -60,69 +74,34 @@ impl SettingsStore {
                 obj.insert(key.clone(), val.clone());
             }
         }
-        let next: Settings = serde_json::from_value(value)
+        let stored = current.cold_backup_path.clone();
+        let submitted = updates
+            .get("cold_backup_path")
+            .and_then(|v| v.as_str())
+            .map(|v| v.to_string());
+        let mut next: Settings = serde_json::from_value(value)
             .map_err(|e| AppError::BadRequest(format!("设置项不合法：{e}")))?;
         validate_windows(&next)?;
-        self.validate_cold_backup(&next)?;
+        // The page sends the whole settings, so the cold backup
+        // directory is in there whether anybody touched it or not.
+        // What was typed has to be right; what was already there and
+        // is not allowed any more is simply dropped -- otherwise a
+        // deployment that moved would lock the settings page.
+        match submitted {
+            Some(raw) if raw.trim() != stored.trim() => {
+                validate_cold_backup(&next, self.backup_root.as_deref(), &raw)?;
+                next.cold_backup_path = raw.trim().to_string();
+            }
+            _ => {
+                if !cold_backup_allowed(&next, self.backup_root.as_deref(), &next.cold_backup_path) {
+                    next.cold_backup_path.clear();
+                }
+            }
+        }
         *current = next.clone();
         drop(current);
         self.persist()?;
         Ok(next)
-    }
-
-    /// The cold backup directory has to make sense before it is saved.
-    ///
-    /// It is a directory on another disk: outside the netdisk and
-    /// outside the manager directory, and inside the one the
-    /// deployment allows.  A path that breaks one of those rules
-    /// would not fail loudly later -- it would write the backup
-    /// somewhere it does not belong, or write over the source.
-    fn validate_cold_backup(&self, settings: &Settings) -> AppResult<()> {
-        let raw = settings.cold_backup_path.trim();
-        if raw.is_empty() {
-            return Ok(());
-        }
-        if raw.contains("..") {
-            return Err(AppError::BadRequest(
-                "冷备目录里不能有 .. ：那会指到别处去".into(),
-            ));
-        }
-        let path = Path::new(raw);
-        if !path.is_absolute() {
-            return Err(AppError::BadRequest(
-                "冷备目录要写绝对路径".into(),
-            ));
-        }
-        for (label, root) in [
-            ("网盘目录", &settings.storage_path),
-            ("管理目录", &settings.data_path),
-        ] {
-            if root.trim().is_empty() {
-                continue;
-            }
-            let root = Path::new(root.trim());
-            if path.starts_with(root) {
-                return Err(AppError::BadRequest(format!(
-                    "冷备目录不能放在{label}里面：{raw}"
-                )));
-            }
-        }
-        match &self.backup_root {
-            Some(root) => {
-                if !path.starts_with(root) {
-                    return Err(AppError::BadRequest(format!(
-                        "冷备目录只能在 {} 下面",
-                        root.display()
-                    )));
-                }
-            }
-            None => {
-                return Err(AppError::BadRequest(
-                    "这台机器没有允许冷备的目录：要在部署里设置 SFM_BACKUP_ROOT".into(),
-                ))
-            }
-        }
-        Ok(())
     }
 
     fn persist(&self) -> AppResult<()> {
@@ -132,6 +111,71 @@ impl SettingsStore {
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
+}
+
+/// The cold backup directory has to make sense before it is saved.
+///
+/// It is a directory on another disk: outside the netdisk and outside
+/// the manager directory, and inside the one the deployment allows.  A
+/// path that breaks one of those rules would not fail loudly later --
+/// it would write the backup somewhere it does not belong, or write
+/// over the source.
+fn validate_cold_backup(
+    settings: &Settings,
+    backup_root: Option<&Path>,
+    raw: &str,
+) -> AppResult<()> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(());
+    }
+    if raw.contains("..") {
+        return Err(AppError::BadRequest(
+            "冷备目录里不能有 .. ：那会指到别处去".into(),
+        ));
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(AppError::BadRequest("冷备目录要写绝对路径".into()));
+    }
+    for (label, root) in [
+        ("网盘目录", &settings.storage_path),
+        ("管理目录", &settings.data_path),
+    ] {
+        if root.trim().is_empty() {
+            continue;
+        }
+        let root = Path::new(root.trim());
+        if path.starts_with(root) {
+            return Err(AppError::BadRequest(format!(
+                "冷备目录不能放在{label}里面：{raw}"
+            )));
+        }
+    }
+    match backup_root {
+        Some(root) => {
+            if !path.starts_with(root) {
+                return Err(AppError::BadRequest(format!(
+                    "冷备目录只能在 {} 下面",
+                    root.display()
+                )));
+            }
+        }
+        None => {
+            return Err(AppError::BadRequest(
+                "这台机器没有允许冷备的目录：要在部署里设置 SFM_BACKUP_ROOT".into(),
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Whether the deployment allows a cold backup in this directory.
+///
+/// An empty directory means "not set", which is allowed: the cold
+/// backup is simply off.
+fn cold_backup_allowed(settings: &Settings, backup_root: Option<&Path>, raw: &str) -> bool {
+    validate_cold_backup(settings, backup_root, raw).is_ok()
 }
 
 fn validate_windows(settings: &Settings) -> AppResult<()> {
@@ -192,6 +236,85 @@ pub fn active_hours_contains(window: &str, now: chrono::NaiveTime) -> bool {
 mod tests {
     use super::*;
     use chrono::NaiveTime;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sfm-settings-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_cold_backup_directory_the_deployment_no_longer_allows_is_dropped() {
+        let dir = scratch("stale");
+        let file = dir.join("settings.json");
+        let stale = dir.join("elsewhere").display().to_string();
+        std::fs::write(
+            &file,
+            format!(r#"{{"cold_backup_path":"{stale}","index_interval":300}}"#),
+        )
+        .unwrap();
+        let store = SettingsStore::load(
+            file,
+            &dir.join("netdisk"),
+            &dir.join("manager"),
+            Some(dir.join("allowed")),
+        );
+        assert_eq!(store.get().cold_backup_path, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_directory_does_not_lock_the_other_settings() {
+        let dir = scratch("stale-update");
+        let file = dir.join("settings.json");
+        let stale = dir.join("elsewhere").display().to_string();
+        std::fs::write(&file, format!(r#"{{"cold_backup_path":"{stale}"}}"#)).unwrap();
+        let store = SettingsStore::load(
+            file,
+            &dir.join("netdisk"),
+            &dir.join("manager"),
+            Some(dir.join("allowed")),
+        );
+        // The page sends the whole settings, and the cold backup
+        // directory in it is the one the server handed out.
+        let current = store.get();
+        let patch = serde_json::json!({
+            "cold_backup_path": current.cold_backup_path,
+            "trash_retention_days": 7,
+        });
+        let saved = store.update(patch).unwrap();
+        assert_eq!(saved.trash_retention_days, 7);
+        assert_eq!(saved.cold_backup_path, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_that_is_typed_in_has_to_be_right() {
+        let dir = scratch("typed");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let allowed = dir.join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        let store = SettingsStore::load(
+            file,
+            &dir.join("netdisk"),
+            &dir.join("manager"),
+            Some(allowed.clone()),
+        );
+        // Inside the allowed directory: fine.
+        let saved = store
+            .update(serde_json::json!({"cold_backup_path": allowed.join("backup").display().to_string()}))
+            .unwrap();
+        assert!(saved.cold_backup_path.ends_with("backup"));
+        // Outside it: refused.
+        let outside = dir.join("outside").join("backup").display().to_string();
+        let err = store
+            .update(serde_json::json!({"cold_backup_path": outside}))
+            .unwrap_err();
+        assert!(err.to_string().contains("只能在"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn at(h: u32, m: u32) -> NaiveTime {
         NaiveTime::from_hms_opt(h, m, 0).unwrap()
