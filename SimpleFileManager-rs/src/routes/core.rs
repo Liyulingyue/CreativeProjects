@@ -854,6 +854,183 @@ pub async fn fs_content(
     )?))
 }
 
+// ---- writing text ----------------------------------------------------
+
+/// The file to change, and where in it.
+#[derive(Deserialize)]
+pub struct ContentWriteQuery {
+    pub path: String,
+    /// Where in the file to write, counted in characters.
+    #[serde(default)]
+    pub offset: usize,
+    /// How many characters to replace.  Without it, the rest of the
+    /// file is replaced.
+    #[serde(default)]
+    pub length: Option<usize>,
+}
+
+/// The text to write, and the version it was written against.
+#[derive(Deserialize)]
+pub struct ContentWriteBody {
+    /// What to write.  An empty text is not the same as no text: an
+    /// empty text takes something away.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The hash of the file as it was when it was read.
+    ///
+    /// The same thing may be said in the `If-Match` header, and the
+    /// header wins.
+    #[serde(default)]
+    pub if_match: Option<String>,
+}
+
+/// The condition on a write: the header first, then the body.
+fn condition(headers: &HeaderMap, body: Option<&str>) -> Option<String> {
+    headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string())
+        .or_else(|| body.map(|value| value.to_string()))
+}
+
+/// The text of a write, or a word about why there is none.
+fn wanted_text(body: ContentWriteBody) -> AppResult<(String, Option<String>)> {
+    let ContentWriteBody { text, if_match } = body;
+    let text = text
+        .ok_or_else(|| AppError::BadRequest("请求里没有 text：要说清楚写什么".into()))?;
+    Ok((text, if_match))
+}
+
+/// Put a whole new text in the file.
+pub async fn fs_content_write(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<ContentWriteQuery>,
+    headers: HeaderMap,
+    Json(body): Json<ContentWriteBody>,
+) -> AppResult<Json<Value>> {
+    let (text, if_match) = wanted_text(body)?;
+    let if_match = condition(&headers, if_match.as_deref());
+    Ok(Json(
+        crate::content::write_whole(&state, &user, &q.path, text, if_match.as_deref()).await?,
+    ))
+}
+
+/// Replace so many characters of the file with something else.
+pub async fn fs_content_range(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<ContentWriteQuery>,
+    headers: HeaderMap,
+    Json(body): Json<ContentWriteBody>,
+) -> AppResult<Json<Value>> {
+    let (text, if_match) = wanted_text(body)?;
+    let if_match = condition(&headers, if_match.as_deref());
+    Ok(Json(
+        crate::content::replace_range(
+            &state,
+            &user,
+            &q.path,
+            q.offset,
+            q.length,
+            text,
+            if_match.as_deref(),
+        )
+        .await?,
+    ))
+}
+
+/// Put text at the end of the file.
+pub async fn fs_content_append(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+    headers: HeaderMap,
+    Json(body): Json<ContentWriteBody>,
+) -> AppResult<Json<Value>> {
+    let (text, if_match) = wanted_text(body)?;
+    let if_match = condition(&headers, if_match.as_deref());
+    Ok(Json(
+        crate::content::append(&state, &user, &q.path, text, if_match.as_deref()).await?,
+    ))
+}
+
+/// Which piece of a file, and which file.
+#[derive(Deserialize)]
+pub struct UnitQuery {
+    pub path: String,
+    /// Which piece of the file.  The list from `GET /api/fs/units`
+    /// says which numbers there are.
+    #[serde(default)]
+    pub id: Option<usize>,
+}
+
+/// The piece a request is about.
+fn wanted_unit(query: &UnitQuery) -> AppResult<usize> {
+    query.id.ok_or_else(|| {
+        AppError::BadRequest("没有说要第几块：先看看 /api/fs/units 的清单".into())
+    })
+}
+
+/// The pieces a file is made of.
+pub async fn fs_units(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::units::list(&state, &user, &q.path)?))
+}
+
+/// One piece of a file.
+pub async fn fs_unit(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UnitQuery>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let id = wanted_unit(&q)?;
+    let if_match = condition(&headers, None);
+    Ok(Json(crate::units::read(
+        &state,
+        &user,
+        &q.path,
+        id,
+        if_match.as_deref(),
+    )?))
+}
+
+/// Replace the text under a piece.
+pub async fn fs_unit_write(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UnitQuery>,
+    headers: HeaderMap,
+    Json(body): Json<ContentWriteBody>,
+) -> AppResult<Json<Value>> {
+    let id = wanted_unit(&q)?;
+    let (text, if_match) = wanted_text(body)?;
+    let if_match = condition(&headers, if_match.as_deref());
+    Ok(Json(
+        crate::units::replace(&state, &user, &q.path, id, text, if_match.as_deref()).await?,
+    ))
+}
+
+/// Put text at the end of the text under a piece.
+pub async fn fs_unit_append(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<UnitQuery>,
+    headers: HeaderMap,
+    Json(body): Json<ContentWriteBody>,
+) -> AppResult<Json<Value>> {
+    let id = wanted_unit(&q)?;
+    let (text, if_match) = wanted_text(body)?;
+    let if_match = condition(&headers, if_match.as_deref());
+    Ok(Json(
+        crate::units::append(&state, &user, &q.path, id, text, if_match.as_deref()).await?,
+    ))
+}
+
 pub async fn fs_preview(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,

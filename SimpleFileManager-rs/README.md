@@ -43,6 +43,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | 冷备（增量镜像到另一块盘 + 手动/定时触发） | ✅ |
 | 前端内嵌进二进制 | ✅ |
 | API Token 调用说明（[docs/api-tokens.md](docs/api-tokens.md)） | ✅ |
+| 文本分段读写（按字符区间 / 按 markdown 章节，带乐观锁）（[docs/api-content.md](docs/api-content.md)） | ✅ |
 | Agent / 技能说明（[docs/agent-skills.md](docs/agent-skills.md)） | ✅ |
 | 单容器 Docker 部署 | ✅ |
 

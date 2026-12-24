@@ -53,7 +53,23 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/fs/copy", post(core::fs_copy))
         .route("/api/fs/delete", post(core::fs_delete))
         .route("/api/fs/batch", post(core::fs_batch))
-        .route("/api/fs/content", get(core::fs_content))
+        // The same resource can also be changed: whole, a range at a
+        // time, or at the end.
+        .route(
+            "/api/fs/content",
+            get(core::fs_content)
+                .put(core::fs_content_write)
+                .patch(core::fs_content_range),
+        )
+        .route("/api/fs/content/append", post(core::fs_content_append))
+        // The pieces a text file is made of.
+        .route("/api/fs/units", get(core::fs_units))
+        .route(
+            "/api/fs/unit",
+            get(core::fs_unit)
+                .put(core::fs_unit_write)
+                .post(core::fs_unit_append),
+        )
         .route("/api/fs/preview", get(core::fs_preview))
         .route("/api/fs/download", get(core::fs_download))
         .route("/api/fs/download-zip", get(core::fs_download_zip))

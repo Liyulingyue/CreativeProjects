@@ -2392,6 +2392,11 @@ export interface FileContent {
   next_offset: number | null;
   total_chars: number;
   size: number;
+  /**
+   * The hash of the file as it is now.  Send it back when writing, and
+   * the server refuses the write if the file has moved on since.
+   */
+  hash: string;
   mime_type: string;
 }
 
@@ -2407,6 +2412,138 @@ export async function fetchFileContent(path: string, offset = 0, limit = 50000):
     } catch { /* keep default */ }
     throw new Error(detail);
   }
+  return res.json();
+}
+
+/** What a write did. */
+export interface ContentWrite {
+  path: string;
+  /** The hash of the file as it is after the write. */
+  hash: string;
+  bytes: number;
+  chars: number;
+}
+
+/**
+ * Replace a range of characters of a text file.
+ *
+ * The range is counted in characters, the same way the reading
+ * interface counts them.  Without a length it runs to the end of the
+ * file.
+ */
+export async function writeFileRange(
+  path: string,
+  offset: number,
+  length: number | undefined,
+  text: string,
+  ifMatch?: string,
+): Promise<ContentWrite> {
+  const params = new URLSearchParams({ path, offset: String(offset) });
+  if (length !== undefined) params.set('length', String(length));
+  const res = await authFetch(`${API_BASE}/fs/content?${params}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, if_match: ifMatch }),
+  });
+  if (!res.ok) throw await apiError(res, '改这一段失败');
+  return res.json();
+}
+
+/** Put text at the end of a file. */
+export async function appendFile(path: string, text: string, ifMatch?: string): Promise<ContentWrite> {
+  const params = new URLSearchParams({ path });
+  const res = await authFetch(`${API_BASE}/fs/content/append?${params}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, if_match: ifMatch }),
+  });
+  if (!res.ok) throw await apiError(res, '追加失败');
+  return res.json();
+}
+
+/** One piece of a text file: a section of a markdown document, or a line. */
+export interface FileUnit {
+  id: number;
+  /** How deep it sits.  Markdown only; a line has no depth. */
+  level: number;
+  /** The title of the heading.  Markdown only. */
+  heading: string;
+  /** Where it sits among the headings, for a person to read. */
+  address: string;
+  start: number;
+  end: number;
+  body_start: number;
+  body_end: number;
+  chars: number;
+  /** The hash of the piece, for a write that says "only if it is still this". */
+  hash: string;
+}
+
+export interface FileUnitList {
+  path: string;
+  /** "markdown" or "lines". */
+  format: string;
+  hash: string;
+  total_chars: number;
+  units: FileUnit[];
+}
+
+export interface FileUnitDetail {
+  path: string;
+  format: string;
+  hash: string;
+  unit: FileUnit;
+  /** The whole piece, heading included. */
+  text: string;
+  /** The text under the heading, which is what a write replaces. */
+  body: string;
+}
+
+export async function fetchFileUnits(path: string): Promise<FileUnitList> {
+  const params = new URLSearchParams({ path });
+  const res = await authFetch(`${API_BASE}/fs/units?${params}`);
+  if (!res.ok) throw await apiError(res, '取不出这个文件有几块');
+  return res.json();
+}
+
+export async function fetchFileUnit(path: string, id: number): Promise<FileUnitDetail> {
+  const params = new URLSearchParams({ path, id: String(id) });
+  const res = await authFetch(`${API_BASE}/fs/unit?${params}`);
+  if (!res.ok) throw await apiError(res, '取不出这一块');
+  return res.json();
+}
+
+/** Replace the text under a piece, leaving the heading alone. */
+export async function writeFileUnit(
+  path: string,
+  id: number,
+  text: string,
+  ifMatch?: string,
+): Promise<ContentWrite> {
+  const params = new URLSearchParams({ path, id: String(id) });
+  const res = await authFetch(`${API_BASE}/fs/unit?${params}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, if_match: ifMatch }),
+  });
+  if (!res.ok) throw await apiError(res, '改这一块失败');
+  return res.json();
+}
+
+/** Put text at the end of the text under a piece. */
+export async function appendFileUnit(
+  path: string,
+  id: number,
+  text: string,
+  ifMatch?: string,
+): Promise<ContentWrite> {
+  const params = new URLSearchParams({ path, id: String(id) });
+  const res = await authFetch(`${API_BASE}/fs/unit?${params}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, if_match: ifMatch }),
+  });
+  if (!res.ok) throw await apiError(res, '追加失败');
   return res.json();
 }
 

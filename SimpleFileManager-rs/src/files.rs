@@ -279,6 +279,10 @@ pub fn read_content(
         "next_offset": if end < total_chars { Some(end) } else { None },
         "total_chars": total_chars,
         "size": meta.len(),
+        // The hash of the file as it is now.  A caller that wants to
+        // change the file sends it back, and the change is refused if
+        // the file has moved on since.
+        "hash": sha256_hex(&raw),
         "mime_type": mime_type(&target),
     }))
 }

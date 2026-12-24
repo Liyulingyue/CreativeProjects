@@ -356,6 +356,42 @@ curl -X POST "$SFM_SERVER/api/fs/delete" \
   -d '{"path":"/docs/b.pdf","permanent":false}'
 ```
 
+### 改一段文本
+
+文本文件不必整份搬。读取接口现在会返回内容的 hash，写的时候带上它，就能在两个人同时改
+同一个文件时挡住后一个：
+
+```bash
+# 读一段（返回里有 hash）
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/content?path=/docs/notes.md&offset=0&limit=50000"
+
+# 改一段（offset / length 按字符计）
+curl -X PATCH "$SFM_SERVER/api/fs/content?path=/docs/notes.md&offset=0&length=5" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'If-Match: 3f786850e387550fdab836ed7e6dc881de23001b' \
+  -d '{"text": "Hello"}'
+
+# 末尾追加
+curl -X POST "$SFM_SERVER/api/fs/content/append?path=/docs/notes.md" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "新的一行"}'
+
+# markdown 按章节改：先看有哪几节，再改其中一节
+curl -H "Authorization: Bearer $SFM_TOKEN" \
+  "$SFM_SERVER/api/fs/units?path=/docs/notes.md"
+
+curl -X PUT "$SFM_SERVER/api/fs/unit?path=/docs/notes.md&id=2" \
+  -H "Authorization: Bearer $SFM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text": "新的正文", "if_match": "……"}'
+```
+
+写接口受同一套权限管：**只能读的 key 读得了单元，写不了单元**。这一组接口的完整说明见
+[api-content.md](api-content.md)。
+
 ### 上传
 
 小文件，一个 multipart 请求：
