@@ -1,5 +1,6 @@
 import type { MouseEvent, DragEvent } from 'react';
 import type { FileNode } from '../../api';
+import type { DropTarget } from '../../dropFiles';
 import { formatSize, formatDate } from './utils';
 import { FileIcon, Icon } from '../ui/Icon';
 
@@ -14,19 +15,22 @@ interface FileCompactListProps {
   onRename: (node: FileNode) => void;
   onDelete: (node: FileNode) => void;
   onDownload: (node: FileNode) => void;
-  dragOverFolder: string | null;
-  setDragOverFolder: (folder: string | null) => void;
+  /** Where a dragged thing would land if it were let go right now. */
+  dropTarget: DropTarget | null;
+  setDropTarget: (target: DropTarget | null) => void;
   onBack: () => void;
-  hasParent: boolean;
+  /** The folder above this one, if there is one. */
+  parentPath: string | null;
 }
 
 export default function FileCompactList({
   items, selectedPaths, onSelect, onDoubleClick, onContextMenu,
-  onDragStart, onDrop, onRename, onDelete, onDownload, dragOverFolder, setDragOverFolder,
-  onBack, hasParent
+  onDragStart, onDrop, onRename, onDelete, onDownload, dropTarget, setDropTarget,
+  onBack, parentPath
 }: FileCompactListProps) {
   const folders = items.filter(i => i.is_dir);
   const files = items.filter(i => !i.is_dir);
+  const isCardTarget = (p: string) => dropTarget?.kind === 'card' && dropTarget.path === p;
   const hoverBtn = 'p-2.5 sm:p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors';
   const hoverBtnDanger = 'p-2.5 sm:p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors';
 
@@ -41,12 +45,20 @@ export default function FileCompactList({
         <div className="w-16 text-right pr-1 hidden sm:block">操作</div>
       </div>
 
-      {/* Back */}
-      {hasParent && (
+      {/* Back.  The ".." row is also a drop target: dragging a file onto
+          it moves that file up one level. */}
+      {parentPath && (
         <div
           onClick={onBack}
-          onDragOver={(e) => e.preventDefault()}
-          className="flex items-center min-h-[44px] px-2 py-1.5 rounded-md hover:bg-slate-100 cursor-pointer transition-colors group"
+          onDragOver={(e) => { e.preventDefault(); setDropTarget({ path: parentPath, kind: 'card' }); }}
+          onDragLeave={() => setDropTarget(null)}
+          onDrop={(e) => { setDropTarget(null); onDrop(e, parentPath); }}
+          title="拖到这里移到上一层"
+          className={`flex items-center min-h-[44px] px-2 py-1.5 rounded-md cursor-pointer transition-colors group border ${
+            isCardTarget(parentPath)
+              ? 'bg-indigo-50 border-indigo-300'
+              : 'border-transparent hover:bg-slate-100'
+          }`}
         >
           <div className="w-7 flex items-center"><Icon name="arrowLeft" size={14} className="text-slate-400" /></div>
           <div className="flex-1 text-xs text-slate-500">..</div>
@@ -55,7 +67,7 @@ export default function FileCompactList({
 
       {/* Folders */}
       {folders.map(folder => {
-        const isDragOver = dragOverFolder === folder.path;
+        const isDragOver = isCardTarget(folder.path);
         const isSelected = selectedPaths.has(folder.path);
 
         return (
@@ -63,9 +75,9 @@ export default function FileCompactList({
             key={folder.path}
             draggable
             onDragStart={(e) => onDragStart(e, folder)}
-            onDragOver={(e) => { e.preventDefault(); setDragOverFolder(folder.path); }}
-            onDragLeave={() => setDragOverFolder(null)}
-            onDrop={(e) => { setDragOverFolder(null); onDrop(e, folder.path); }}
+            onDragOver={(e) => { e.preventDefault(); setDropTarget({ path: folder.path, kind: 'card' }); }}
+            onDragLeave={() => setDropTarget(null)}
+            onDrop={(e) => { setDropTarget(null); onDrop(e, folder.path); }}
             onClick={(e) => onSelect(folder, e)}
             onDoubleClick={() => onDoubleClick(folder)}
             onContextMenu={(e) => onContextMenu(e, folder)}

@@ -21,6 +21,36 @@ export interface DroppedFile {
   id: string;
 }
 
+/**
+ * Which part of the screen is pointing at a drop target.
+ *
+ * The same folder can be pointed at from more than one place -- a
+ * card in the list, a crumb in the breadcrumb, a node in the tree --
+ * and only the one under the cursor should light up.
+ */
+export type DropKind = 'card' | 'crumb' | 'tree';
+
+/** Where a dragged thing would land if it were let go now. */
+export interface DropTarget {
+  /** The folder it would land in. */
+  path: string;
+  kind: DropKind;
+}
+
+/**
+ * Whether this drag brought files in from outside the netdisk.
+ *
+ * Internal moves tag the drag with `sourcePath`; a drag from the
+ * operating system only carries `Files`.  Checking the types rather
+ * than the drag state also lets the dragenter handlers tell the two
+ * apart before any drop happens.
+ */
+export function isExternalFileDrag(dataTransfer: DataTransfer | null | undefined): boolean {
+  const types = dataTransfer?.types;
+  if (!types) return false;
+  return Array.from(types).includes('Files') && !Array.from(types).includes('sourcePath');
+}
+
 interface Entry {
   isFile: boolean;
   isDirectory: boolean;

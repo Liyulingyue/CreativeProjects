@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { collectDroppedFiles, relDirFromWebkitPath, type DroppedFile } from '../dropFiles';
+import { collectDroppedFiles, isExternalFileDrag, relDirFromWebkitPath, type DroppedFile, type DropTarget } from '../dropFiles';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, fetchDirSizes, createFolder, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
 import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, formatSize } from './FileExplorer';
@@ -22,10 +22,19 @@ const PAGE_SIZE = 200;
 // Internal moves tag the drag with `sourcePath`; an OS file drag only carries
 // `Files`. Checking types rather than dragSource state also lets the dragenter
 // handlers tell the two apart before any drop happens.
-function isExternalFileDrag(e: React.DragEvent): boolean {
-  const types = e.dataTransfer?.types;
-  if (!types) return false;
-  return Array.from(types).includes('Files') && !Array.from(types).includes('sourcePath');
+function isExternalDrag(e: React.DragEvent): boolean {
+  return isExternalFileDrag(e.dataTransfer);
+}
+
+/**
+ * A file's path inside a folder.
+ *
+ * The root is just "/", so joining onto it must not leave the double
+ * slash behind -- "/a" + "b" is "/a/b", but "/" + "b" is "/b".
+ */
+function joinPath(folder: string, name: string): string {
+  const dir = folder.replace(/\/+$/, '');
+  return (dir === '' ? '' : dir) + '/' + name;
 }
 
 function LoadMoreSentinel({ hasMore, shown, total, onLoadMore }: { hasMore: boolean; shown: number; total: number; onLoadMore: () => void }) {
@@ -84,7 +93,11 @@ export function FileManagerPage() {
   // dragleave fires for every child element, so track depth instead of
   // toggling on each event or the overlay flickers while moving the cursor.
   const dragDepthRef = useRef(0);
-  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  // Where a dragged thing would land if it were let go right now.  The
+  // kind is part of it because the same folder can be pointed at from
+  // more than one place -- a card, a crumb, a tree node -- and only the
+  // one under the cursor should light up.
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -281,14 +294,43 @@ export function FileManagerPage() {
     e.dataTransfer.setData('isFolder', String(node.is_dir));
   };
 
+  /**
+   * Move the thing being dragged into a folder.
+   *
+   * Every place that accepts a drop ends up here: a folder card, the
+   * ".." card, a crumb of the breadcrumb, a node of the tree.  They
+   * differ only in which folder they point at.
+   */
+  const moveDraggedInto = async (targetFolder: string) => {
+    if (!dragSource) return;
+    const source = dragSource.path;
+    setDragSource(null);
+    const dest = joinPath(targetFolder, dragSource.name);
+    // Moving a folder into itself is not a move, it is a mistake: the
+    // folder would end up inside its own subtree.  The server refuses
+    // it too, but saying so here saves a round trip and a red toast.
+    if (source === dest || dest.startsWith(source + '/')) {
+      toast('不能把文件夹移进它自己里面', 'error');
+      return;
+    }
+    try {
+      await movePath(source, dest);
+      toast('已移动到 ' + (targetFolder.split(/[/\\]/).pop() || '根目录'), 'success');
+      loadBrowse(currentPath);
+      loadTree();
+    } catch (err) {
+      toast('移动失败: ' + (err instanceof Error ? err.message : '未知错误'), 'error');
+    }
+  };
+
   const handleDrop = async (e: React.DragEvent, targetFolder: string) => {
     e.preventDefault();
     e.stopPropagation();
-    setDragOverFolder(null);
+    setDropTarget(null);
 
-    // A folder card accepts two different drops: our own files move here, and
+    // A folder accepts two different drops: our own files move here, and
     // files dragged in from the OS are uploaded here.
-    if (isExternalFileDrag(e)) {
+    if (isExternalDrag(e)) {
       setExternalDrag(false);
       await uploadDrop(e.dataTransfer, targetFolder);
       return;
@@ -298,15 +340,7 @@ export function FileManagerPage() {
       setDragSource(null);
       return;
     }
-    try {
-      await movePath(dragSource.path, targetFolder + '/' + dragSource.name);
-      setDragSource(null);
-      toast('已移动到 ' + targetFolder.split(/[/\\]/).pop(), 'success');
-      loadBrowse(currentPath);
-      loadTree();
-    } catch (err) {
-      toast('移动失败: ' + (err instanceof Error ? err.message : '未知错误'), 'error');
-    }
+    await moveDraggedInto(targetFolder);
   };
 
   const handleRefresh = () => {
@@ -784,10 +818,10 @@ export function FileManagerPage() {
       onRename: handleRename,
       onDelete: (node: FileNode) => handleDelete(node),
       onDownload: (node: FileNode) => handleDownload(node),
-      dragOverFolder,
-      setDragOverFolder,
+      dropTarget,
+      setDropTarget,
       onBack: () => browseResult.parent_path && handleNavigate(browseResult.parent_path),
-      hasParent: !!browseResult.parent_path,
+      parentPath: browseResult.parent_path,
     };
 
     switch (viewMode) {
@@ -872,30 +906,33 @@ export function FileManagerPage() {
           collapsed={treeCollapsed}
           onToggleCollapse={toggleTree}
           onOpenFile={handleTreeOpenFile}
+          onDrop={handleDrop}
+          dropTarget={dropTarget}
+          setDropTarget={setDropTarget}
         />
         <div
           className="flex-1 overflow-auto flex flex-col min-w-0 relative"
           onDragEnter={(e) => {
-            if (!isExternalFileDrag(e)) return;
+            if (!isExternalDrag(e)) return;
             e.preventDefault();
             dragDepthRef.current += 1;
             setExternalDrag(true);
           }}
           onDragOver={(e) => {
-            if (!isExternalFileDrag(e)) return;
+            if (!isExternalDrag(e)) return;
             // Without preventDefault the browser navigates to the dropped file
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }}
           onDragLeave={(e) => {
-            if (!isExternalFileDrag(e)) return;
+            if (!isExternalDrag(e)) return;
             dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
             if (dragDepthRef.current === 0) setExternalDrag(false);
           }}
           onDrop={(e) => {
             // Folder cards handle their own drop and stop propagation; reaching
             // here means the cursor was over empty space, so upload here.
-            if (!isExternalFileDrag(e)) return;
+            if (!isExternalDrag(e)) return;
             e.preventDefault();
             dragDepthRef.current = 0;
             setExternalDrag(false);
@@ -905,7 +942,7 @@ export function FileManagerPage() {
           {externalDrag && (() => {
             // While hovering a folder card the drop lands there, not in the
             // current directory, so the overlay has to name the real target.
-            const target = dragOverFolder ?? currentPath;
+            const target = dropTarget?.path ?? currentPath;
             const targetName = target.split(/[/\\]/).pop() || '根目录';
             return (
               <div className="absolute inset-0 z-20 bg-indigo-50/80 border-2 border-dashed border-indigo-400 pointer-events-none flex items-center justify-center">
@@ -914,7 +951,7 @@ export function FileManagerPage() {
                   <div className="text-sm font-medium text-indigo-700">
                     松开上传到「{targetName}」
                   </div>
-                  {dragOverFolder && (
+                  {dropTarget && (
                     <div className="text-xs text-indigo-500 mt-0.5">松开后进入该文件夹</div>
                   )}
                 </div>
@@ -935,7 +972,13 @@ export function FileManagerPage() {
               <Icon name="folder" size={18} />
             </button>
             <div className="flex-1 min-w-0">
-              <Breadcrumb path={currentPath} onNavigate={handleNavigate} />
+              <Breadcrumb
+                path={currentPath}
+                onNavigate={handleNavigate}
+                onDrop={handleDrop}
+                dropTarget={dropTarget}
+                setDropTarget={setDropTarget}
+              />
             </div>
           </div>
           <StorageBanner />

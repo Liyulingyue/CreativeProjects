@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import type { DragEvent } from 'react';
 import type { TreeNode } from '../api';
+import type { DropTarget } from '../dropFiles';
 import { Icon } from './ui/Icon';
 
 interface SidebarProps {
@@ -13,6 +15,10 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
   /** Tree leaves are files; opening them means previewing, not browsing. */
   onOpenFile?: (node: TreeNode) => void;
+  /** Move a dragged file into a folder of the tree. */
+  onDrop?: (e: DragEvent, folder: string) => void;
+  dropTarget?: DropTarget | null;
+  setDropTarget?: (target: DropTarget | null) => void;
 }
 
 interface TreeItemProps {
@@ -21,14 +27,19 @@ interface TreeItemProps {
   currentPath: string;
   onNavigate: (path: string) => void;
   onOpenFile?: (node: TreeNode) => void;
+  onDrop?: (e: DragEvent, folder: string) => void;
+  dropTarget?: DropTarget | null;
+  setDropTarget?: (target: DropTarget | null) => void;
 }
 
-function TreeItem({ node, level, currentPath, onNavigate, onOpenFile }: TreeItemProps) {
+function TreeItem({ node, level, currentPath, onNavigate, onOpenFile, onDrop, dropTarget, setDropTarget }: TreeItemProps) {
   // The tree starts folded: a wide tree on a slow disk is a lot of
   // reading for something nobody asked for yet.
   const [expanded, setExpanded] = useState(false);
   const isActive = currentPath === node.path;
   const hasChildren = node.children && node.children.length > 0;
+  // A folder in the tree is a place to put a file, so it takes drops.
+  const isTarget = !!onDrop && node.is_dir && dropTarget?.kind === 'tree' && dropTarget.path === node.path;
 
   const handleClick = () => {
     if (node.is_dir) {
@@ -43,10 +54,23 @@ function TreeItem({ node, level, currentPath, onNavigate, onOpenFile }: TreeItem
     <div>
       <div
         className={`flex items-center gap-1 py-1.5 pr-2 rounded-md cursor-pointer text-sm transition-colors ${
-          isActive ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-slate-600 hover:bg-slate-100'
+          isTarget ? 'bg-indigo-50 text-indigo-700 font-medium' : isActive ? 'bg-indigo-50 text-indigo-700 font-medium' : 'text-slate-600 hover:bg-slate-100'
         }`}
         style={{ paddingLeft: `${level * 10 + 8}px` }}
         onClick={handleClick}
+        onDragOver={(e) => {
+          if (!onDrop || !node.is_dir) return;
+          e.preventDefault();
+          setDropTarget?.({ path: node.path, kind: 'tree' });
+        }}
+        onDragLeave={() => setDropTarget?.(null)}
+        onDrop={(e) => {
+          if (!onDrop || !node.is_dir) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setDropTarget?.(null);
+          onDrop(e, node.path);
+        }}
       >
         {hasChildren ? (
           <button
@@ -64,7 +88,7 @@ function TreeItem({ node, level, currentPath, onNavigate, onOpenFile }: TreeItem
       {hasChildren && expanded && (
         <div>
           {node.children!.map((child) => (
-            <TreeItem key={child.path} node={child} level={level + 1} currentPath={currentPath} onNavigate={onNavigate} onOpenFile={onOpenFile} />
+            <TreeItem key={child.path} node={child} level={level + 1} currentPath={currentPath} onNavigate={onNavigate} onOpenFile={onOpenFile} onDrop={onDrop} dropTarget={dropTarget} setDropTarget={setDropTarget} />
           ))}
         </div>
       )}
@@ -72,7 +96,7 @@ function TreeItem({ node, level, currentPath, onNavigate, onOpenFile }: TreeItem
   );
 }
 
-export function Sidebar({ tree, onNavigate, currentPath, mobileOpen = false, onClose, collapsed = false, onToggleCollapse, onOpenFile }: SidebarProps) {
+export function Sidebar({ tree, onNavigate, currentPath, mobileOpen = false, onClose, collapsed = false, onToggleCollapse, onOpenFile, onDrop, dropTarget, setDropTarget }: SidebarProps) {
   return (
     <>
       {/* Desktop: collapses to a narrow handle so the folder tree does not
@@ -94,6 +118,9 @@ export function Sidebar({ tree, onNavigate, currentPath, mobileOpen = false, onC
             currentPath={currentPath}
             onToggleCollapse={onToggleCollapse}
             onOpenFile={onOpenFile}
+            onDrop={onDrop}
+            dropTarget={dropTarget}
+            setDropTarget={setDropTarget}
           />
         </div>
       )}
@@ -112,14 +139,14 @@ export function Sidebar({ tree, onNavigate, currentPath, mobileOpen = false, onC
               <Icon name="x" size={18} />
             </button>
           </div>
-          <SidebarContent tree={tree} onNavigate={onNavigate} currentPath={currentPath} onOpenFile={onOpenFile} />
+          <SidebarContent tree={tree} onNavigate={onNavigate} currentPath={currentPath} onOpenFile={onOpenFile} onDrop={onDrop} dropTarget={dropTarget} setDropTarget={setDropTarget} />
         </div>
       )}
     </>
   );
 }
 
-function SidebarContent({ tree, onNavigate, currentPath, onToggleCollapse, onOpenFile }: { tree: TreeNode | null; onNavigate: (p: string) => void; currentPath: string; onToggleCollapse?: () => void; onOpenFile?: (node: TreeNode) => void }) {
+function SidebarContent({ tree, onNavigate, currentPath, onToggleCollapse, onOpenFile, onDrop, dropTarget, setDropTarget }: { tree: TreeNode | null; onNavigate: (p: string) => void; currentPath: string; onToggleCollapse?: () => void; onOpenFile?: (node: TreeNode) => void; onDrop?: (e: DragEvent, folder: string) => void; dropTarget?: DropTarget | null; setDropTarget?: (t: DropTarget | null) => void }) {
   return (
     <>
       <div className="px-4 py-2.5 text-xs font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-100 flex items-center gap-2">
@@ -140,9 +167,10 @@ function SidebarContent({ tree, onNavigate, currentPath, onToggleCollapse, onOpe
         {!tree ? (
           <div className="flex items-center justify-center py-8 text-slate-400 text-sm">加载中...</div>
         ) : (
-          <TreeItem node={tree} level={0} currentPath={currentPath} onNavigate={onNavigate} onOpenFile={onOpenFile} />
+          <TreeItem node={tree} level={0} currentPath={currentPath} onNavigate={onNavigate} onOpenFile={onOpenFile} onDrop={onDrop} dropTarget={dropTarget} setDropTarget={setDropTarget} />
         )}
       </div>
     </>
   );
 }
+
