@@ -296,12 +296,17 @@ pub fn run(argv: &[String]) -> Result<()> {
             println!("\n冷备搬完了。");
             println!("  允许目录: {}", new_root.display());
             println!("  冷备目录: {}", to.display());
-            if !options.move_data {
-                println!("  旧的那份还在原处，确认新的一份好了以后可以删掉。");
-            } else if !options.delete_old {
-                if let Some(old) = &current_path {
+            // What is left of the old copy.  When it was moved on the
+            // same disk there is nothing left of it; when it was
+            // copied across disks the old one is still there.
+            match (&current_path, options.move_data) {
+                (Some(old), false) => {
+                    println!("  旧的那份还在原处，确认新的一份好了以后可以删掉：{}", old.display());
+                }
+                (Some(old), true) if old.exists() && !options.delete_old => {
                     println!("  旧的那份还在原处：{}", old.display());
                 }
+                _ => {}
             }
             Ok(())
         }
