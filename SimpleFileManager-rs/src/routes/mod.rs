@@ -72,6 +72,8 @@ pub fn build(state: Arc<AppState>) -> Router {
         )
         .route("/api/fs/preview", get(core::fs_preview))
         .route("/api/fs/download", get(core::fs_download))
+        // The same file, but with the header that says "show it".
+        .route("/api/fs/inline", get(core::fs_inline))
         .route("/api/fs/download-zip", get(core::fs_download_zip))
         .route("/api/fs/stream-token", post(core::fs_stream_token))
         .route("/api/fs/upload", post(core::fs_upload))

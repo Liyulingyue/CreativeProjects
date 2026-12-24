@@ -1234,7 +1234,10 @@ pub async fn require_auth(
         let path = req.uri().path();
         if matches!(
             path,
-            "/api/fs/download" | "/api/fs/download-zip" | "/api/thumbnails"
+            "/api/fs/download"
+                | "/api/fs/download-zip"
+                | "/api/fs/inline"
+                | "/api/thumbnails"
         ) {
             let query = req.uri().query().unwrap_or("");
             let params: std::collections::HashMap<String, String> =

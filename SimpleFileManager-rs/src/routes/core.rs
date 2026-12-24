@@ -1049,6 +1049,21 @@ pub async fn fs_download(
     crate::files::download_response(&state, &user, &q.path, range).await
 }
 
+/// The file, with the header that says "show it" instead of "save it".
+///
+/// A PDF put in an iframe is saved to disk rather than shown when the
+/// server says "attachment", and the page comes up blank.  This is the
+/// same file with the same permission -- only the header differs.
+pub async fn fs_inline(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    crate::files::inline_response(&state, &user, &q.path, range).await
+}
+
 pub async fn fs_download_zip(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
@@ -1064,6 +1079,13 @@ pub struct StreamTokenRequest {
     pub ttl: i64,
     #[serde(default)]
     pub archive: bool,
+    /// The URL is for showing the file, not for saving it.
+    ///
+    /// A PDF in an iframe is saved to disk when the server says
+    /// "attachment", and the page comes up blank.  This is the
+    /// difference between a preview that works and one that does not.
+    #[serde(default)]
+    pub inline: bool,
 }
 
 fn default_ttl() -> i64 {
@@ -1092,6 +1114,8 @@ pub async fn fs_stream_token(
         .issue_stream_token(&target.to_string_lossy(), ttl);
     let endpoint = if req.archive {
         "download-zip"
+    } else if req.inline {
+        "inline"
     } else {
         "download"
     };

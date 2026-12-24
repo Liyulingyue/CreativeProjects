@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import {
-  fetchFileContent, fetchFilePreview, fetchStreamUrl, downloadFile,
+  fetchFileContent, fetchFilePreview, fetchStreamUrl, fetchInlineUrl, downloadFile,
   type FileNode, type FileContent, type FilePreviewData,
 } from '../api';
 import {
@@ -35,6 +35,14 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
   const [preview, setPreview] = useState<FilePreviewData | null>(null);
   // A URL the media player can fetch without an Authorization header.
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  // A PDF is shown by the browser's own reader. The URL is the one
+  // that says "show it" rather than "save it" -- with the other one
+  // the browser saves the file and the page stays blank.
+  const [inlineUrl, setInlineUrl] = useState<string | null>(null);
+  // The text the server pulled out of a PDF, for when the reader is
+  // not what is wanted.
+  const [pdfText, setPdfText] = useState<string | null>(null);
+  const [pdfMode, setPdfMode] = useState<'reader' | 'text'>('reader');
   // A markdown file can be read or shown as it is. People open one to
   // read it, so reading is the default, but the source is one click
   // away for the times when the source is the point -- checking a
@@ -73,8 +81,20 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
 
     setPreview(null);
     setMediaUrl(null);
+    setInlineUrl(null);
+    setPdfText(null);
+    setPdfMode('reader');
 
-    if (isTextFile(node)) {
+    // A PDF is checked before the other documents because it is not
+    // read as text: the browser's own reader shows it, and the text
+    // the server pulled out of it is a second way in.
+    if (node.extension.toLowerCase() === '.pdf') {
+      setLoading(true);
+      fetchInlineUrl(node.path)
+        .then(url => setInlineUrl(url))
+        .catch(e => setError(e instanceof Error ? e.message : '无法打开'))
+        .finally(() => setLoading(false));
+    } else if (isTextFile(node)) {
       setLoading(true);
       loadSegment(0, false)
         .catch(e => setError(e instanceof Error ? e.message : '读不出来'))
@@ -96,7 +116,7 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
         .then(url => setMediaUrl(url))
         .catch(e => setError(e instanceof Error ? e.message : '无法播放'))
         .finally(() => setLoading(false));
-    } else if (isImageFile(node) || node.extension.toLowerCase() === '.pdf') {
+    } else if (isImageFile(node)) {
       setLoading(true);
       authFetch(`/api/fs/download?path=${encodeURIComponent(node.path)}`)
         .then(res => res.blob())
@@ -107,6 +127,19 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
 
     return () => { if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current); };
   }, [node.path, node, loadSegment]);
+
+  // The text of a PDF is only wanted when the reader is not, so it is
+  // read then and not before.
+  const loadPdfText = useCallback(async () => {
+    if (pdfText !== null) return;
+    try {
+      const data = await fetchFilePreview(pathRef.current);
+      setPdfText(data.content);
+    } catch (e) {
+      setPdfText('');
+      setError(e instanceof Error ? e.message : '读不出文字');
+    }
+  }, [pdfText]);
 
   const loadMore = useCallback(async () => {
     const offset = nextOffsetRef.current;
@@ -159,6 +192,27 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
+            {isPdf && (
+              <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="显示方式">
+                {(['reader', 'text'] as const).map(mode => (
+                  <button
+                    key={mode}
+                    onClick={() => {
+                      setPdfMode(mode);
+                      if (mode === 'text') loadPdfText();
+                    }}
+                    aria-pressed={pdfMode === mode}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      pdfMode === mode
+                        ? 'bg-white text-indigo-700 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    {mode === 'reader' ? '原件' : '文字'}
+                  </button>
+                ))}
+              </div>
+            )}
             {isMarkdown && (
               <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="显示方式">
                 {(['rendered', 'raw'] as const).map(mode => (
@@ -202,8 +256,25 @@ export function FilePreview({ node, onClose }: FilePreviewProps) {
             </div>
           )}
 
-          {!loading && !error && isPdf && blobUrl && (
-            <iframe src={blobUrl} className="w-full h-[70vh] border-0" title={node.name} />
+          {!loading && !error && isPdf && inlineUrl && pdfMode === 'reader' && (
+            <iframe src={inlineUrl} className="w-full h-[70vh] border-0" title={node.name} />
+          )}
+
+          {!loading && !error && isPdf && pdfMode === 'text' && (
+            <div className="p-4 sm:p-6">
+              {pdfText ? (
+                <pre className="text-sm text-slate-700 whitespace-pre-wrap break-words leading-relaxed">{pdfText}</pre>
+              ) : (
+                <div className="flex items-center justify-center py-12 text-slate-400">
+                  <div className="loading-spinner mr-3" /><span>读文字中...</span>
+                </div>
+              )}
+              {pdfText === '' && (
+                <div className="text-xs text-amber-600 mt-4">
+                  这个 PDF 里没有能取出来的文字（多半是扫描出来的图片）。
+                </div>
+              )}
+            </div>
           )}
 
           {!loading && !error && isDoc && preview && (

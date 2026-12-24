@@ -2383,6 +2383,24 @@ export async function fetchStreamUrl(path: string, ttl = 600, archive = false): 
   return data.url;
 }
 
+/**
+ * A short-lived URL for showing a file rather than saving it.
+ *
+ * A PDF put in an iframe is saved to disk when the server says
+ * "attachment", and the page comes up blank.  This URL says "inline"
+ * instead, so the browser shows it.
+ */
+export async function fetchInlineUrl(path: string, ttl = 600): Promise<string> {
+  const res = await authFetch(`${API_BASE}/fs/stream-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, ttl, inline: true }),
+  });
+  if (!res.ok) throw new Error('无法打开这个文件');
+  const data = await res.json();
+  return data.url;
+}
+
 export interface FileContent {
   path: string;
   name: string;

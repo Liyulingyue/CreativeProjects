@@ -743,11 +743,46 @@ pub fn batch(
 
 // ---- download --------------------------------------------------------
 
+/// How the browser is told to treat the bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    /// Save it to disk.
+    Attachment,
+    /// Show it on the screen.
+    Inline,
+}
+
 pub async fn download_response(
     state: &AppState,
     user: &AuthUser,
     requested: &str,
     range: Option<&str>,
+) -> AppResult<Response> {
+    file_response(state, user, requested, range, Disposition::Attachment).await
+}
+
+/// The same file, but served so the browser shows it instead of
+/// saving it.
+///
+/// A preview is not a download.  The bytes are the same and the
+/// permission is the same; the difference is the one header that says
+/// what to do with them.  A PDF sent with "attachment" is saved to
+/// disk even when it is put in an iframe, and the page shows nothing.
+pub async fn inline_response(
+    state: &AppState,
+    user: &AuthUser,
+    requested: &str,
+    range: Option<&str>,
+) -> AppResult<Response> {
+    file_response(state, user, requested, range, Disposition::Inline).await
+}
+
+async fn file_response(
+    state: &AppState,
+    user: &AuthUser,
+    requested: &str,
+    range: Option<&str>,
+    disposition_kind: Disposition,
 ) -> AppResult<Response> {
     let target = resolve_under_root(&state.cfg.storage_root, requested)?;
     check_access(state, user, &target, AccessMode::Read)?;
@@ -761,7 +796,10 @@ pub async fn download_response(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("download");
-    let disposition = content_disposition(name);
+    let disposition = match disposition_kind {
+        Disposition::Attachment => content_disposition(name),
+        Disposition::Inline => inline_disposition(name),
+    };
 
     let (start, end, status) = match range.and_then(parse_range) {
         Some((start, end)) if start < size => {
@@ -813,6 +851,15 @@ pub async fn download_response(
 }
 
 fn content_disposition(name: &str) -> String {
+    disposition_with_kind("attachment", name)
+}
+
+/// The same header, but saying "show it" instead of "save it".
+fn inline_disposition(name: &str) -> String {
+    disposition_with_kind("inline", name)
+}
+
+fn disposition_with_kind(kind: &str, name: &str) -> String {
     let ascii: String = name
         .chars()
         .map(|c| {
@@ -824,7 +871,7 @@ fn content_disposition(name: &str) -> String {
         })
         .collect();
     let encoded = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
-    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
@@ -1605,5 +1652,114 @@ mod move_tests {
         assert!(matches!(err, AppError::BadRequest(_)), "got {err:?}");
         assert!(root.join("a.txt").exists());
         assert!(!root.join("b.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::state::AppState;
+    use std::sync::Arc;
+
+    /// A state of its own in a fresh directory.
+    fn state_at(root: PathBuf) -> Arc<AppState> {
+        let cfg = Config {
+            storage_root: root.clone(),
+            data_dir: root.join(".simplefilemanager"),
+            backup_root: None,
+            bind: String::new(),
+            init_password: String::new(),
+            allow_insecure_no_auth: true,
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            llm_api_key: String::new(),
+            embedding_base_url: String::new(),
+            embedding_model: String::new(),
+            embedding_api_key: String::new(),
+            ocr_base_url: String::new(),
+            ocr_api_key: String::new(),
+            image_embedding_base_url: String::new(),
+            max_chunk_bytes: 0,
+        };
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        AppState::new(cfg).unwrap()
+    }
+
+    fn admin() -> AuthUser {
+        AuthUser {
+            id: "u1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            scopes: None,
+            token_id: None,
+            default_mode: None,
+            max_mode: None,
+            sandbox: None,
+        }
+    }
+
+    /// The disposition header of a reply.
+    fn disposition(response: &Response) -> String {
+        response
+            .headers()
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_download_says_save_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.pdf"), b"%PDF-1.4\n").unwrap();
+        let state = state_at(root.clone());
+
+        let response = download_response(&state, &admin(), "/a.pdf", None)
+            .await
+            .unwrap();
+        assert!(
+            disposition(&response).starts_with("attachment"),
+            "got {:?}",
+            disposition(&response)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_says_show_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.pdf"), b"%PDF-1.4\n").unwrap();
+        let state = state_at(root.clone());
+
+        // A PDF put in an iframe is saved to disk when the server says
+        // "attachment", and the page comes up blank. This is the header
+        // that makes the preview work.
+        let response = inline_response(&state, &admin(), "/a.pdf", None)
+            .await
+            .unwrap();
+        assert!(
+            disposition(&response).starts_with("inline"),
+            "got {:?}",
+            disposition(&response)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_serves_the_same_bytes_as_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let body = b"%PDF-1.4 hello\n";
+        std::fs::write(root.join("a.pdf"), body).unwrap();
+        let state = state_at(root.clone());
+
+        let response = inline_response(&state, &admin(), "/a.pdf", None)
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), body);
     }
 }
