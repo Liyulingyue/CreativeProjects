@@ -46,21 +46,21 @@ const LISTS = [
     mode: 'write',
     title: '可见目录',
     hint: '这把 key 看得见、也改得动的地方',
-    placeholder: '如 /合同',
+    example: '/合同',
     tone: 'text-emerald-700 bg-emerald-50 border-emerald-200',
   },
   {
     mode: 'read',
     title: '只读目录',
     hint: '看得见，但不能改',
-    placeholder: '如 /合同/2026',
+    example: '/合同/2026',
     tone: 'text-amber-700 bg-amber-50 border-amber-200',
   },
   {
     mode: 'none',
     title: '不可见目录',
     hint: '连目录都列不出来，直接访问返回 403',
-    placeholder: '如 /私密',
+    example: '/私密',
     tone: 'text-slate-600 bg-slate-100 border-slate-200',
   },
 ] as const;
@@ -213,7 +213,7 @@ function GlobalRules({
             key={list.mode}
             title={list.title}
             hint={list.hint}
-            placeholder={list.placeholder}
+            placeholder={`所有 key 都算，如 ${list.example}`}
             tone={list.tone}
             paths={rules.filter(rule => rule.mode === list.mode)}
             onAdd={path => add(list.mode, path)}
@@ -359,7 +359,7 @@ function AclEditor({
             key={list.mode}
             title={list.title}
             hint={list.hint}
-            placeholder={list.placeholder}
+            placeholder={`这把 key 的${list.title}，如 ${list.example}`}
             tone={list.tone}
             paths={rules.filter(rule => rule.mode === list.mode)}
             onAdd={path => add(list.mode, path)}
