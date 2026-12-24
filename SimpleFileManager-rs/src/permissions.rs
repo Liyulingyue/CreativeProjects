@@ -69,6 +69,13 @@ pub struct View {
     /// written down once instead of once per key.  A key may still
     /// override it by having a rule of its own at the same path.
     pub global: Vec<(String, Mode)>,
+    /// The most this key may ever do.
+    ///
+    /// A key whose ceiling is `Read` may never change anything, no
+    /// matter what the rules say.  This is the "密钥权限" of the key:
+    /// the permission it has everywhere, and the one that decides
+    /// whether a rule may hand out more than that.
+    pub ceiling: Option<Mode>,
 }
 
 impl Default for Mode {
@@ -120,6 +127,8 @@ pub enum DecisionSource {
     Default,
     /// A restriction of the account the key was handed out by.
     AccountRule(String),
+    /// The ceiling of the key, which said no where a rule said yes.
+    Ceiling,
 }
 
 impl Decision {
@@ -129,7 +138,7 @@ impl Decision {
             DecisionSource::OwnRule(path)
             | DecisionSource::GlobalRule(path)
             | DecisionSource::AccountRule(path) => Some(path),
-            DecisionSource::Default => None,
+            DecisionSource::Default | DecisionSource::Ceiling => None,
         }
     }
 }
@@ -174,6 +183,31 @@ impl View {
                 mode: self.default_mode,
                 source: DecisionSource::Default,
             },
+        }
+    }
+
+    /// The default mode, under the ceiling of this key.
+    pub fn default_at(&self) -> Mode {
+        match self.ceiling {
+            Some(ceiling) if ceiling < self.default_mode => ceiling,
+            _ => self.default_mode,
+        }
+    }
+
+    /// The mode at a path, under the ceiling of this key.
+    ///
+    /// The ceiling is the last word.  A key whose 密钥权限 is "可读"
+    /// may not change anything, whatever the rules below it say -- so
+    /// the ceiling is applied after the rules have spoken, not
+    /// before.
+    pub fn decide_capped_at(&self, relative: &str) -> Decision {
+        let decision = self.decide_at(relative);
+        match self.ceiling {
+            Some(ceiling) if ceiling < decision.mode => Decision {
+                mode: ceiling,
+                source: DecisionSource::Ceiling,
+            },
+            _ => decision,
         }
     }
 }
@@ -280,7 +314,7 @@ pub fn grants(state: &AppState, user: &AuthUser) -> AppResult<Grants> {
     let mut root_mode = Mode::Write;
     let mut candidates: Vec<String> = Vec::new();
     for view in [account.as_ref(), key.as_ref()].into_iter().flatten() {
-        root_mode = root_mode.strictest(view.default_mode);
+        root_mode = root_mode.strictest(view.default_at());
         for (path, _) in view.rules.iter().chain(view.global.iter()) {
             let path = path.trim().trim_matches('/').to_string();
             if !candidates.contains(&path) {
@@ -297,7 +331,7 @@ pub fn grants(state: &AppState, user: &AuthUser) -> AppResult<Grants> {
                 mode = mode.strictest(view.mode_at(&path));
             }
             if let Some(view) = &key {
-                mode = mode.strictest(view.mode_at(&path));
+                mode = mode.strictest(view.decide_capped_at(&path).mode);
             }
             (path, mode)
         })
@@ -330,6 +364,7 @@ pub fn account_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>
         default_mode: Mode::Write,
         rules,
         global: Vec::new(),
+        ceiling: None,
     }))
 }
 
@@ -345,10 +380,18 @@ pub fn key_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
         .as_deref()
         .and_then(Mode::parse)
         .unwrap_or(Mode::Write);
+    // The ceiling of the key: what it may do at its best.  It is kept
+    // apart from the rules so that a rule cannot hand out more than
+    // the key was given.
+    let ceiling = match user.max_mode.as_deref() {
+        Some("read") => Some(Mode::Read),
+        _ => None,
+    };
     Ok(Some(View {
         default_mode,
         rules,
         global,
+        ceiling,
     }))
 }
 
@@ -370,7 +413,7 @@ pub fn allowed_mode(state: &AppState, user: &AuthUser, target: &Path) -> AppResu
         allowed = allowed.strictest(view.mode_at(&relative));
     }
     if let Some(view) = key_view(state, user)? {
-        allowed = allowed.strictest(view.mode_at(&relative));
+        allowed = allowed.strictest(view.decide_capped_at(&relative).mode);
     }
     Ok(allowed)
 }
@@ -399,7 +442,7 @@ pub fn decide_mode(state: &AppState, user: &AuthUser, target: &Path) -> AppResul
         }
     }
     if let Some(view) = key_view(state, user)? {
-        let key = view.decide_at(&relative);
+        let key = view.decide_capped_at(&relative);
         if key.mode < decision.mode {
             decision = key;
         }
@@ -478,8 +521,6 @@ pub fn visible_children<'a>(
 mod tests {
     use super::*;
 
-    use super::*;
-
     fn view(default_mode: Mode, rules: &[(&str, Mode)]) -> View {
         View {
             default_mode,
@@ -488,6 +529,7 @@ mod tests {
                 .map(|(path, mode)| (path.to_string(), *mode))
                 .collect(),
             global: Vec::new(),
+            ceiling: None,
         }
     }
 
@@ -506,6 +548,7 @@ mod tests {
                 .iter()
                 .map(|(path, mode)| (path.to_string(), *mode))
                 .collect(),
+            ceiling: None,
         }
     }
 
@@ -587,6 +630,45 @@ mod tests {
         assert_eq!(Mode::None.strictest(Mode::Write), Mode::None);
         assert_eq!(Mode::Read.strictest(Mode::Write), Mode::Read);
         assert_eq!(Mode::Write.strictest(Mode::Read), Mode::Read);
+    }
+
+    /// A key whose 密钥权限 is 可读 may never change anything.
+    #[test]
+    fn a_read_only_key_cannot_write_even_where_a_rule_says_it_may() {
+        let v = View {
+            ceiling: Some(Mode::Read),
+            ..view(Mode::Write, &[("work", Mode::Write)])
+        };
+        assert_eq!(v.decide_capped_at("work").mode, Mode::Read);
+        assert_eq!(v.decide_capped_at("work/a").mode, Mode::Read);
+        // The rule still says write; the ceiling is what holds it back.
+        assert_eq!(v.decide_at("work").mode, Mode::Write);
+    }
+
+    #[test]
+    fn a_read_only_key_still_sees_what_it_may_see() {
+        let v = View {
+            ceiling: Some(Mode::Read),
+            ..view(Mode::Write, &[("work", Mode::Write), ("secret", Mode::None)])
+        };
+        assert_eq!(v.decide_capped_at("work").mode, Mode::Read);
+        assert_eq!(v.decide_capped_at("secret").mode, Mode::None);
+    }
+
+    #[test]
+    fn the_ceiling_holds_the_default_down_too() {
+        let v = View {
+            ceiling: Some(Mode::Read),
+            ..view(Mode::Write, &[])
+        };
+        assert_eq!(v.default_at(), Mode::Read);
+    }
+
+    #[test]
+    fn a_key_without_a_ceiling_is_untouched_by_it() {
+        let v = view(Mode::Write, &[("work", Mode::Write)]);
+        assert_eq!(v.decide_capped_at("work").mode, Mode::Write);
+        assert_eq!(v.default_at(), Mode::Write);
     }
 
     #[test]

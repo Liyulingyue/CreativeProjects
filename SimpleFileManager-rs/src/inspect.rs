@@ -34,6 +34,7 @@ fn source_name(source: &DecisionSource) -> &'static str {
         DecisionSource::GlobalRule(_) => "global_rule",
         DecisionSource::AccountRule(_) => "account_rule",
         DecisionSource::Default => "default",
+        DecisionSource::Ceiling => "ceiling",
     }
 }
 
@@ -187,6 +188,7 @@ fn key_decision(
             default_mode: crate::permissions::Mode::Write,
             rules: account_rules,
             global: Vec::new(),
+            ceiling: None,
         };
         let account = view.decide_at(relative);
         if account.mode < decision.mode {
@@ -222,8 +224,12 @@ fn key_decision(
                 crate::permissions::Mode::parse(&rule.mode).map(|mode| (rule.path, mode))
             })
             .collect(),
+        ceiling: match state.auth.token_max_mode(token_id)?.as_str() {
+            "read" => Some(crate::permissions::Mode::Read),
+            _ => None,
+        },
     };
-    let key = view.decide_at(relative);
+    let key = view.decide_capped_at(relative);
     if key.mode < decision.mode {
         decision = key;
     }

@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   createApiToken,
   deleteTokenAclRule,
+  fetchGlobalAcl,
   fetchTokenAcl,
   listApiTokens,
   revokeApiToken,
+  setGlobalAclRule,
   setTokenAclDefault,
+  setTokenAclPermission,
   setTokenAclRule,
   setTokenSandbox,
   type ApiTokenInfo,
@@ -29,11 +32,38 @@ const EXPIRY_OPTIONS = [
   { days: 0, label: '永不过期' },
 ];
 
-const MODES: { id: string; label: string; hint: string }[] = [
-  { id: 'none', label: '不可见', hint: '连目录都列不出来' },
-  { id: 'read', label: '只读', hint: '能看，不能改' },
-  { id: 'write', label: '可读写', hint: '和平时一样' },
-];
+/**
+ * The three kinds of directory a key can be given.
+ *
+ * A key's view of the netdisk is written as three lists: the folders
+ * it may see and change, the folders it may only look at, and the
+ * folders it may not see at all.  Which list a folder is in says
+ * what the key may do with it -- there is no separate "mode" to
+ * remember, because the list is the mode.
+ */
+const LISTS = [
+  {
+    mode: 'write',
+    title: '可见目录',
+    hint: '这把 key 看得见、也改得动的地方',
+    placeholder: '如 /合同',
+    tone: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+  },
+  {
+    mode: 'read',
+    title: '只读目录',
+    hint: '看得见，但不能改',
+    placeholder: '如 /合同/2026',
+    tone: 'text-amber-700 bg-amber-50 border-amber-200',
+  },
+  {
+    mode: 'none',
+    title: '不可见目录',
+    hint: '连目录都列不出来，直接访问返回 403',
+    placeholder: '如 /私密',
+    tone: 'text-slate-600 bg-slate-100 border-slate-200',
+  },
+] as const;
 
 function formatDate(seconds: number): string {
   if (!seconds) return '永不过期';
@@ -46,71 +76,115 @@ function scopeLabel(scope: string): string {
   return SCOPES.find(s => s.id === scope)?.label ?? scope;
 }
 
-function modeLabel(mode: string): string {
-  return MODES.find(m => m.id === mode)?.label ?? mode;
-}
+/**
+ * One list of paths, with a way to add to it and a way to take away.
+ *
+ * The list is the mode: a path in 可见目录 is writable, a path in
+ * 只读目录 is not, and a path in 不可见目录 cannot be seen at all.
+ */
+function PathList({
+  title,
+  hint,
+  placeholder,
+  tone,
+  paths,
+  onAdd,
+  onRemove,
+}: {
+  title: string;
+  hint: string;
+  placeholder: string;
+  tone: string;
+  paths: TokenRule[];
+  onAdd: (path: string) => void;
+  onRemove: (rule: TokenRule) => void;
+}) {
+  const [path, setPath] = useState('');
 
-/** One rule, with a way to take it away. */
-function RuleRow({ rule, onDelete }: { rule: TokenRule; onDelete: () => void }) {
   return (
-    <div className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1.5">
-      <code className="font-mono text-slate-700 truncate flex-1 min-w-0">{rule.path || '/'}</code>
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 flex-shrink-0">
-        {modeLabel(rule.mode)}
-      </span>
-      <button
-        onClick={onDelete}
-        className="flex-shrink-0 text-[11px] text-red-500 hover:text-red-700 transition-colors"
-      >
-        删掉
-      </button>
+    <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5">
+      <div className="flex items-baseline gap-2 flex-wrap">
+        <span className={`text-[11px] px-1.5 py-0.5 rounded border font-medium ${tone}`}>
+          {title}
+        </span>
+        <span className="text-[11px] text-slate-400">{hint}</span>
+      </div>
+
+      {paths.length > 0 && (
+        <div className="space-y-1">
+          {paths.map(rule => (
+            <div
+              key={rule.id}
+              className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1.5"
+            >
+              <code className="font-mono text-slate-700 truncate flex-1 min-w-0">
+                {rule.path || '/'}
+              </code>
+              <button
+                onClick={() => onRemove(rule)}
+                className="flex-shrink-0 text-[11px] text-red-500 hover:text-red-700 transition-colors"
+              >
+                删掉
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="flex items-center gap-1.5">
+        <input
+          className={`${inputClass} flex-1 min-w-[8rem]`}
+          placeholder={placeholder}
+          value={path}
+          onChange={e => setPath(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (path.trim()) {
+                onAdd(path.trim());
+                setPath('');
+              }
+            }
+          }}
+        />
+        <button
+          onClick={() => {
+            if (!path.trim()) return;
+            onAdd(path.trim());
+            setPath('');
+          }}
+          className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-medium hover:bg-slate-200 transition-colors flex-shrink-0"
+        >
+          加一条
+        </button>
+      </div>
     </div>
   );
 }
 
 /**
- * The view of one key: what it may see and what it may change.
+ * The rules that hold for every key.
  *
- * A key is a delegation of the account it belongs to, and a delegation
- * can be narrower than the account.  So the key has a default -- all of
- * the netdisk, or nothing of it -- and a list of rules that say
- * otherwise.
- *
- * A rule can be about this key alone, or about every key.  The second
- * kind is how a folder that no key may see is written down once
- * instead of once per key; a key may still override it by having a
- * rule of its own at the same path.
+ * "No key may see this folder" is one thing, not one thing per key,
+ * so it gets its own place rather than a choice on every rule of
+ * every key.
  */
-function AclEditor({
-  token,
-  acl,
+function GlobalRules({
+  rules,
   onChanged,
 }: {
-  token: ApiTokenInfo;
-  acl: TokenAcl | null;
+  rules: TokenRule[];
   onChanged: () => void;
 }) {
   const { toast } = useToast();
-  const [path, setPath] = useState('');
-  const [mode, setMode] = useState('none');
-  const [scope, setScope] = useState('token');
-  const [busy, setBusy] = useState(false);
 
-  const add = async () => {
-    if (!path.trim()) {
-      toast('先写一个路径', 'error');
-      return;
-    }
-    setBusy(true);
+  const add = async (mode: string, path: string) => {
     try {
-      await setTokenAclRule(token.id, path.trim(), mode, scope);
-      setPath('');
-      toast('规则已保存', 'success');
+      await setGlobalAclRule(path, mode);
+      toast('共同规则已保存', 'success');
       onChanged();
     } catch (e) {
       toast(e instanceof Error ? e.message : '保存失败', 'error');
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -124,6 +198,92 @@ function AclEditor({
     }
   };
 
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+      <div className="text-xs font-medium text-slate-700">
+        所有 key 共同的规则
+        <span className="text-slate-400 font-normal">
+          （对每把 key 都生效；某把 key 在同一个路径上有自己的规则时，以它自己的为准）
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        {LISTS.map(list => (
+          <PathList
+            key={list.mode}
+            title={list.title}
+            hint={list.hint}
+            placeholder={list.placeholder}
+            tone={list.tone}
+            paths={rules.filter(rule => rule.mode === list.mode)}
+            onAdd={path => add(list.mode, path)}
+            onRemove={remove}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The view of one key: what it may see, and what it may change.
+ *
+ * A key is a delegation of the account it belongs to, and a delegation
+ * can be narrower than the account.  So the key has a ceiling --
+ * 密钥权限, 可读 or 可读写 -- and three lists of directories that say
+ * where that ceiling applies.
+ *
+ * Everything the key sees is governed by the lists; what it sees of
+ * the rest of the netdisk is what 默认可见性 says.
+ */
+function AclEditor({
+  token,
+  acl,
+  onChanged,
+}: {
+  token: ApiTokenInfo;
+  acl: TokenAcl | null;
+  onChanged: () => void;
+}) {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+
+  const rules = acl?.rules ?? [];
+  const globalRules = acl?.global_rules ?? [];
+
+  const add = async (mode: string, path: string) => {
+    setBusy(true);
+    try {
+      await setTokenAclRule(token.id, path, mode);
+      toast('已保存', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '保存失败', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (rule: TokenRule) => {
+    try {
+      await deleteTokenAclRule(rule.id);
+      toast('已删掉', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '删除失败', 'error');
+    }
+  };
+
+  const setPermission = async (value: string) => {
+    try {
+      await setTokenAclPermission(token.id, value);
+      toast('密钥权限已改', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '保存失败', 'error');
+    }
+  };
+
   const setDefault = async (value: string) => {
     try {
       await setTokenAclDefault(token.id, value);
@@ -134,20 +294,49 @@ function AclEditor({
     }
   };
 
+  const maxMode = acl?.max_mode ?? token.max_mode ?? 'write';
   const defaultMode = acl?.default_mode ?? token.default_mode ?? 'all';
 
   return (
-    <div className="mt-2 pt-2 border-t border-slate-100 space-y-2">
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-[11px] text-slate-500">默认能看到</span>
+    <div className="mt-3 pt-3 border-t border-slate-100 space-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-slate-500">密钥权限</span>
+          {[
+            { id: 'read', label: '可读' },
+            { id: 'write', label: '可读写' },
+          ].map(option => (
+            <button
+              key={option.id}
+              onClick={() => setPermission(option.id)}
+              disabled={maxMode === option.id || busy}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                maxMode === option.id
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-slate-400">
+          {maxMode === 'read'
+            ? '（这把 key 只能看，改不了任何东西）'
+            : '（在可见目录里可以改）'}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <span className="text-[11px] text-slate-500">默认可见范围</span>
         {[
-          { id: 'all', label: '全部' },
-          { id: 'none', label: '什么都没有' },
+          { id: 'all', label: '整个网盘' },
+          { id: 'none', label: '只有下面列出的' },
         ].map(option => (
           <button
             key={option.id}
             onClick={() => setDefault(option.id)}
-            disabled={defaultMode === option.id}
+            disabled={defaultMode === option.id || busy}
             className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
               defaultMode === option.id
                 ? 'bg-indigo-600 text-white'
@@ -158,51 +347,32 @@ function AclEditor({
           </button>
         ))}
         <span className="text-[11px] text-slate-400">
-          {defaultMode === 'all' ? '（除非下面有规则挡住）' : '（只有规则放行的路径才看得见）'}
+          {defaultMode === 'all'
+            ? '（下面三张表说的是例外）'
+            : '（看不到没列出来的目录）'}
         </span>
       </div>
 
-      {acl && acl.rules.length > 0 && (
-        <div className="space-y-1">
-          <div className="text-[11px] text-slate-400">这把 key 自己的规则</div>
-          {acl.rules.map(rule => (
-            <RuleRow key={rule.id} rule={rule} onDelete={() => remove(rule)} />
-          ))}
+      <div className="space-y-2">
+        {LISTS.map(list => (
+          <PathList
+            key={list.mode}
+            title={list.title}
+            hint={list.hint}
+            placeholder={list.placeholder}
+            tone={list.tone}
+            paths={rules.filter(rule => rule.mode === list.mode)}
+            onAdd={path => add(list.mode, path)}
+            onRemove={remove}
+          />
+        ))}
+      </div>
+
+      {globalRules.length > 0 && (
+        <div className="text-[11px] text-slate-400">
+          「所有 key 共同的规则」在上面，这些是这把 key 自己的。
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <input
-          className={`${inputClass} flex-1 min-w-[8rem]`}
-          placeholder="路径，如 /合同 或 /合同/2026"
-          value={path}
-          onChange={e => setPath(e.target.value)}
-        />
-        <select
-          className={`${inputClass} w-auto`}
-          value={mode}
-          onChange={e => setMode(e.target.value)}
-        >
-          {MODES.map(m => (
-            <option key={m.id} value={m.id}>{m.label}</option>
-          ))}
-        </select>
-        <select
-          className={`${inputClass} w-auto`}
-          value={scope}
-          onChange={e => setScope(e.target.value)}
-        >
-          <option value="token">只对这把 key</option>
-          <option value="all">对所有 key</option>
-        </select>
-        <button
-          onClick={add}
-          disabled={busy}
-          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors"
-        >
-          {busy ? '保存中...' : '加一条'}
-        </button>
-      </div>
     </div>
   );
 }
@@ -224,6 +394,9 @@ export function ApiTokensCard({
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<string[]>(['read']);
   const [expiresDays, setExpiresDays] = useState(90);
+  // The ceiling of the new key: 可读 or 可读写.  A key that is born
+  // read-only stays read-only.
+  const [maxMode, setMaxMode] = useState('write');
   const [busy, setBusy] = useState(false);
   // The plaintext exists only in this one response. It is shown here,
   // once, and never asked for again. The id is kept alongside it so
@@ -251,13 +424,22 @@ export function ApiTokensCard({
     try {
       const loaded = await fetchTokenAcl(tokenId);
       setAcl(loaded);
-      setGlobalRules(loaded.global_rules);
     } catch (e) {
       toast(e instanceof Error ? e.message : '读取密钥可见范围失败', 'error');
     }
   }, [toast]);
 
+  const loadGlobal = useCallback(async () => {
+    try {
+      const loaded = await fetchGlobalAcl();
+      setGlobalRules(loaded.rules);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '读取共同规则失败', 'error');
+    }
+  }, [toast]);
+
   useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { if (isAdmin) loadGlobal(); }, [isAdmin, loadGlobal]);
 
   const toggleScope = (id: string) => {
     setScopes(prev => prev.includes(id) ? prev.filter(s => s !== id) : [...prev, id]);
@@ -270,10 +452,16 @@ export function ApiTokensCard({
     }
     setBusy(true);
     try {
-      const created = await createApiToken({ name: name.trim(), scopes, expires_days: expiresDays });
+      const created = await createApiToken({
+        name: name.trim(),
+        scopes,
+        expires_days: expiresDays,
+        max_mode: maxMode,
+      });
       setFresh({ id: created.id, token: created.token });
       setName('');
       setScopes(['read']);
+      setMaxMode('write');
       setShowCreate(false);
       await refresh();
     } catch (e) {
@@ -320,17 +508,8 @@ export function ApiTokensCard({
 
   const reloadAcl = async () => {
     await refresh();
+    await loadGlobal();
     if (openId) await loadAcl(openId);
-  };
-
-  const removeGlobal = async (rule: TokenRule) => {
-    try {
-      await deleteTokenAclRule(rule.id);
-      toast('规则已删掉', 'success');
-      await reloadAcl();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : '删除失败', 'error');
-    }
   };
 
   const now = Math.floor(Date.now() / 1000);
@@ -390,18 +569,8 @@ export function ApiTokensCard({
           </div>
         )}
 
-        {globalRules.length > 0 && (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-            <div className="text-xs font-medium text-slate-700">
-              所有 key 共同的规则
-              <span className="text-slate-400 font-normal">
-                （对每把 key 都生效，除非那把 key 在同一个路径上有自己的规则）
-              </span>
-            </div>
-            {globalRules.map(rule => (
-              <RuleRow key={rule.id} rule={rule} onDelete={() => removeGlobal(rule)} />
-            ))}
-          </div>
+        {isAdmin && (
+          <GlobalRules rules={globalRules} onChanged={reloadAcl} />
         )}
 
         {isLoading ? (
@@ -433,6 +602,11 @@ export function ApiTokensCard({
                             {scopeLabel(scope)}
                           </span>
                         ))}
+                        {token.max_mode === 'read' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                            密钥权限：可读
+                          </span>
+                        )}
                         {expired && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 font-medium">已过期</span>
                         )}
@@ -515,6 +689,32 @@ export function ApiTokensCard({
                     </span>
                   </label>
                 ))}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 mb-1.5">密钥权限</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'read', label: '可读' },
+                  { id: 'write', label: '可读写' },
+                ].map(option => (
+                  <button
+                    key={option.id}
+                    onClick={() => setMaxMode(option.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                      maxMode === option.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                {maxMode === 'read'
+                  ? '这把 key 只能看，改不了任何东西。'
+                  : '在「可见目录」里可以改。'}
               </div>
             </div>
             <div>

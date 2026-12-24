@@ -222,6 +222,11 @@ pub struct AuthUser {
     /// What this key sees where no rule says otherwise: "all" or
     /// "none".  Only a key has one.
     pub default_mode: Option<String>,
+    /// The most this key may ever do: "read" or "write".
+    ///
+    /// A key whose ceiling is "read" may never change anything, no
+    /// matter what the rules below it say.  Only a key has one.
+    pub max_mode: Option<String>,
     /// Whether this key may run commands inside the sandbox.
     ///
     /// Off unless somebody turns it on for that key: the sandbox gives
@@ -277,6 +282,7 @@ impl AuthUser {
             scopes: None,
             token_id: None,
             default_mode: None,
+            max_mode: None,
             sandbox: None,
         }
     }
@@ -300,6 +306,8 @@ pub struct ApiTokenInfo {
     pub scopes: Vec<String>,
     /// What the key sees where no rule says otherwise: "all" or "none".
     pub default_mode: String,
+    /// The most this key may ever do: "read" or "write".
+    pub max_mode: String,
     /// How many rules the key has.
     pub rule_count: i64,
     /// Whether this key may run commands in the sandbox.

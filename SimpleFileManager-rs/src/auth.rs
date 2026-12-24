@@ -358,6 +358,7 @@ impl AuthService {
                         // delegation of it.
                         token_id: None,
                         default_mode: None,
+            max_mode: None,
                         sandbox: None,
                     })
                 }
@@ -413,6 +414,7 @@ impl AuthService {
         scopes: &[String],
         expires_days: i64,
         default_mode: &str,
+        max_mode: &str,
         sandbox: bool,
     ) -> AppResult<(ApiTokenInfo, String)> {
         let scopes = self.normalize_scopes(user, scopes)?;
@@ -422,6 +424,13 @@ impl AuthService {
         let default_mode = match crate::permissions::Mode::parse(default_mode) {
             Some(crate::permissions::Mode::None) => "none".to_string(),
             _ => "all".to_string(),
+        };
+        // The ceiling of the key: how much it may ever do.  A key that
+        // is born read-only stays read-only, whatever the rules below
+        // it say.
+        let max_mode = match max_mode.trim().to_ascii_lowercase().as_str() {
+            "read" | "ro" | "只读" => "read".to_string(),
+            _ => "write".to_string(),
         };
         let name: String = if name.trim().is_empty() {
             "api-token".to_string()
@@ -445,6 +454,7 @@ impl AuthService {
             prefix: prefix.clone(),
             scopes: scopes.clone(),
             default_mode: default_mode.clone(),
+            max_mode: max_mode.clone(),
             rule_count: 0,
             sandbox,
             created_at,
@@ -457,8 +467,8 @@ impl AuthService {
             conn.execute(
                 "INSERT INTO api_tokens
                  (id, user_id, username, name, prefix, token_hash, scopes, created_at, expires_at,
-                  default_mode, sandbox)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  default_mode, sandbox, max_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 rusqlite::params![
                     id,
                     user_id,
@@ -470,7 +480,8 @@ impl AuthService {
                     created_at,
                     expires_at,
                     default_mode,
-                    sandbox
+                    sandbox,
+                    max_mode
                 ],
             )?;
             Ok(())
@@ -490,7 +501,7 @@ impl AuthService {
                 "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
                         default_mode,
                         (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
-                        sandbox,
+                        sandbox, max_mode,
                         user_id, username
                  FROM api_tokens ORDER BY created_at DESC",
             )?;
@@ -506,12 +517,13 @@ impl AuthService {
                             default_mode: row.get(7)?,
                             rule_count: row.get(8)?,
                             sandbox: row.get::<_, i64>(9)? != 0,
+                            max_mode: row.get(10)?,
                             created_at: row.get(4)?,
                             expires_at: row.get(5)?,
                             last_used_at: row.get(6)?,
                         },
-                        row.get::<_, String>(10)?,
                         row.get::<_, String>(11)?,
+                        row.get::<_, String>(12)?,
                     ))
                 })?
                 .filter_map(Result::ok)
@@ -527,7 +539,7 @@ impl AuthService {
                 "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
                         default_mode,
                         (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
-                        sandbox
+                        sandbox, max_mode
                  FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -541,6 +553,7 @@ impl AuthService {
                         default_mode: row.get(7)?,
                         rule_count: row.get(8)?,
                         sandbox: row.get::<_, i64>(9)? != 0,
+                        max_mode: row.get(10)?,
                         created_at: row.get(4)?,
                         expires_at: row.get(5)?,
                         last_used_at: row.get(6)?,
@@ -583,7 +596,7 @@ impl AuthService {
             let row = conn
                 .query_row(
                     "SELECT t.id, u.id, u.username, u.role, u.disabled, t.scopes, t.expires_at,
-                            t.default_mode, t.sandbox
+                            t.default_mode, t.sandbox, t.max_mode
                      FROM api_tokens t JOIN users u ON u.id = t.user_id
                      WHERE t.token_hash = ?1",
                     [token_hash],
@@ -598,6 +611,7 @@ impl AuthService {
                             row.get::<_, i64>(6)?,
                             row.get::<_, String>(7)?,
                             row.get::<_, i64>(8)?,
+                            row.get::<_, String>(9)?,
                         ))
                     },
                 )
@@ -613,6 +627,7 @@ impl AuthService {
                     expires_at,
                     default_mode,
                     sandbox,
+                    max_mode,
                 )| {
                     if disabled != 0 || (expires_at != 0 && expires_at < now) {
                         return None;
@@ -633,6 +648,7 @@ impl AuthService {
                         // it has a view of its own.
                         token_id: Some(token_id),
                         default_mode: Some(default_mode),
+                        max_mode: Some(max_mode),
                         sandbox: Some(sandbox != 0),
                     })
                 },
@@ -931,6 +947,11 @@ impl AuthService {
                 "路径不能为空：规则说的是某个位置".into(),
             ));
         }
+        if path.split('/').any(|part| part == ".." || part == ".") {
+            return Err(AppError::BadRequest(format!(
+                "路径写错了：{path}。写的是网盘里的位置，比如 /合同/2026"
+            )));
+        }
         let mode = match crate::permissions::Mode::parse(mode) {
             Some(m) => m.as_str().to_string(),
             None => {
@@ -1021,6 +1042,51 @@ impl AuthService {
                 .ok();
             Ok(mode.unwrap_or_else(|| "all".to_string()))
         })
+    }
+
+    /// The ceiling of a key: the most it may ever do.
+    ///
+    /// "read" means the key may look at things but never change them,
+    /// whatever the rules under it say.  "write" means the rules
+    /// decide on their own.
+    pub fn token_max_mode(&self, token_id: &str) -> AppResult<String> {
+        let token_id = token_id.to_string();
+        self.db.call_sync(move |conn| {
+            let mode: Option<String> = conn
+                .query_row(
+                    "SELECT max_mode FROM api_tokens WHERE id = ?1",
+                    [token_id],
+                    |row| row.get(0),
+                )
+                .ok();
+            Ok(match mode.as_deref() {
+                Some("read") => "read".to_string(),
+                _ => "write".to_string(),
+            })
+        })
+    }
+
+    /// Set the ceiling of a key.
+    pub fn set_token_max_mode(&self, token_id: &str, mode: &str) -> AppResult<String> {
+        let mode = match mode.trim().to_ascii_lowercase().as_str() {
+            "read" | "ro" | "只读" => "read".to_string(),
+            "write" | "rw" | "all" => "write".to_string(),
+            _ => {
+                return Err(AppError::BadRequest(format!(
+                    "不认识的密钥权限：{mode}。可以是 read（只读）或 write（可读写）"
+                )))
+            }
+        };
+        let token_id = token_id.to_string();
+        let mode_for_db = mode.clone();
+        self.db.call_sync(move |conn| {
+            conn.execute(
+                "UPDATE api_tokens SET max_mode = ?1 WHERE id = ?2",
+                rusqlite::params![mode_for_db, token_id],
+            )?;
+            Ok(())
+        })?;
+        Ok(mode)
     }
 
     /// The key with that id, if it is one.
@@ -1237,6 +1303,7 @@ mod tests {
             scopes: None,
             token_id: None,
             default_mode: None,
+            max_mode: None,
             sandbox: None,
         }
     }
@@ -1253,7 +1320,7 @@ mod tests {
         let created = auth.create_user("admin", "password123", "admin").unwrap();
         let user = auth_user(&created);
         let (info, token) = auth
-            .create_api_token(&user, "agent", &["read".to_string()], 30, "none", true)
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "none", "write", true)
             .unwrap();
         assert!(info.sandbox);
 
@@ -1377,6 +1444,7 @@ mod tests {
             scopes: Some(scopes.into_iter().map(|s| s.to_string()).collect()),
             token_id: None,
             default_mode: None,
+            max_mode: None,
             sandbox: None,
         }
     }
@@ -1413,6 +1481,7 @@ mod tests {
             scopes: None,
             token_id: None,
             default_mode: None,
+            max_mode: None,
             sandbox: None,
         };
         assert!(ensure_admin(&session).is_ok());

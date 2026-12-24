@@ -129,6 +129,12 @@ pub struct CreateApiTokenRequest {
     /// owner meant to hand out a narrow view.
     #[serde(default)]
     pub default_mode: String,
+    /// The most this key may ever do: "read" or "write".
+    ///
+    /// A key that is born read-only stays read-only, whatever the
+    /// rules below it say.
+    #[serde(default)]
+    pub max_mode: String,
     /// Whether the key may run commands inside the sandbox.
     ///
     /// Off unless it is asked for: the sandbox gives a command the
@@ -161,6 +167,7 @@ pub async fn api_tokens_create(
         &req.scopes,
         req.expires_days,
         &req.default_mode,
+        &req.max_mode,
         req.sandbox,
     )?;
     crate::audit::record(
@@ -169,10 +176,11 @@ pub async fn api_tokens_create(
         "token.created",
         &info.id,
         &format!(
-            "名字：{}；权限：{}；默认可见：{}；沙箱：{}",
+            "名字：{}；权限：{}；默认可见：{}；密钥权限：{}；沙箱：{}",
             info.name,
             info.scopes.join(","),
             info.default_mode,
+            info.max_mode,
             if info.sandbox { "开" } else { "关" }
         ),
     );
@@ -182,6 +190,7 @@ pub async fn api_tokens_create(
         "prefix": info.prefix,
         "scopes": info.scopes,
         "default_mode": info.default_mode,
+        "max_mode": info.max_mode,
         "sandbox": info.sandbox,
         "created_at": info.created_at,
         "expires_at": info.expires_at,
@@ -214,6 +223,17 @@ pub struct AclDefaultRequest {
     pub mode: String,
 }
 
+/// The ceiling of a key: how much it may ever do.
+///
+/// "read" means the key may never change anything, whatever the rules
+/// below it say.  "write" leaves it to the rules.
+#[derive(Deserialize)]
+pub struct AclPermissionRequest {
+    /// "read" or "write".
+    #[serde(default)]
+    pub mode: String,
+}
+
 pub async fn api_token_acl(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
@@ -224,11 +244,13 @@ pub async fn api_token_acl(
         return Err(AppError::NotFound("没有这个密钥".into()));
     }
     let default_mode = state.auth.token_default_mode(&id)?;
+    let max_mode = state.auth.token_max_mode(&id)?;
     let rules = state.auth.token_rules(&id)?;
     let global_rules = state.auth.global_token_rules()?;
     Ok(Json(json!({
         "token_id": id,
         "default_mode": default_mode,
+        "max_mode": max_mode,
         "rules": rules,
         "global_rules": global_rules,
     })))
@@ -276,6 +298,40 @@ pub async fn api_token_acl_delete(
     Ok(Json(json!({"success": true, "id": rule_id})))
 }
 
+/// The rules that hold for every key.
+///
+/// They have their own place in the page rather than being a choice
+/// on every rule of every key: "no key may see this folder" is one
+/// thing, not one thing per key.
+pub async fn api_global_acl(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let rules = state.auth.global_token_rules()?;
+    Ok(Json(json!({"rules": rules})))
+}
+
+/// Give a rule that holds for every key.
+pub async fn api_global_acl_set(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<AclRuleRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    let rule = state
+        .auth
+        .set_token_rule(crate::auth::ALL_KEYS, &req.path, &req.mode)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "token.rule_set",
+        &req.path,
+        &format!("对象：所有 key；可见范围：{}", req.mode),
+    );
+    Ok(Json(json!(rule)))
+}
+
 pub async fn api_token_acl_default(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
@@ -288,6 +344,28 @@ pub async fn api_token_acl_default(
     }
     let mode = state.auth.set_token_default_mode(&id, &req.mode)?;
     Ok(Json(json!({"default_mode": mode})))
+}
+
+/// The ceiling of a key: how much it may ever do.
+pub async fn api_token_acl_permission(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<AclPermissionRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.token_exists(&id)? {
+        return Err(AppError::NotFound("没有这个密钥".into()));
+    }
+    let mode = state.auth.set_token_max_mode(&id, &req.mode)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "token.permission_set",
+        &id,
+        &format!("密钥权限：{mode}"),
+    );
+    Ok(Json(json!({"max_mode": mode})))
 }
 
 /// The keys of this account.

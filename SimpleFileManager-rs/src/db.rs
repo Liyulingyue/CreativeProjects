@@ -368,6 +368,11 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
             // unless somebody says so: the sandbox gives a command the
             // machine, and giving it away is a decision, not a default.
             ("api_tokens", "sandbox", "INTEGER NOT NULL DEFAULT 0"),
+            // The ceiling of a key: "read" or "write".  A key whose
+            // ceiling is "read" may never change anything, whatever
+            // the rules below it say.  The keys that existed before
+            // this column was added could do everything.
+            ("api_tokens", "max_mode", "TEXT NOT NULL DEFAULT 'write'"),
         ] {
             let cols: Vec<String> = {
                 let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;

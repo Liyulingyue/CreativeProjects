@@ -33,7 +33,13 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/auth/tokens/{id}/acl", get(core::api_token_acl))
         .route("/api/auth/tokens/{id}/acl", post(core::api_token_acl_set))
         .route("/api/auth/tokens/{id}/acl/default", post(core::api_token_acl_default))
+        .route(
+            "/api/auth/tokens/{id}/acl/permission",
+            post(core::api_token_acl_permission),
+        )
         .route("/api/auth/tokens/acl/{rule_id}", delete(core::api_token_acl_delete))
+        .route("/api/auth/acl/global", get(core::api_global_acl))
+        .route("/api/auth/acl/global", post(core::api_global_acl_set))
         .route("/api/auth/tokens/{id}/sandbox", post(core::api_token_sandbox))
         // files
         .route("/api/fs/browse", get(core::fs_browse))

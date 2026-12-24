@@ -704,6 +704,13 @@ export interface ApiTokenInfo {
    * something).
    */
   default_mode: string;
+  /**
+   * The most this key may ever do: "read" or "write".
+   *
+   * A key whose ceiling is "read" may never change anything, whatever
+   * the rules below it say.
+   */
+  max_mode: string;
   /** How many rules the key has of its own. */
   rule_count: number;
   /**
@@ -734,7 +741,7 @@ export async function listApiTokens(): Promise<ApiTokenInfo[]> {
   return Array.isArray(body?.tokens) ? body.tokens : [];
 }
 
-export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; sandbox?: boolean }): Promise<ApiTokenCreated> {
+export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; max_mode?: string; sandbox?: boolean }): Promise<ApiTokenCreated> {
   const res = await authFetch(`${API_BASE}/auth/tokens`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -782,6 +789,8 @@ export interface TokenRule {
 export interface TokenAcl {
   token_id: string;
   default_mode: string;
+  /** The ceiling of the key: "read" or "write". */
+  max_mode: string;
   rules: TokenRule[];
   global_rules: TokenRule[];
 }
@@ -888,22 +897,38 @@ export async function fetchTokenAcl(tokenId: string): Promise<TokenAcl> {
 /**
  * Give a key a rule, or change the one it has.
  *
- * The scope says whose rule it is: "token" for this key alone, "all"
- * for every key.  A rule of every key is how a folder that no key may
- * see is written down once instead of once per key.
+ * The rule belongs to this key alone.  The rules that hold for every
+ * key have their own place: see `setGlobalAclRule`.
  */
 export async function setTokenAclRule(
   tokenId: string,
   path: string,
   mode: string,
-  scope: string,
 ): Promise<TokenRule> {
   const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(tokenId)}/acl`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, mode, scope }),
+    body: JSON.stringify({ path, mode, scope: 'token' }),
   });
   if (!res.ok) throw await apiError(res, '保存规则失败');
+  return res.json();
+}
+
+/** The rules that hold for every key. */
+export async function fetchGlobalAcl(): Promise<{ rules: TokenRule[] }> {
+  const res = await authFetch(`${API_BASE}/auth/acl/global`);
+  if (!res.ok) throw await apiError(res, '读取共同规则失败');
+  return res.json();
+}
+
+/** Give a rule that holds for every key. */
+export async function setGlobalAclRule(path: string, mode: string): Promise<TokenRule> {
+  const res = await authFetch(`${API_BASE}/auth/acl/global`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, mode }),
+  });
+  if (!res.ok) throw await apiError(res, '保存共同规则失败');
   return res.json();
 }
 
@@ -919,6 +944,22 @@ export async function setTokenAclDefault(tokenId: string, mode: string): Promise
     body: JSON.stringify({ mode }),
   });
   if (!res.ok) throw await apiError(res, '保存默认可见范围失败');
+  return res.json();
+}
+
+/**
+ * The ceiling of a key: how much it may ever do.
+ *
+ * "read" means the key may never change anything, whatever the rules
+ * below it say.
+ */
+export async function setTokenAclPermission(tokenId: string, mode: string): Promise<{ max_mode: string }> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(tokenId)}/acl/permission`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) throw await apiError(res, '保存密钥权限失败');
   return res.json();
 }
 
