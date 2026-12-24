@@ -4,6 +4,7 @@ import { useUploadQueue } from '../hooks/useUploadQueue';
 import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, fetchDirSizes, createFolder, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
 import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, formatSize } from './FileExplorer';
 import { Sidebar } from './Sidebar';
+import { PathInfoPanel } from './PathInfoPanel';
 import { FilePreview } from './FilePreview';
 import ContextMenu from './ui/ContextMenu';
 import { ConfirmDialog, UploadConflictDialog, PromptDialog } from './ui/Dialog';
@@ -102,6 +103,8 @@ export function FileManagerPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   // The file whose history is being looked at.
   const [versionTarget, setVersionTarget] = useState<FileNode | null>(null);
+  // The path whose information is on the screen.
+  const [infoTarget, setInfoTarget] = useState<string | null>(null);
   // An upload that stopped because a name was already taken. The whole
   // batch waits: the answer is about how to treat a name, and it
   // applies to the rest of the batch too.
@@ -1042,6 +1045,7 @@ export function FileManagerPage() {
             { label: '重命名', icon: 'edit', onClick: () => handleRename(contextMenu.node) },
             ...(isAdmin ? [{ label: '分享', icon: 'share' as const, onClick: () => setShareTarget(contextMenu.node) }] : []),
             { label: '历史版本', icon: 'clock', onClick: () => setVersionTarget(contextMenu.node) },
+            { label: '信息', icon: 'info', onClick: () => setInfoTarget(contextMenu.node.path) },
             {
               label: isFavorite(contextMenu.node.path) ? '取消收藏' : '收藏',
               icon: 'star',
@@ -1052,6 +1056,8 @@ export function FileManagerPage() {
           onClose={() => setContextMenu(null)}
         />
       )}
+
+      {infoTarget && <PathInfoPanel path={infoTarget} onClose={() => setInfoTarget(null)} />}
 
       {previewNode && <FilePreview node={previewNode} onClose={() => setPreviewNode(null)} />}
 

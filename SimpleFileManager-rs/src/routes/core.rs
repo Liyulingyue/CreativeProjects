@@ -707,6 +707,20 @@ pub async fn fs_info(
     Ok(Json(crate::files::file_node(&state, &target)?))
 }
 
+/// What the service knows about a path.
+///
+/// The administrator asks this of a folder: will the index read it,
+/// and who else can see it.  The keys and the accounts are only in
+/// the answer for an administrator -- who holds a key is not
+/// something an ordinary user gets to know.
+pub async fn fs_inspect(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Json<PathInspection>> {
+    Ok(Json(crate::inspect::inspect_path(&state, &user, &q.path)?))
+}
+
 #[derive(Deserialize)]
 pub struct ContentQuery {
     pub path: String,

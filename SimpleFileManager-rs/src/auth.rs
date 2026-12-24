@@ -478,6 +478,48 @@ impl AuthService {
         Ok((info, token))
     }
 
+    /// Every key of the netdisk, with the account it was handed out
+    /// by.
+    ///
+    /// The administrator asks: "may any key read this folder?"  That
+    /// is a question about all of them, not about the ones of one
+    /// account.
+    pub fn list_all_api_tokens(&self) -> AppResult<Vec<(ApiTokenInfo, String, String)>> {
+        self.db.call_sync(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
+                        default_mode,
+                        (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
+                        sandbox,
+                        user_id, username
+                 FROM api_tokens ORDER BY created_at DESC",
+            )?;
+            let rows = stmt
+                .query_map([], |row| -> rusqlite::Result<_> {
+                    let scopes_text: String = row.get(3)?;
+                    Ok((
+                        ApiTokenInfo {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            prefix: row.get(2)?,
+                            scopes: serde_json::from_str(&scopes_text).unwrap_or_default(),
+                            default_mode: row.get(7)?,
+                            rule_count: row.get(8)?,
+                            sandbox: row.get::<_, i64>(9)? != 0,
+                            created_at: row.get(4)?,
+                            expires_at: row.get(5)?,
+                            last_used_at: row.get(6)?,
+                        },
+                        row.get::<_, String>(10)?,
+                        row.get::<_, String>(11)?,
+                    ))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(rows)
+        })
+    }
+
     pub fn list_api_tokens(&self, user_id: &str) -> AppResult<Vec<ApiTokenInfo>> {
         let user_id = user_id.to_string();
         self.db.call_sync(move |conn| {

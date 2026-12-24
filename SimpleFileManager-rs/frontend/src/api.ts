@@ -2,7 +2,7 @@ import type {
   AgentPlan, AppSettings, AutoIndexStatus, ColdBackupStatus,
   LLMProvider, LLMProviderCreate, LLMProviderUpdate,
   EmbeddingProvider, EmbeddingProviderCreate, EmbeddingProviderUpdate,
-  PlanActionType,
+  PlanActionType, PathInspection,
 } from './types';
 import { authFetch } from './auth';
 
@@ -298,6 +298,13 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<App
     } catch { /* the body was not JSON */ }
     throw new Error(detail);
   }
+  return res.json();
+}
+
+/** What the service knows about a path: the index and the access. */
+export async function fetchInspect(path: string): Promise<PathInspection> {
+  const res = await authFetch(`${API_BASE}/fs/inspect?path=${encodeURIComponent(path)}`);
+  if (!res.ok) throw await apiError(res, '读取信息失败');
   return res.json();
 }
 

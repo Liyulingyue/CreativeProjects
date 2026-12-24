@@ -341,6 +341,131 @@ fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
     excluded.iter().any(|dir| path.starts_with(dir))
 }
 
+/// Whether this path is kept out of the index, and which rule says so.
+///
+/// The exclusion is written down as a directory relative to the root
+/// -- `未归档` -- and everything under it is kept out.  The rule that
+/// covers a path is the deepest one: a path under two of them is
+/// excluded by the more specific one.
+pub fn exclusion_of(root: &Path, path: &Path, dirs: &[String]) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for raw in dirs {
+        let trimmed = raw.trim().trim_start_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let dir = root.join(trimmed);
+        if !path.starts_with(&dir) {
+            continue;
+        }
+        let depth = trimmed.matches('/').count() + 1;
+        if best.as_ref().map(|(d, _)| depth >= *d).unwrap_or(true) {
+            best = Some((depth, trimmed.to_string()));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// What the index knows about one path.
+///
+/// Three things are asked at once, because a person looking at a
+/// folder wants to know all three: whether it will be indexed, whether
+/// it has been, and why not if it has not.
+pub struct IndexState {
+    /// Whether the indexer will read this path at all.
+    pub will_index: bool,
+    /// The rule that keeps it out, if one does.
+    pub excluded_by: Option<String>,
+    /// Whether the file's own type is one the indexer reads.
+    pub supported_type: bool,
+    /// Whether it is in the index right now.
+    pub indexed: bool,
+    /// How many files under it are in the index.
+    pub indexed_files: u64,
+}
+
+pub fn index_state(state: &AppState, path: &Path) -> IndexState {
+    let root = &state.cfg.storage_root;
+    let excluded_by = exclusion_of(root, path, &state.settings.get().index_exclude_dirs);
+    let supported_type = if path.is_dir() {
+        // A directory is not read itself; what matters is what is
+        // under it, and that is counted separately.
+        true
+    } else {
+        is_indexable(path)
+    };
+    let indexed = path.is_file() && indexed_file(state, path);
+    let indexed_files = if path.is_dir() {
+        indexed_files_under(state, path)
+    } else {
+        u64::from(indexed)
+    };
+    IndexState {
+        will_index: excluded_by.is_none() && supported_type,
+        excluded_by,
+        supported_type,
+        indexed,
+        indexed_files,
+    }
+}
+
+/// Whether this file is in the index.
+fn indexed_file(state: &AppState, path: &Path) -> bool {
+    let key = crate::util::file_key(&state.cfg.storage_root, path);
+    state
+        .index_db
+        .call_sync(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT COUNT(*) FROM file_index WHERE path = ?1",
+                    [&key],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                > 0)
+        })
+        .unwrap_or(false)
+}
+
+/// How many files under a directory are in the index.
+///
+/// The count is of the rows whose path starts with the directory's
+/// key: the index holds one row per file it has read.
+fn indexed_files_under(state: &AppState, path: &Path) -> u64 {
+    let key = crate::util::file_key(&state.cfg.storage_root, path);
+    if key.is_empty() {
+        return state
+            .index_db
+            .call_sync(|conn| {
+                Ok(conn.query_row("SELECT COUNT(*) FROM file_index", [], |row| {
+                    row.get::<_, i64>(0)
+                }).unwrap_or(0) as u64)
+            })
+            .unwrap_or(0);
+    }
+    // The prefix is a path, and a path may hold a `_` or a `%` --
+    // both of which are wildcards in LIKE.  They are escaped, so the
+    // count is of the files under this directory and not of the ones
+    // whose name happens to look like it.
+    let prefix = format!("{key}/");
+    let escaped = prefix
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    state
+        .index_db
+        .call_sync(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT COUNT(*) FROM file_index WHERE path LIKE ?1 ESCAPE '\\'",
+                    [format!("{escaped}%")],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0) as u64)
+        })
+        .unwrap_or(0)
+}
+
 /// Write down the index rows whose files are not there.
 ///
 /// The rows are not thrown away: a file that comes back -- because the
@@ -1055,4 +1180,52 @@ pub fn remove_file(state: &AppState, path: &Path) -> AppResult<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_under_an_excluded_directory_is_excluded() {
+        let root = Path::new("/srv/sda/netdisk");
+        let dirs = vec!["未归档".to_string()];
+        assert_eq!(
+            exclusion_of(root, Path::new("/srv/sda/netdisk/未归档/PPTs/a.pptx"), &dirs),
+            Some("未归档".to_string())
+        );
+        assert_eq!(
+            exclusion_of(root, Path::new("/srv/sda/netdisk/健康档案"), &dirs),
+            None
+        );
+    }
+
+    #[test]
+    fn a_directory_with_the_same_start_is_not_excluded() {
+        let root = Path::new("/srv/sda/netdisk");
+        let dirs = vec!["doc".to_string()];
+        // "doc-old" is not under "doc".
+        assert_eq!(
+            exclusion_of(root, Path::new("/srv/sda/netdisk/doc-old/a.txt"), &dirs),
+            None
+        );
+        assert_eq!(
+            exclusion_of(root, Path::new("/srv/sda/netdisk/doc/a.txt"), &dirs),
+            Some("doc".to_string())
+        );
+    }
+
+    #[test]
+    fn the_deepest_exclusion_is_the_one_that_is_named() {
+        let root = Path::new("/srv/sda/netdisk");
+        let dirs = vec!["a".to_string(), "a/b".to_string()];
+        assert_eq!(
+            exclusion_of(root, Path::new("/srv/sda/netdisk/a/b/c.txt"), &dirs),
+            Some("a/b".to_string())
+        );
+        assert_eq!(
+            exclusion_of(root, Path::new("/srv/sda/netdisk/a/x.txt"), &dirs),
+            Some("a".to_string())
+        );
+    }
 }

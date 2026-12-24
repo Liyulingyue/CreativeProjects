@@ -212,6 +212,61 @@ export interface ColdBackupStatus {
   last_report: BackupReport | null;
 }
 
+/** What the index knows about one path. */
+export interface IndexInspection {
+  will_index: boolean;
+  excluded_by: string | null;
+  supported_type: boolean;
+  indexed: boolean;
+  indexed_files: number;
+}
+
+/** What one key may do at a path. */
+export interface KeyAccess {
+  id: string;
+  name: string;
+  prefix: string;
+  owner: string;
+  /** none / read / write */
+  mode: string;
+  /** own_rule / global_rule / account_rule / default */
+  source: string;
+  rule: string | null;
+}
+
+/** What one account may do at a path. */
+export interface UserAccess {
+  id: string;
+  username: string;
+  role: string;
+  mode: string;
+  source: string;
+  rule: string | null;
+}
+
+/** Who may do what at a path. */
+export interface PathAccess {
+  your_mode: string;
+  your_source: string;
+  your_rule: string | null;
+  keys: KeyAccess[];
+  users: UserAccess[];
+}
+
+/** Everything the service knows about one path. */
+export interface PathInspection {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  modified: string;
+  created: string;
+  extension: string;
+  mime_type: string;
+  index: IndexInspection;
+  access: PathAccess;
+}
+
 export interface AutoIndexStatus {
   enabled: boolean;
   running: boolean;

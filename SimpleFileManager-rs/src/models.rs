@@ -24,6 +24,87 @@ pub struct DirSize {
     pub size: u64,
 }
 
+/// What the index knows about one path.
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexInspection {
+    /// Whether the indexer will read this path at all.
+    pub will_index: bool,
+    /// The rule that keeps it out of the index, if one does.
+    pub excluded_by: Option<String>,
+    /// Whether the file's own type is one the indexer reads.
+    pub supported_type: bool,
+    /// Whether it is in the index right now.
+    pub indexed: bool,
+    /// How many files under it are in the index.
+    pub indexed_files: u64,
+}
+
+/// What one key may do at a path.
+#[derive(Debug, Clone, Serialize)]
+pub struct KeyAccess {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    /// The account the key was handed out by.
+    pub owner: String,
+    /// none, read or write.
+    pub mode: String,
+    /// Which rule decided it: own_rule, global_rule, account_rule or
+    /// default.
+    pub source: String,
+    /// The path of the rule, when a rule decided it.
+    pub rule: Option<String>,
+}
+
+/// What one account may do at a path.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserAccess {
+    pub id: String,
+    pub username: String,
+    pub role: String,
+    /// none, read or write.
+    pub mode: String,
+    /// Which rule decided it.
+    pub source: String,
+    /// The path of the rule, when a rule decided it.
+    pub rule: Option<String>,
+}
+
+/// Who may do what at a path.
+#[derive(Debug, Clone, Serialize)]
+pub struct PathAccess {
+    /// What the person asking may do here.
+    pub your_mode: String,
+    /// Which rule decided that.
+    pub your_source: String,
+    /// The path of the rule, when a rule decided it.
+    pub your_rule: Option<String>,
+    /// The keys, and what each of them would see here.
+    ///
+    /// Empty for anybody but the administrator: the keys of the
+    /// netdisk are the administrator's business.
+    pub keys: Vec<KeyAccess>,
+    /// The accounts, and what each of them may do here.
+    pub users: Vec<UserAccess>,
+}
+
+/// Everything the service knows about one path.
+#[derive(Debug, Clone, Serialize)]
+pub struct PathInspection {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: String,
+    pub created: String,
+    pub extension: String,
+    pub mime_type: String,
+    /// Whether the index will read it, and why not if it will not.
+    pub index: IndexInspection,
+    /// Who may see it.
+    pub access: PathAccess,
+}
+
 /// What one cold backup did.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BackupReport {

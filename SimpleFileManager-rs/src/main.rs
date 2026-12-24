@@ -10,6 +10,7 @@ mod duplicates;
 mod error;
 mod favorites;
 mod files;
+mod inspect;
 mod migrate;
 #[cfg(test)]
 mod migrate_tests;

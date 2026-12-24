@@ -78,9 +78,14 @@ impl Default for Mode {
 }
 
 /// The deepest rule that reaches a path.
-fn deepest(rules: &[(String, Mode)], relative: &str) -> Option<(usize, Mode)> {
+///
+/// The path of the rule comes along, because the person who asks
+/// where a permission comes from wants to be told which rule it was:
+/// a rule at `/资料` says something different from the default, and
+/// only one of them can be changed by hand.
+fn deepest(rules: &[(String, Mode)], relative: &str) -> Option<(usize, Mode, String)> {
     let rel = relative.trim().trim_matches('/');
-    let mut best: Option<(usize, Mode)> = None;
+    let mut best: Option<(usize, Mode, String)> = None;
     for (path, mode) in rules {
         let g = path.trim().trim_matches('/');
         let matches = g.is_empty() || rel == g || rel.starts_with(&format!("{g}/"));
@@ -88,11 +93,45 @@ fn deepest(rules: &[(String, Mode)], relative: &str) -> Option<(usize, Mode)> {
             continue;
         }
         let depth = g.len();
-        if best.map(|(d, _)| depth >= d).unwrap_or(true) {
-            best = Some((depth, *mode));
+        if best.as_ref().map(|(d, _, _)| depth >= *d).unwrap_or(true) {
+            best = Some((depth, *mode, path.trim().trim_matches('/').to_string()));
         }
     }
     best
+}
+
+/// Where a permission comes from.
+#[derive(Debug, Clone)]
+pub struct Decision {
+    /// The permission itself.
+    pub mode: Mode,
+    /// Which rule decided it.
+    pub source: DecisionSource,
+}
+
+/// The rule behind a permission.
+#[derive(Debug, Clone)]
+pub enum DecisionSource {
+    /// A rule of this key, at this path.
+    OwnRule(String),
+    /// The rule that holds for every key, at this path.
+    GlobalRule(String),
+    /// Where no rule spoke, this key's default applies.
+    Default,
+    /// A restriction of the account the key was handed out by.
+    AccountRule(String),
+}
+
+impl Decision {
+    /// The path of the rule that decided it, if a rule decided it.
+    pub fn rule_path(&self) -> Option<&str> {
+        match &self.source {
+            DecisionSource::OwnRule(path)
+            | DecisionSource::GlobalRule(path)
+            | DecisionSource::AccountRule(path) => Some(path),
+            DecisionSource::Default => None,
+        }
+    }
 }
 
 impl View {
@@ -102,19 +141,39 @@ impl View {
     /// and a rule of every key reach the same depth, the rule of this
     /// key wins: it is the more specific one.
     pub fn mode_at(&self, relative: &str) -> Mode {
+        self.decide_at(relative).mode
+    }
+
+    /// The mode at a path, and the rule behind it.
+    pub fn decide_at(&self, relative: &str) -> Decision {
         let own = deepest(&self.rules, relative);
         let global = deepest(&self.global, relative);
         match (own, global) {
-            (Some((own_depth, own_mode)), Some((global_depth, global_mode))) => {
+            (Some((own_depth, own_mode, own_path)), Some((global_depth, global_mode, global_path))) => {
                 if global_depth > own_depth {
-                    global_mode
+                    Decision {
+                        mode: global_mode,
+                        source: DecisionSource::GlobalRule(global_path),
+                    }
                 } else {
-                    own_mode
+                    Decision {
+                        mode: own_mode,
+                        source: DecisionSource::OwnRule(own_path),
+                    }
                 }
             }
-            (Some((_, mode)), None) => mode,
-            (None, Some((_, mode))) => mode,
-            (None, None) => self.default_mode,
+            (Some((_, mode, path)), None) => Decision {
+                mode,
+                source: DecisionSource::OwnRule(path),
+            },
+            (None, Some((_, mode, path))) => Decision {
+                mode,
+                source: DecisionSource::GlobalRule(path),
+            },
+            (None, None) => Decision {
+                mode: self.default_mode,
+                source: DecisionSource::Default,
+            },
         }
     }
 }
@@ -251,7 +310,7 @@ pub fn grants(state: &AppState, user: &AuthUser) -> AppResult<Grants> {
 ///
 /// They are the floor: whatever a key is given, it cannot be given
 /// more than the account it was handed out by.
-fn account_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
+pub fn account_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
     let restrictions = state.auth.restrictions_for(&user.id)?;
     if restrictions.is_empty() {
         return Ok(None);
@@ -275,7 +334,7 @@ fn account_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
 }
 
 /// The view of the key, if this identity is a key.
-fn key_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
+pub fn key_view(state: &AppState, user: &AuthUser) -> AppResult<Option<View>> {
     let Some(token_id) = user.token_id.as_deref() else {
         return Ok(None);
     };
@@ -314,6 +373,44 @@ pub fn allowed_mode(state: &AppState, user: &AuthUser, target: &Path) -> AppResu
         allowed = allowed.strictest(view.mode_at(&relative));
     }
     Ok(allowed)
+}
+
+/// What this principal may do at this path, and which rule decided it.
+///
+/// The account's restrictions and the key's rules are combined the
+/// same way as everywhere else -- the strictest wins -- but the
+/// decision says which one it was, so that a person looking at a
+/// folder can be told where its permission comes from.
+pub fn decide_mode(state: &AppState, user: &AuthUser, target: &Path) -> AppResult<Decision> {
+    let relative = relative_to_root(state, target)?;
+    let mut decision = Decision {
+        mode: Mode::Write,
+        source: DecisionSource::Default,
+    };
+    if let Some(view) = account_view(state, user)? {
+        let account = view.decide_at(&relative);
+        if account.mode < decision.mode {
+            decision = Decision {
+                mode: account.mode,
+                source: DecisionSource::AccountRule(
+                    account.rule_path().unwrap_or_default().to_string(),
+                ),
+            };
+        }
+    }
+    if let Some(view) = key_view(state, user)? {
+        let key = view.decide_at(&relative);
+        if key.mode < decision.mode {
+            decision = key;
+        }
+    }
+    Ok(decision)
+}
+
+/// The path of a target relative to the storage root, as the rules
+/// write it.
+pub fn relative_path(state: &AppState, target: &Path) -> AppResult<String> {
+    relative_to_root(state, target)
 }
 
 pub fn check_access(
@@ -381,6 +478,8 @@ pub fn visible_children<'a>(
 mod tests {
     use super::*;
 
+    use super::*;
+
     fn view(default_mode: Mode, rules: &[(&str, Mode)]) -> View {
         View {
             default_mode,
@@ -431,6 +530,42 @@ mod tests {
         let v = view(Mode::Write, &[("doc", Mode::None)]);
         assert_eq!(v.mode_at("doc/a"), Mode::None);
         assert_eq!(v.mode_at("doc-old/a"), Mode::Write);
+    }
+
+    #[test]
+    fn the_decision_says_which_rule_decided() {
+        let v = view(Mode::Write, &[("a", Mode::None)]);
+        let decision = v.decide_at("a/b");
+        assert_eq!(decision.mode, Mode::None);
+        assert_eq!(decision.rule_path(), Some("a"));
+        assert!(matches!(decision.source, DecisionSource::OwnRule(_)));
+
+        let v = view_with_global(Mode::Write, &[], &[("g", Mode::Read)]);
+        let decision = v.decide_at("g/h");
+        assert_eq!(decision.mode, Mode::Read);
+        assert!(matches!(decision.source, DecisionSource::GlobalRule(_)));
+
+        let v = view(Mode::None, &[]);
+        let decision = v.decide_at("anything");
+        assert_eq!(decision.mode, Mode::None);
+        assert!(matches!(decision.source, DecisionSource::Default));
+        assert_eq!(decision.rule_path(), None);
+    }
+
+    #[test]
+    fn a_rule_of_the_key_beats_a_rule_of_every_key_at_the_same_depth() {
+        let v = view_with_global(Mode::Write, &[("a", Mode::Read)], &[("a", Mode::None)]);
+        assert_eq!(v.mode_at("a/b"), Mode::Read);
+        let decision = v.decide_at("a/b");
+        assert!(matches!(decision.source, DecisionSource::OwnRule(_)));
+    }
+
+    #[test]
+    fn a_deeper_rule_of_every_key_beats_a_shallower_one_of_the_key() {
+        let v = view_with_global(Mode::Write, &[("a", Mode::Read)], &[("a/b", Mode::None)]);
+        assert_eq!(v.mode_at("a/b/c"), Mode::None);
+        let decision = v.decide_at("a/b/c");
+        assert!(matches!(decision.source, DecisionSource::GlobalRule(_)));
     }
 
     #[test]
