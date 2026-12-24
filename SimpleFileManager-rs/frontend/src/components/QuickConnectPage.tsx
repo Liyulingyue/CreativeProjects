@@ -32,6 +32,8 @@ const READ_OPS: [string, string][] = [
   ['看目录结构', 'GET /api/fs/tree?path=/&depth=2'],
   ['查文件信息', 'GET /api/fs/info?path=/报告.pdf'],
   ['读文本内容', 'GET /api/fs/content?path=/笔记.md&offset=0&limit=50000'],
+  ['看一个文件有几块（markdown 按章节，其它文本按行）', 'GET /api/fs/units?path=/笔记.md'],
+  ['读其中一块', 'GET /api/fs/unit?path=/笔记.md&id=2'],
   ['预览文档（PDF/Word/Excel/PPT 抽正文）', 'GET /api/fs/preview?path=/报告.docx'],
   ['下载文件', 'GET /api/fs/download?path=/报告.pdf'],
   ['打包下载整个目录', 'GET /api/fs/download-zip?path=/文档'],
@@ -49,6 +51,11 @@ const WRITE_OPS: [string, string][] = [
   ['移动或重命名', 'POST /api/fs/move {"src":"/a.pdf","dest":"/b/a.pdf"}'],
   ['复制', 'POST /api/fs/copy {"src":"/a.pdf","dest":"/b/a.pdf","overwrite":"never"}'],
   ['删除（默认进回收站）', 'POST /api/fs/delete {"path":"/a.pdf","permanent":false}'],
+  ['整份改写一个文本文件', 'PUT /api/fs/content?path=/笔记.md {"text":"…"}'],
+  ['改一段文本（offset/length 按字符计）', 'PATCH /api/fs/content?path=/笔记.md&offset=0&length=5 {"text":"…"}'],
+  ['在文件末尾追加', 'POST /api/fs/content/append?path=/笔记.md {"text":"…"}'],
+  ['改其中一块（markdown 的一节）', 'PUT /api/fs/unit?path=/笔记.md&id=2 {"text":"…"}'],
+  ['在某一块末尾追加', 'POST /api/fs/unit?path=/笔记.md&id=2 {"text":"…"}'],
 ];
 
 const ADMIN_OPS: [string, string][] = [
@@ -59,6 +66,16 @@ const ADMIN_OPS: [string, string][] = [
 ];
 
 const ADDRESS_KEY = 'sfm.quickConnect.address';
+
+/**
+ * What stands in for the key when there is not one yet.
+ *
+ * The instructions are worth reading before there is a key: a caller
+ * that has to sign in first to find out what the server can do is a
+ * caller that gives up. So the key is a placeholder and everything
+ * else is real.
+ */
+const KEY_PLACEHOLDER = '<你的密钥>';
 
 function normalizeAddress(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
@@ -117,7 +134,7 @@ function buildBlock(address: string, token: string, scope: Scope): string {
     scope === 'read'
       ? '只读。可以浏览、读取、预览、下载、搜索；不能上传、改名、删除。'
       : scope === 'write'
-        ? '读写。在只读之上增加上传、新建文件夹、移动、复制、删除。'
+        ? '读写。在只读之上增加上传、新建文件夹、移动、复制、删除、改文本。'
         : '管理员。在读写之上还能管用户、共享链接、服务设置和 AI 服务。';
 
   const writeExample =
@@ -136,6 +153,22 @@ function buildBlock(address: string, token: string, scope: Scope): string {
       -H "Authorization: Bearer ${token}" \\
       -H 'Content-Type: application/json' \\
       -d '{"path":"/","name":"新目录"}'
+
+改一个 markdown 文件里的某一节（先看有几节，再改其中一节）：
+
+    curl -H "Authorization: Bearer ${token}" "${address}/api/fs/units?path=/笔记.md"
+
+    curl -X PUT "${address}/api/fs/unit?path=/笔记.md&id=2" \\
+      -H "Authorization: Bearer ${token}" \\
+      -H 'Content-Type: application/json' \\
+      -d '{"text":"新的正文"}'
+
+  改文本的时候带上读到的 hash（上面接口返回的 hash 字段），这样别人在你之前改过
+  同一个文件时会被拒绝，而不是把人家的修改盖掉：
+
+    -d '{"text":"新的正文","if_match":"上一步读到的 hash"}'
+
+  不带 hash 也可以写，只是那样就变成了"谁最后写谁赢"。
 `;
 
   const adminNote =
@@ -194,6 +227,14 @@ ${table}
   注意两点：参数放在 URL 上，不放在 body 里（放 body 会被忽略，搜出来永远是空的）；
   这个搜索走的是服务器的内容索引，**服务器没建过索引就搜不到东西**。
 ${writeExample}
+## 改文本的规矩
+
+- **偏移量按字符数，不是字节**。一个汉字算一个字。
+- **只能改文本文件**。图片、PDF、Word 那些只能整份取整份存。
+- **写入的文件必须是 UTF-8**，不是的话服务器会拒绝（400）。
+- **改之前先读**，把读到的 hash 带上。有人在你之前改过同一个文件时，
+  服务器会返回 409 并且不写任何东西 —— 这时候重新读一遍再来。
+
 ## 这个密钥的权限
 
 ${scopeLine}
@@ -241,8 +282,11 @@ export function QuickConnectPage() {
   }, [address]);
 
   const cleanAddress = normalizeAddress(address);
+  // The instructions are shown whether there is a key or not: the key
+  // is a placeholder and everything else is real. Somebody who has not
+  // signed a key yet still needs to know what the server can do.
   const block = useMemo(
-    () => (secret && cleanAddress ? buildBlock(cleanAddress, secret.value, scope) : ''),
+    () => (cleanAddress ? buildBlock(cleanAddress, secret?.value ?? KEY_PLACEHOLDER, scope) : ''),
     [cleanAddress, secret, scope],
   );
 
@@ -475,8 +519,20 @@ export function QuickConnectPage() {
             {block ? (
               <>
                 <p className="text-xs text-slate-400 mb-2">
-                  整段复制，粘给要接入的 Agent（ZCode、opencode 或别的会调 HTTP 的东西）。
-                  它能自己看懂了，不用再去翻接口文档。
+                  {secret ? (
+                    <>
+                      整段复制，粘给要接入的 Agent（ZCode、opencode 或别的会调 HTTP 的东西）。
+                      它能自己看懂了，不用再去翻接口文档。
+                    </>
+                  ) : (
+                    <>
+                      还没有密钥，下面说明里的密钥是占位符
+                      <code className="mx-1 px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono">
+                        {KEY_PLACEHOLDER}
+                      </code>
+                      —— 其余内容都是真的。填了密钥（或签发一个）就会换成真密钥。
+                    </>
+                  )}
                 </p>
                 <pre className="text-[11px] leading-relaxed font-mono bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-x-auto max-h-[420px] overflow-y-auto whitespace-pre-wrap break-all text-slate-700">
                   {block}
@@ -484,7 +540,7 @@ export function QuickConnectPage() {
               </>
             ) : (
               <p className="text-xs text-slate-400">
-                先在上面填好地址、拿到密钥，这里就会生成一段可以直接粘给别人的说明。
+                先在上面填好地址，这里就会生成一段可以直接粘给别人的说明。
               </p>
             )}
           </Card>
