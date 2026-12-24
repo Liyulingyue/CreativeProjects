@@ -267,8 +267,16 @@ pub fn run(argv: &[String]) -> Result<()> {
                 println!("改单元 {} 的可写目录", unit);
                 update_unit_paths(unit, &storage, &manager, Some(&new_root))?;
             }
+            // The directory is made here, and given to the user the
+            // service runs as.  The service would make it too, but
+            // then it would belong to whoever ran this command, and
+            // the service could not write into its own backup.
+            if !to.exists() {
+                println!("建 {}", to.display());
+                fs::create_dir_all(&to)?;
+            }
             if let Some(user) = unit_user(unit) {
-                println!("把 {} 交给 {}", new_root.display(), user);
+                println!("把 {} 交给 {}", to.display(), user);
                 set_owner_to(&new_root, &user)?;
                 set_owner_to(&to, &user)?;
             }
