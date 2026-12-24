@@ -45,21 +45,24 @@ const LISTS = [
   {
     mode: 'write',
     title: '可见目录',
-    hint: '这把 key 看得见、也改得动的地方',
+    keyHint: '这把 key 看得见、也改得动的地方',
+    allHint: '每把 key 都看得见、也改得动',
     example: '/合同',
     tone: 'text-emerald-700 bg-emerald-50 border-emerald-200',
   },
   {
     mode: 'read',
     title: '只读目录',
-    hint: '看得见，但不能改',
+    keyHint: '看得见，但不能改',
+    allHint: '每把 key 都看得见，但不能改',
     example: '/合同/2026',
     tone: 'text-amber-700 bg-amber-50 border-amber-200',
   },
   {
     mode: 'none',
     title: '不可见目录',
-    hint: '连目录都列不出来，直接访问返回 403',
+    keyHint: '连目录都列不出来，直接访问返回 403',
+    allHint: '每把 key 都看不见，连目录都列不出来',
     example: '/私密',
     tone: 'text-slate-600 bg-slate-100 border-slate-200',
   },
@@ -212,7 +215,7 @@ function GlobalRules({
           <PathList
             key={list.mode}
             title={list.title}
-            hint={list.hint}
+            hint={list.allHint}
             placeholder={`所有 key 都算，如 ${list.example}`}
             tone={list.tone}
             paths={rules.filter(rule => rule.mode === list.mode)}
@@ -358,7 +361,7 @@ function AclEditor({
           <PathList
             key={list.mode}
             title={list.title}
-            hint={list.hint}
+            hint={list.keyHint}
             placeholder={`这把 key 的${list.title}，如 ${list.example}`}
             tone={list.tone}
             paths={rules.filter(rule => rule.mode === list.mode)}
