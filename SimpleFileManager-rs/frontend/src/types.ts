@@ -182,6 +182,10 @@ export interface AppSettings {
   cold_backup_enabled: boolean;
   /** 两次冷备之间隔多少天。0 = 只在有人点的时候才做。 */
   cold_backup_interval_days: number;
+  /** 这次冷备要不要备网盘的文件（用户存的东西，含回收站和旧版本）。 */
+  cold_backup_data: boolean;
+  /** 这次冷备要不要备管理数据（账号、设置、索引）。 */
+  cold_backup_manager: boolean;
 }
 
 /** What one cold backup did. */

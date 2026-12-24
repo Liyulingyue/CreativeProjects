@@ -78,6 +78,9 @@ struct Marker {
     version: u32,
     created_at: i64,
     sources: Vec<String>,
+    /// What the last run copied: "netdisk", "manager", or both.
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 /// One thing that is copied, and where it lands.
@@ -88,6 +91,40 @@ struct Source {
     from: PathBuf,
     /// Where they go.
     to: PathBuf,
+}
+
+/// What this cold backup copies.
+///
+/// The netdisk files and the service's own bookkeeping are two
+/// different things, and one of them is often enough: a hundred
+/// gigabytes of files every month, or a few megabytes of accounts and
+/// settings.
+fn build_plan(
+    target: &Path,
+    storage_root: &Path,
+    data_dir: &Path,
+    want_data: bool,
+    want_manager: bool,
+) -> Result<Vec<Source>, String> {
+    if !want_data && !want_manager {
+        return Err("两样都没选，这一次冷备什么也不做".into());
+    }
+    let mut plan: Vec<Source> = Vec::new();
+    if want_data {
+        plan.push(Source {
+            label: "网盘文件",
+            from: storage_root.to_path_buf(),
+            to: target.join("netdisk"),
+        });
+    }
+    if want_manager {
+        plan.push(Source {
+            label: "管理数据",
+            from: data_dir.to_path_buf(),
+            to: target.join("manager"),
+        });
+    }
+    Ok(plan)
 }
 
 /// The mirror of one tree.
@@ -585,14 +622,30 @@ pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
 
     check_layout(&target_real, &sources)?;
 
+    // What this run copies.
+    let settings = state.settings.get();
+    let want_data = settings.cold_backup_data;
+    let want_manager = settings.cold_backup_manager;
+    let plan = build_plan(
+        &target,
+        &state.cfg.storage_root,
+        &state.cfg.data_dir,
+        want_data,
+        want_manager,
+    )?;
+
     // The marker says that this directory belongs to the cold backup.
     // A target that has a marker of another version is not touched.
     let marker_path = target.join(MARKER);
     let mut known_target = false;
+    let mut created_at = now_secs();
     if marker_path.exists() {
         let text = std::fs::read_to_string(&marker_path).unwrap_or_default();
         match serde_json::from_str::<Marker>(&text) {
-            Ok(marker) if marker.version == MARKER_VERSION => known_target = true,
+            Ok(marker) if marker.version == MARKER_VERSION => {
+                known_target = true;
+                created_at = marker.created_at;
+            }
             Ok(marker) => {
                 return Err(format!(
                     "目标目录里的冷备是版本 {} 写的，这个服务只认版本 {}：先把它删掉，或者换个目录",
@@ -605,33 +658,10 @@ pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
                 )
             }
         }
-    } else {
-        let marker = Marker {
-            version: MARKER_VERSION,
-            created_at: now_secs(),
-            sources: sources
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect(),
-        };
-        let text = serde_json::to_string_pretty(&marker).unwrap_or_default();
-        if let Err(e) = std::fs::write(&marker_path, text) {
-            return Err(format!("写不了 {}：{e}", marker_path.display()));
-        }
     }
-
-    let plan = vec![
-        Source {
-            label: "网盘文件",
-            from: state.cfg.storage_root.clone(),
-            to: target.join("netdisk"),
-        },
-        Source {
-            label: "管理数据",
-            from: state.cfg.data_dir.clone(),
-            to: target.join("manager"),
-        },
-    ];
+    // The marker is written at the end, when the copy is done: it
+    // says what the target holds, and a copy that was stopped halfway
+    // does not hold what it claims.
 
     // The databases are snapshotted, not copied, so the walk leaves
     // them alone.
@@ -657,23 +687,44 @@ pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
 
     // The databases are written after the tree, so that a snapshot is
     // never half-written and never deleted by the mirror.
-    let manager_dst = target.join("manager");
-    for db in [
-        state.cfg.app_db(),
-        state.cfg.search_db(),
-        state.cfg.index_db(),
-    ] {
-        let Some(name) = db.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let dst = manager_dst.join(name);
-        match snapshot_db(&db, &dst) {
-            Ok(bytes) => {
-                mirror.report.copied += 1;
-                mirror.report.copied_bytes += bytes;
+    if want_manager {
+        let manager_dst = target.join("manager");
+        for db in [
+            state.cfg.app_db(),
+            state.cfg.search_db(),
+            state.cfg.index_db(),
+        ] {
+            let Some(name) = db.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let dst = manager_dst.join(name);
+            match snapshot_db(&db, &dst) {
+                Ok(bytes) => {
+                    mirror.report.copied += 1;
+                    mirror.report.copied_bytes += bytes;
+                }
+                Err(e) => mirror.note_error(e),
             }
-            Err(e) => mirror.note_error(e),
         }
+    }
+
+    // The marker says what the target holds: a target with the netdisk
+    // files but not the bookkeeping has to be recognizable as such.
+    let marker = Marker {
+        version: MARKER_VERSION,
+        created_at,
+        sources: sources
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        parts: plan
+            .iter()
+            .map(|s| s.to.file_name().unwrap_or_default().to_string_lossy().to_string())
+            .collect(),
+    };
+    let text = serde_json::to_string_pretty(&marker).unwrap_or_default();
+    if let Err(e) = std::fs::write(&marker_path, text) {
+        mirror.note_error(format!("写不了 {}：{e}", marker_path.display()));
     }
 
     let mut report = mirror.report;
@@ -1006,6 +1057,57 @@ mod tests {
         fs::create_dir_all(&src).unwrap();
         let sources = vec![src.clone()];
         assert!(check_layout(&target, &sources).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_what_was_asked_for_is_copied() {
+        let target = PathBuf::from("/srv/sdb/backup");
+        let storage = PathBuf::from("/srv/sda/netdisk");
+        let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
+
+        let both = build_plan(&target, &storage, &manager, true, true).unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].to, target.join("netdisk"));
+        assert_eq!(both[1].to, target.join("manager"));
+
+        let data_only = build_plan(&target, &storage, &manager, true, false).unwrap();
+        assert_eq!(data_only.len(), 1);
+        assert_eq!(data_only[0].label, "网盘文件");
+
+        let manager_only = build_plan(&target, &storage, &manager, false, true).unwrap();
+        assert_eq!(manager_only.len(), 1);
+        assert_eq!(manager_only[0].label, "管理数据");
+
+        assert!(build_plan(&target, &storage, &manager, false, false).is_err());
+    }
+
+    #[test]
+    fn a_mirror_only_touches_its_own_half_of_the_target() {
+        let dir = scratch("halves");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("a.txt"), "a");
+        // The other half of the target is there, and it is not this
+        // source's business.
+        write(&dst.join("manager").join("keep.db"), "keep");
+
+        let cancel = AtomicBool::new(false);
+        let state = crate::backup::BackupState::load(&dir.join("state"));
+        let mut mirror = Mirror::new(&state, &cancel);
+        mirror.run(
+            &Source {
+                label: "网盘文件",
+                from: src.clone(),
+                to: dst.join("netdisk"),
+            },
+            &|_| false,
+            true,
+        );
+
+        assert!(dst.join("netdisk").join("a.txt").exists());
+        assert!(dst.join("manager").join("keep.db").exists());
+        assert_eq!(mirror.report.deleted, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

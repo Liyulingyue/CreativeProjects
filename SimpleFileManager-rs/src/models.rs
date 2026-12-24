@@ -337,6 +337,17 @@ pub struct Settings {
     /// Zero means the cold backup only happens when somebody asks
     /// for it.
     pub cold_backup_interval_days: u64,
+    /// Whether the cold backup copies the netdisk files.
+    ///
+    /// The files the users put in, and with them the trash and the
+    /// old versions -- those live inside the storage root.
+    pub cold_backup_data: bool,
+    /// Whether the cold backup copies the service's own bookkeeping.
+    ///
+    /// The accounts, the settings, the index.  Small, but it is the
+    /// part that says what the netdisk is: without it a restored
+    /// netdisk has no users.
+    pub cold_backup_manager: bool,
 }
 
 impl Default for Settings {
@@ -364,6 +375,8 @@ impl Default for Settings {
             cold_backup_path: String::new(),
             cold_backup_enabled: false,
             cold_backup_interval_days: 30,
+            cold_backup_data: true,
+            cold_backup_manager: true,
             key_sandbox_enabled: false,
         }
     }

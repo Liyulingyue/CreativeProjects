@@ -122,6 +122,27 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
             label="自动冷备"
             hint="按间隔自己跑一次"
           />
+
+          <div className="space-y-2">
+            <div className="text-sm font-medium text-slate-700">备什么</div>
+            <Toggle
+              checked={settings.cold_backup_data ?? true}
+              onChange={() => set({ cold_backup_data: !(settings.cold_backup_data ?? true) })}
+              label="网盘文件"
+              hint="用户存的东西，包括回收站和旧版本——它们就在网盘目录里面"
+            />
+            <Toggle
+              checked={settings.cold_backup_manager ?? true}
+              onChange={() => set({ cold_backup_manager: !(settings.cold_backup_manager ?? true) })}
+              label="管理数据"
+              hint="账号、设置、索引。只有几兆，但少了它，备回来的网盘没有用户"
+            />
+            {!(settings.cold_backup_data ?? true) && !(settings.cold_backup_manager ?? true) && (
+              <p className="text-xs text-amber-600">
+                两样都没选，这一次冷备什么也不做。
+              </p>
+            )}
+          </div>
           <Field label="间隔天数" hint="0 = 只在有人点「立即冷备」的时候才做">
             <input
               type="number"
@@ -161,7 +182,10 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
               ) : null}
               <button
                 onClick={start}
-                disabled={isBusy || !status?.configured || unsaved}
+                disabled={
+                  isBusy || !status?.configured || unsaved
+                  || (!(settings.cold_backup_data ?? true) && !(settings.cold_backup_manager ?? true))
+                }
                 className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors"
               >
                 {status?.running ? '正在做...' : '立即冷备'}
@@ -224,6 +248,7 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
         <ul className="text-xs text-slate-500 leading-relaxed list-disc pl-4 space-y-1">
           <li>网盘文件：用户存的东西，包括回收站和旧版本——它们就在网盘目录里面，跟着一起走。</li>
           <li>管理数据：账号、设置、索引这些。数据库不是直接拷的，是用 SQLite 自己的备份接口拍一张快照，拷出来的库一定是好的。</li>
+          <li>上面两样可以分开备：只想备文件的时候，几兆的管理数据也可以不备。</li>
           <li>只复制改过的文件：大小和时间都对得上的文件不动，所以第二次冷备很快。</li>
           <li>源里删掉的文件，目标里也会删掉——两边始终一样。删的范围只限这两个目录里面，源没读完的时候一个都不删。</li>
         </ul>
