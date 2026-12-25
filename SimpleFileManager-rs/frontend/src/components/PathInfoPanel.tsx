@@ -127,7 +127,10 @@ export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => 
                       <Row label="备份之后改过" value={`${backup.changed_since_backup} 个文件`} />
                     )}
                     {backup.missing_in_backup > 0 && (
-                      <Row label="还没备份" value={`${backup.missing_in_backup} 个文件`} />
+                      <Row
+                        label="还没备份"
+                        value={`${backup.truncated ? '至少 ' : ''}${backup.missing_in_backup} 个文件`}
+                      />
                     )}
                     {backup.only_in_backup > 0 && (
                       <Row label="备份之后删了" value={`${backup.only_in_backup} 个文件（那边还留着）`} />
@@ -222,7 +225,9 @@ function backupWord(backup: BackupPathStatus): string {
     return '冷备盘上有这个地方，而且和现在一模一样。';
   }
   const parts: string[] = [];
-  if (backup.missing_in_backup > 0) parts.push(`${backup.missing_in_backup} 个文件还没进去`);
+  if (backup.missing_in_backup > 0) {
+    parts.push(`${backup.truncated ? '至少 ' : ''}${backup.missing_in_backup} 个文件还没进去`);
+  }
   if (backup.changed_since_backup > 0) parts.push(`${backup.changed_since_backup} 个文件备份之后被改过`);
   if (backup.only_in_backup > 0) parts.push(`${backup.only_in_backup} 个文件备份之后被删了（那边还留着）`);
   return `冷备盘上有这个地方，但和现在不完全一样：${parts.join('，')}。`;
