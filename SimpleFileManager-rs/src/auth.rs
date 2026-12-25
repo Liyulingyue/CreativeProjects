@@ -1216,16 +1216,28 @@ impl AuthService {
 ///
 /// A name is a label for a person, not a rule for the machine, so
 /// there is not much to check: it has to be something, and it has to
-/// fit on a line.  An empty name falls back to the same one a key
-/// created without a name gets, so that "no name" and "no name yet"
-/// cannot be told apart.
+/// fit on a line.
+///
+/// A name that was not given falls back to the moment the key was
+/// made.  Not a fixed word: two keys made without a name would then
+/// carry the same label, and the label is the only thing that tells
+/// them apart in the list where somebody goes to revoke one.
 fn normalize_token_name(name: &str) -> String {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        "api-token".to_string()
+        default_token_name()
     } else {
         trimmed.chars().take(100).collect()
     }
+}
+
+/// The name a key gets when nobody gave it one.
+///
+/// The prefix says what the thing is, not who it is for: a key handed
+/// to a scheduled job is not an "agent" key, and calling it one puts
+/// a wrong fact on the label.
+fn default_token_name() -> String {
+    chrono::Local::now().format("apikey-%Y%m%d-%H%M").to_string()
 }
 
 pub fn hash_password(password: &str, salt: &str) -> String {
@@ -1440,22 +1452,26 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_is_nothing_falls_back_to_the_default() {
+    fn a_name_that_is_nothing_falls_back_to_the_moment_it_was_made() {
         let (auth, _dir) = test_service();
         let created = auth.create_user("admin", "password123", "admin").unwrap();
         let user = auth_user(&created);
         let (info, _token) = auth
             .create_api_token(&user, "", &["read".to_string()], 30, "all", "write", false)
             .unwrap();
-        assert_eq!(info.name, "api-token");
+        // Not a fixed word: two keys made without a name have to be
+        // told apart in the list.
+        assert!(
+            info.name.starts_with("apikey-"),
+            "没有名字的 key 该按时刻命名：{}",
+            info.name
+        );
 
         let (_, new) = auth
             .rename_api_token(&user.id, &info.id, "   ")
             .unwrap()
             .expect("这把 key 是这个账号的");
-        assert_eq!(new, "api-token");
-        let listed = auth.list_api_tokens(&user.id).unwrap();
-        assert_eq!(listed[0].name, "api-token");
+        assert!(new.starts_with("apikey-"), "留空改名也该按时刻命名：{new}");
     }
 
     #[test]

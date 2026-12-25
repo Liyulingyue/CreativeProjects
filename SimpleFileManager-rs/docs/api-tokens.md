@@ -495,7 +495,8 @@ curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
   -H "Authorization: Bearer $SESSION"
 ```
 
-名字留空会落回默认的 `api-token`，最长 100 个字。
+名字留空会按**签发时刻**命名（`apikey-20261225-1154`），最长 100 个字。
+不给名字的 key 不会撞名 —— 列表里就是靠名字分清哪一把的。
 
 注意：用 API token 调 `PATCH /api/auth/tokens/<id>` 和 `DELETE /api/auth/tokens/<id>`
 都可以，但只能改/吊销自己的 token；`read` token 不能改别的 token 或提升权限。

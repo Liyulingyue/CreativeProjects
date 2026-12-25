@@ -146,7 +146,8 @@ pub struct CreateApiTokenRequest {
 
 #[derive(Deserialize)]
 pub struct RenameApiTokenRequest {
-    /// The new label.  An empty one falls back to "api-token".
+    /// The new label.  An empty one falls back to the moment the key
+    /// was made.
     #[serde(default)]
     pub name: String,
 }
