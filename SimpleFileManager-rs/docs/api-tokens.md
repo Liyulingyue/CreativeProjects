@@ -40,7 +40,8 @@ SESSION=$(curl -s -X POST "$SFM_SERVER/api/auth/login" \
 ## 2. 创建 API token
 
 **在页面上签发**：设置 → 安全 → 「API Token（给脚本用）」→ 签发新 token，选好权限和有效期，
-创建后明文只显示一次，复制走即可。
+默认「单次可见」：创建后明文只显示一次，复制走即可（想要以后还能查看，
+把「明文可见性」选成「多次可见」，见第 5 节）。
 
 **用接口签发**：
 
@@ -492,7 +493,16 @@ curl -X PATCH "$SFM_SERVER/api/auth/tokens/<id>" \
 
 # 换一把新密钥。名字、权限、可见目录、有效期全都保留，只换密钥本身，
 # 旧的立刻失效。副本弄丢了用这个，不用重新配一遍规则。
+# 可选 body：{"revealable": true} 让新密钥「多次可见」，false 改回「单次可见」。
 curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/rotate" \
+  -H "Authorization: Bearer $SESSION"
+
+# 再看一眼「多次可见」密钥的明文（「单次可见」的 key 会得到 409）。
+curl -H "Authorization: Bearer $SESSION" "$SFM_SERVER/api/auth/tokens/<id>/secret"
+
+# 把一把「多次可见」的 key 改回「单次可见」：丢掉留存的明文，
+# 密钥本身不变（还在用它的人不受影响），只是以后不能再查看。
+curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/hide" \
   -H "Authorization: Bearer $SESSION"
 
 # 吊销
@@ -503,10 +513,33 @@ curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
 名字留空会按**签发时刻**命名（`apikey-20261225-1154`），最长 100 个字。
 不给名字的 key 不会撞名 —— 列表里就是靠名字分清哪一把的。
 
-**密钥的明文只显示一次**，服务器只留 SHA-256 哈希，给不出来。
-但这不等于「弄丢了就没了」：对这把 key 执行 `rotate` 就能拿到一把新的，
+## 密钥明文可见性：单次可见 / 多次可见
+
+密钥的**校验始终走 SHA-256 哈希**，两种模式没有区别。区别只在**明文本身**：
+
+| 模式 | 服务器存什么 | 之后还能看吗 |
+|---|---|---|
+| `单次可见`（默认） | 只存哈希 | 不能。明文只在签发（或换密钥）的响应里出现一次 |
+| `多次可见` | 哈希 + 明文 | 能。列表里随时可以「查看密钥」 |
+
+签发时用 `revealable` 选择：
+
+```bash
+# 多次可见：明文存在服务器上，以后随时能再看
+curl -s -X POST "$SFM_SERVER/api/auth/tokens" \
+  -H "Authorization: Bearer $SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"饮食健康管理","scopes":["read"],"expires_days":90,"revealable":true}'
+```
+
+代价要说清楚：**「多次可见」意味着明文写在管理目录的数据库里**，跟着冷备份一起走。
+如果那台机器的库文件被人读到，这些 key 就等于被读到；「单次可见」的不会。
+所以默认是单次可见，什么时候需要反复查看再开。
+
+「单次可见」不等于「弄丢了就没了」：对这把 key 执行 `rotate` 就能拿到一把新的，
 名字和规则都还在。想换密钥的原因通常也正是这个 —— 怀疑旧的那把泄露了，
-换一把旧的立刻作废。
+换一把旧的立刻作废。想从「单次可见」改成「多次可见」，同样要 `rotate`
+（旧的明文是哈希，变不回字符串；换一把才会留下新的明文）。
 
 注意：用 API token 调 `PATCH /api/auth/tokens/<id>`、`POST /api/auth/tokens/<id>/rotate`
 和 `DELETE /api/auth/tokens/<id>` 都可以，但只能改/换/吊销自己的 token；
@@ -545,4 +578,5 @@ curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
 - 按最小权限发：只读脚本给 `read`，备份/上传脚本给 `write`
 - 定期轮换，离职/脚本下线时立即吊销
 - 通过公网访问时务必套 HTTPS 或 Cloudflare Tunnel / VPN；当前服务本身是 HTTP
-- 数据库只存 token 的 SHA-256，明文只在创建时返回一次
+- 默认「单次可见」：数据库只存 token 的 SHA-256，明文只在创建时返回一次；
+  「多次可见」的 key 会把明文一起存下来（见第 5 节）

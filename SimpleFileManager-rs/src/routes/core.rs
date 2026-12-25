@@ -142,6 +142,11 @@ pub struct CreateApiTokenRequest {
     /// may see.
     #[serde(default)]
     pub sandbox: bool,
+    /// Whether the plaintext is kept so the key can be viewed again
+    /// from the list.  Off by default: a key that only has a hash is a
+    /// key a copy of the database cannot leak.
+    #[serde(default)]
+    pub revealable: bool,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +182,7 @@ pub async fn api_tokens_create(
         &req.default_mode,
         &req.max_mode,
         req.sandbox,
+        req.revealable,
     )?;
     crate::audit::record(
         &state,
@@ -184,12 +190,13 @@ pub async fn api_tokens_create(
         "token.created",
         &info.id,
         &format!(
-            "名字：{}；权限：{}；默认可见：{}；密钥权限：{}；沙箱：{}",
+            "名字：{}；权限：{}；默认可见：{}；密钥权限：{}；沙箱：{}；明文：{}",
             info.name,
             info.scopes.join(","),
             info.default_mode,
             info.max_mode,
-            if info.sandbox { "开" } else { "关" }
+            if info.sandbox { "开" } else { "关" },
+            if info.revealable { "留存" } else { "不留" }
         ),
     );
     Ok(Json(json!({
@@ -200,10 +207,15 @@ pub async fn api_tokens_create(
         "default_mode": info.default_mode,
         "max_mode": info.max_mode,
         "sandbox": info.sandbox,
+        "revealable": info.revealable,
         "created_at": info.created_at,
         "expires_at": info.expires_at,
         "token": token,
-        "warning": "这个 token 只显示一次，请现在保存。",
+        "warning": if info.revealable {
+            "完整密钥已经保留，以后在列表里还能再看。"
+        } else {
+            "这个 token 只显示一次，请现在保存。"
+        },
     })))
 }
 
@@ -426,10 +438,15 @@ pub async fn api_tokens_list(
 /// only the secret changes, and the old one stops working at once.
 /// This is the way out of "the copy of the token is lost" without
 /// re-doing the whole setup of the key.
+///
+/// The body is optional: `{"revealable": true|false}` flips whether
+/// the new plaintext is kept for viewing again.  Left out, the key
+/// keeps the choice it was signed with.
 pub async fn api_token_rotate(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    body: Bytes,
 ) -> AppResult<Json<Value>> {
     // A key may rotate itself, and nothing else: the other keys of
     // the account it was issued from are not its to touch.
@@ -438,16 +455,92 @@ pub async fn api_token_rotate(
             return Err(AppError::Forbidden("这把 key 只能换自己的".into()));
         }
     }
-    let Some(token) = state.auth.rotate_api_token(&user.id, &id)? else {
+    #[derive(Deserialize, Default)]
+    struct RotateRequest {
+        #[serde(default)]
+        revealable: Option<bool>,
+    }
+    let req: RotateRequest = if body.is_empty() {
+        RotateRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| AppError::BadRequest("请求体不是 JSON".into()))?
+    };
+    let Some(token) = state.auth.rotate_api_token(&user.id, &id, req.revealable)? else {
         return Err(AppError::NotFound("找不到这个 token".into()));
     };
-    crate::audit::record(&state, &user, "token.rotated", &id, "");
+    let revealable = state
+        .auth
+        .reveal_api_token(&user.id, &id)
+        .map(|secret| matches!(secret, crate::auth::TokenSecret::Stored(_)))?;
+    crate::audit::record(
+        &state,
+        &user,
+        "token.rotated",
+        &id,
+        &format!("明文：{}", if revealable { "留存" } else { "不留" }),
+    );
     Ok(Json(json!({
         "success": true,
         "id": id,
         "token": token,
-        "warning": "旧密钥已经失效 —— 正在用它的脚本要换成这一把。",
+        "revealable": revealable,
+        "warning": if revealable {
+            "旧密钥已经失效 —— 正在用它的脚本要换成这一把。新的明文已经保留，以后还能再看。"
+        } else {
+            "旧密钥已经失效 —— 正在用它的脚本要换成这一把。"
+        },
     })))
+}
+
+/// Look at a key's plaintext again.
+///
+/// Only works for a key signed as "can be viewed again"; a "shown
+/// once" key has only its hash, and the answer says so.
+pub async fn api_token_secret(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    if let Some(token_id) = user.token_id.as_deref() {
+        if token_id != id {
+            return Err(AppError::Forbidden("这把 key 只能看自己的".into()));
+        }
+    }
+    match state.auth.reveal_api_token(&user.id, &id)? {
+        crate::auth::TokenSecret::NotFound => {
+            Err(AppError::NotFound("找不到这个 token".into()))
+        }
+        crate::auth::TokenSecret::ShowOnce => Err(AppError::Conflict(
+            "这把 key 签发时选了单次可见，服务器只留了哈希，给不出明文 —— 想再看到它，点「换一把」。"
+                .into(),
+        )),
+        crate::auth::TokenSecret::Stored(token) => Ok(Json(json!({
+            "id": id,
+            "token": token,
+        }))),
+    }
+}
+
+/// Stop keeping the plaintext.
+///
+/// The secret itself is not touched: the key keeps working exactly as
+/// it did; it just cannot be looked at from the list any more.
+pub async fn api_token_hide(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    if let Some(token_id) = user.token_id.as_deref() {
+        if token_id != id {
+            return Err(AppError::Forbidden("这把 key 只能改自己的".into()));
+        }
+    }
+    if !state.auth.hide_api_token(&user.id, &id)? {
+        return Err(AppError::NotFound("找不到这个 token".into()));
+    }
+    crate::audit::record(&state, &user, "token.hidden", &id, "不再留存明文");
+    Ok(Json(json!({"success": true, "id": id, "revealable": false})))
 }
 
 /// Rename a key.

@@ -312,6 +312,10 @@ pub struct ApiTokenInfo {
     pub rule_count: i64,
     /// Whether this key may run commands in the sandbox.
     pub sandbox: bool,
+    /// Whether the plaintext was kept, so the key can be viewed again
+    /// instead of only once.  A key signed "shown once" has this
+    /// false -- the server only has its hash and cannot show it.
+    pub revealable: bool,
     pub created_at: i64,
     pub expires_at: i64,
     pub last_used_at: Option<i64>,

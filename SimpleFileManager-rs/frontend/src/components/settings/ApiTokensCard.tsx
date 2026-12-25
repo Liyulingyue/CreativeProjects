@@ -4,8 +4,10 @@ import {
   deleteTokenAclRule,
   fetchGlobalAcl,
   fetchTokenAcl,
+  hideApiToken,
   listApiTokens,
   renameApiToken,
+  revealApiToken,
   revokeApiToken,
   rotateApiToken,
   setGlobalAclRule,
@@ -510,14 +512,17 @@ export function ApiTokensCard({
   // The ceiling of the new key: 可读 or 可读写.  A key that is born
   // read-only stays read-only.
   const [maxMode, setMaxMode] = useState('write');
+  // Whether the plaintext is kept so the key can be viewed again from
+  // the list.  Off by default: a key that only has a hash is a key a
+  // copy of the database cannot leak.
+  const [revealable, setRevealable] = useState(false);
   const [busy, setBusy] = useState(false);
-  // The plaintext exists only in this one response. It is shown here,
-  // once, and never asked for again -- but the key is not lost when
-  // the copy is: it can be given a new secret ("换一把"), which keeps
-  // its name and its rules. The id is kept alongside it so that
-  // revoking that token takes the secret off the screen too -- there
-  // is no point showing a token that no longer works.
-  const [fresh, setFresh] = useState<{ id: string; token: string; kind: 'created' | 'rotated' } | null>(null);
+  // The plaintext comes back once from the server, at creation or
+  // rotation; a key signed "多次可见" can also be asked for again
+  // later. The id is kept alongside it so that revoking that token
+  // takes the secret off the screen too -- there is no point showing
+  // a token that no longer works.
+  const [fresh, setFresh] = useState<{ id: string; token: string; kind: 'created' | 'rotated' | 'revealed' } | null>(null);
   // Which key has its rules open, and what they are.
   const [openId, setOpenId] = useState<string | null>(null);
   const [acl, setAcl] = useState<TokenAcl | null>(null);
@@ -575,11 +580,13 @@ export function ApiTokensCard({
         scopes,
         expires_days: expiresDays,
         max_mode: maxMode,
+        revealable,
       });
       setFresh({ id: created.id, token: created.token, kind: 'created' });
       setName('');
       setScopes(['read']);
       setMaxMode('write');
+      setRevealable(false);
       setShowCreate(false);
       await refresh();
     } catch (e) {
@@ -604,20 +611,57 @@ export function ApiTokensCard({
   // The way out of "the copy of the token is gone".  The key keeps
   // its name, its scopes and its visible directories; only the
   // secret changes, and the old one stops working at once.
-  const handleRotate = async (token: ApiTokenInfo) => {
-    if (
-      !window.confirm(
-        `给「${token.name}」换一把新密钥？\n\n` +
-          `名字、权限、可见目录都不变。旧的密钥立刻失效 —— 正在用它的脚本要换成新的。`,
-      )
-    ) return;
+  //
+  // A key signed "单次可见" can become "多次可见" this way and only
+  // this way: the old secret is a hash and cannot be turned back into
+  // a string, so a fresh secret is what makes it viewable again.
+  const handleRotate = async (token: ApiTokenInfo, revealAfter?: boolean) => {
+    const note =
+      revealAfter === true
+        ? `\n\n这次会把它设成「多次可见」：新密钥会保留，以后还能再看。`
+        : '';
+    const confirmText =
+      `给「${token.name}」换一把新密钥？\n\n` +
+      `名字、权限、可见目录都不变。旧的密钥立刻失效 —— 正在用它的脚本要换成新的。` +
+      note;
+    if (!window.confirm(confirmText)) return;
     try {
-      const rotated = await rotateApiToken(token.id);
+      const rotated = await rotateApiToken(token.id, revealAfter);
       setFresh({ id: rotated.id, token: rotated.token, kind: 'rotated' });
       toast('已换一把 —— 旧密钥已经失效', 'success');
       await refresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : '换密钥失败', 'error');
+    }
+  };
+
+  // Look at a key that was signed "多次可见".
+  const handleReveal = async (token: ApiTokenInfo) => {
+    try {
+      const secret = await revealApiToken(token.id);
+      setFresh({ id: secret.id, token: secret.token, kind: 'revealed' });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '查看密钥失败', 'error');
+    }
+  };
+
+  // Turn "多次可见" back into "单次可见".  The secret is untouched --
+  // the key keeps working exactly as before; only the stored copy is
+  // dropped.
+  const handleHide = async (token: ApiTokenInfo) => {
+    if (
+      !window.confirm(
+        `把「${token.name}」改成「单次可见」？\n\n` +
+          `密钥本身不变，正在用它的脚本照常工作；只是以后不能再从列表里查看它了。`,
+      )
+    ) return;
+    try {
+      await hideApiToken(token.id);
+      setFresh(prev => (prev && prev.id === token.id ? null : prev));
+      toast('以后不再留存明文，密钥本身没变', 'success');
+      await refresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '设为单次可见失败', 'error');
     }
   };
 
@@ -682,12 +726,18 @@ export function ApiTokensCard({
         {fresh && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
             <div className="text-xs font-medium text-amber-800 mb-1">
-              {fresh.kind === 'rotated' ? '这是新的密钥，旧的已经失效了。' : '这是新签发的密钥。'}
+              {fresh.kind === 'rotated'
+                ? '这是新的密钥，旧的已经失效了。'
+                : fresh.kind === 'revealed'
+                  ? '这就是这把 key 的完整密钥。'
+                  : '这是新签发的密钥。'}
             </div>
             <div className="text-xs text-amber-700 mb-2 leading-relaxed">
               {fresh.kind === 'rotated'
                 ? '正在用旧密钥的脚本要换成这一把，否则它们会开始收到 401。'
-                : '完整内容只显示这一次 —— 服务器只留哈希，给不出来。'}
+                : fresh.kind === 'revealed'
+                  ? '这把 key 签发时选了「多次可见」，明文存在服务器上，所以能再看一次。'
+                  : '完整内容只显示这一次 —— 签发时选了「单次可见」，服务器只留哈希，给不出来。'}
               副本弄丢了不要紧：在列表里点「换一把」，名字、权限、可见目录都保留，
               只是换一个密钥（旧的会立刻失效）。
             </div>
@@ -756,7 +806,26 @@ export function ApiTokensCard({
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 font-medium">已过期</span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">{token.prefix}…</div>
+                      <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5 flex items-center gap-1.5">
+                        <span>{token.prefix}…</span>
+                        {token.revealable ? (
+                          <>
+                            <button
+                              onClick={() => handleReveal(token)}
+                              className="font-sans not-italic text-indigo-600 hover:underline"
+                            >
+                              查看密钥
+                            </button>
+                            <span className="text-[10px] px-1 rounded bg-indigo-50 text-indigo-600">
+                              多次可见
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-[10px] px-1 rounded bg-slate-100 text-slate-500">
+                            单次可见
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
                         创建于 {formatDate(token.created_at)} · 过期于 {formatDate(token.expires_at)}
                         {token.last_used_at ? ` · 最近使用 ${formatDate(token.last_used_at)}` : ' · 还没用过'}
@@ -786,6 +855,23 @@ export function ApiTokensCard({
                         >
                           {isOpen ? '收起可见范围' : '可见范围'}
                           {token.rule_count > 0 && !isOpen ? `（${token.rule_count}）` : ''}
+                        </button>
+                      )}
+                      {token.revealable ? (
+                        <button
+                          onClick={() => handleHide(token)}
+                          title="以后不再保存明文：密钥本身不变，只是不能再从列表里查看"
+                          className="px-2 py-1 rounded text-xs text-slate-500 hover:bg-slate-50 transition-colors"
+                        >
+                          改为单次可见
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleRotate(token, true)}
+                          title="以后能再从列表里看到明文。要换一把新密钥（旧的立刻失效）"
+                          className="px-2 py-1 rounded text-xs text-slate-500 hover:bg-slate-50 transition-colors"
+                        >
+                          改为多次可见
                         </button>
                       )}
                       <button
@@ -885,6 +971,32 @@ export function ApiTokensCard({
                     {option.label}
                   </button>
                 ))}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 mb-1.5">明文可见性</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: false, label: '单次可见（默认）' },
+                  { id: true, label: '多次可见' },
+                ].map(option => (
+                  <button
+                    key={String(option.id)}
+                    onClick={() => setRevealable(option.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                      revealable === option.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[11px] text-slate-400 mt-1">
+                {revealable
+                  ? '明文会存在服务器上，随时能再从列表里查看。'
+                  : '只显示这一次：服务器只留哈希。副本丢了可以「换一把」，规则不用重配。'}
               </div>
             </div>
             <div className="flex items-center gap-2">

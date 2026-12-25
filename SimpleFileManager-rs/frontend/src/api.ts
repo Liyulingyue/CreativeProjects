@@ -721,6 +721,12 @@ export interface ApiTokenInfo {
    * is the key's own view.
    */
   sandbox: boolean;
+  /**
+   * Whether the plaintext was kept, so this key can be looked at again
+   * from the list.  A key signed "shown once" has false here and the
+   * server cannot show it -- only its hash was kept.
+   */
+  revealable: boolean;
   /** Unix seconds. */
   created_at: number;
   /** Unix seconds; 0 means it never expires. */
@@ -741,7 +747,7 @@ export async function listApiTokens(): Promise<ApiTokenInfo[]> {
   return Array.isArray(body?.tokens) ? body.tokens : [];
 }
 
-export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; max_mode?: string; sandbox?: boolean }): Promise<ApiTokenCreated> {
+export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; max_mode?: string; sandbox?: boolean; revealable?: boolean }): Promise<ApiTokenCreated> {
   const res = await authFetch(`${API_BASE}/auth/tokens`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -796,11 +802,41 @@ export async function renameApiToken(id: string, name: string): Promise<void> {
  * This is the way out of "the copy of the token is lost" without
  * re-doing the whole setup of the key -- the plaintext comes back
  * once, for the same reason it does when a key is created.
+ *
+ * `revealable` flips whether the new plaintext is kept for viewing
+ * again; left out, the key keeps the choice it was signed with.
  */
-export async function rotateApiToken(id: string): Promise<{ id: string; token: string; warning: string }> {
-  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/rotate`, { method: 'POST' });
+export async function rotateApiToken(id: string, revealable?: boolean): Promise<{ id: string; token: string; revealable: boolean; warning: string }> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/rotate`, {
+    method: 'POST',
+    headers: revealable === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: revealable === undefined ? undefined : JSON.stringify({ revealable }),
+  });
   if (!res.ok) throw await apiError(res, '换密钥失败');
   return res.json();
+}
+
+/**
+ * Look at a key's plaintext again.
+ *
+ * Only works for a key signed "多次可见"; a "单次可见" key has only
+ * its hash, and the server answers with that rather than a secret.
+ */
+export async function revealApiToken(id: string): Promise<{ id: string; token: string }> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/secret`);
+  if (!res.ok) throw await apiError(res, '查看密钥失败');
+  return res.json();
+}
+
+/**
+ * Stop keeping the plaintext of a key.
+ *
+ * The secret itself is not touched -- the key keeps working exactly
+ * as before; it just cannot be looked at from the list any more.
+ */
+export async function hideApiToken(id: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/hide`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, '设为单次可见失败');
 }
 
 /**

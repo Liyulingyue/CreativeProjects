@@ -373,6 +373,14 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
             // the rules below it say.  The keys that existed before
             // this column was added could do everything.
             ("api_tokens", "max_mode", "TEXT NOT NULL DEFAULT 'write'"),
+            // The key's plaintext for the keys signed as "can be
+            // viewed again".  NULL means it was signed as "shown
+            // once" and only the hash is kept.
+            //
+            // The hash is still what requests are checked against;
+            // this column is a convenience for the person reading the
+            // list, so "shown once" is a choice, not a limitation.
+            ("api_tokens", "token_plain", "TEXT"),
         ] {
             let cols: Vec<String> = {
                 let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;

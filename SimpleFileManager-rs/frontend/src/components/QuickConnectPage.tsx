@@ -317,6 +317,10 @@ export function QuickConnectPage() {
   // an hour apart do not end up wearing the same label.
   const [name, setName] = useState(() => defaultTokenName());
   const [expiresDays, setExpiresDays] = useState(90);
+  // Whether the plaintext is kept so the key can be viewed again later.
+  // Off by default: a key that only has a hash cannot be leaked from a
+  // copy of the database.
+  const [revealable, setRevealable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
   const [showPaste, setShowPaste] = useState(false);
@@ -362,10 +366,16 @@ export function QuickConnectPage() {
         name: name.trim() || defaultTokenName(),
         scopes: [scope],
         expires_days: expiresDays,
+        revealable,
       });
       setSecret({ value: created.token, origin: 'issued', name: created.name, expiresDays });
       setShowPaste(false);
-      toast('密钥已签发 —— 明文只显示这一次，复制走', 'success');
+      toast(
+        revealable
+          ? '密钥已签发 —— 之后还能在设置页查看'
+          : '密钥已签发 —— 明文只显示这一次，复制走',
+        'success',
+      );
     } catch (e) {
       toast(e instanceof Error ? e.message : '签发失败', 'error');
     } finally {
@@ -537,6 +547,21 @@ export function QuickConnectPage() {
                   </div>
                 </div>
               </div>
+
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={revealable}
+                  onChange={e => setRevealable(e.target.checked)}
+                />
+                <span className="text-[11px] text-slate-500 leading-relaxed">
+                  多次可见（明文留在服务器上，以后还能从设置页再看）
+                  <span className="block text-[10px] text-slate-400">
+                    默认单次可见：只留哈希。副本丢了点「换一把」就行，规则不用重配。
+                  </span>
+                </span>
+              </label>
 
               <div className="flex items-center gap-2">
                 <button

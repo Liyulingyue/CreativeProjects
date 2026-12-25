@@ -406,8 +406,18 @@ impl AuthService {
         Ok(out)
     }
 
-    /// Create a long-lived API token. The plaintext is returned once and
-    /// never stored; only its SHA-256 hash is kept.
+    /// Create a long-lived API token.
+    ///
+    /// The SHA-256 hash is what every request is checked against.  The
+    /// plaintext is handed back to the caller once either way; whether
+    /// it is *kept* is the caller's choice:
+    ///
+    /// - `revealable = false`: nothing but the hash is stored.  This is
+    ///   the safer default -- a copy of the database does not leak the
+    ///   keys.
+    /// - `revealable = true`: the plaintext is stored too, so the key
+    ///   can be looked at again later from the list.  The hash is still
+    ///   what verification uses.
     pub fn create_api_token(
         &self,
         user: &AuthUser,
@@ -417,6 +427,7 @@ impl AuthService {
         default_mode: &str,
         max_mode: &str,
         sandbox: bool,
+        revealable: bool,
     ) -> AppResult<(ApiTokenInfo, String)> {
         let scopes = self.normalize_scopes(user, scopes)?;
         // What the key sees where no rule says otherwise: "all" or
@@ -445,6 +456,7 @@ impl AuthService {
             created_at + expires_days.clamp(1, 3650) * 86400
         };
         let scopes_json = serde_json::to_string(&scopes).map_err(AppError::internal)?;
+        let plain = if revealable { Some(token.clone()) } else { None };
         let info = ApiTokenInfo {
             id: id.clone(),
             name: name.clone(),
@@ -454,6 +466,7 @@ impl AuthService {
             max_mode: max_mode.clone(),
             rule_count: 0,
             sandbox,
+            revealable,
             created_at,
             expires_at,
             last_used_at: None,
@@ -464,8 +477,8 @@ impl AuthService {
             conn.execute(
                 "INSERT INTO api_tokens
                  (id, user_id, username, name, prefix, token_hash, scopes, created_at, expires_at,
-                  default_mode, sandbox, max_mode)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                  default_mode, sandbox, max_mode, token_plain)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     id,
                     user_id,
@@ -478,7 +491,8 @@ impl AuthService {
                     expires_at,
                     default_mode,
                     sandbox,
-                    max_mode
+                    max_mode,
+                    plain
                 ],
             )?;
             Ok(())
@@ -498,32 +512,76 @@ impl AuthService {
     /// the whole set of directory rules, and the rules are the part
     /// nobody wants to redo.
     ///
-    /// The plaintext is returned once, for the same reason it is
-    /// returned once when the key is created: only its hash is kept.
-    /// The rule is the one that holds for revoking as well -- the key
-    /// belongs to the account that issued it, and to nobody else.
-    pub fn rotate_api_token(&self, user_id: &str, id: &str) -> AppResult<Option<String>> {
+    /// The plaintext is returned once: whether it is also *kept* is
+    /// the key's visibility setting, and it travels with the rotation
+    /// (or is set by `revealable`).  The rule is the one that holds
+    /// for revoking as well -- the key belongs to the account that
+    /// issued it, and to nobody else.
+    pub fn rotate_api_token(
+        &self,
+        user_id: &str,
+        id: &str,
+        revealable: Option<bool>,
+    ) -> AppResult<Option<String>> {
         let user_id = user_id.to_string();
         let id = id.to_string();
         let token = format!("sfm_{}", random_hex(32));
         let token_hash = sha256_hex(token.as_bytes());
         let prefix: String = token.chars().take(12).collect();
         self.db.call_sync(move |conn| {
-            let exists: Option<String> = conn
+            let was_revealable: Option<bool> = conn
                 .query_row(
-                    "SELECT id FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+                    "SELECT token_plain IS NOT NULL FROM api_tokens WHERE id = ?1 AND user_id = ?2",
                     rusqlite::params![id, user_id],
-                    |row| row.get(0),
+                    |row| row.get::<_, i64>(0).map(|v| v != 0),
                 )
                 .optional()?;
-            if exists.is_none() {
+            let Some(was_revealable) = was_revealable else {
                 return Ok(None);
-            }
+            };
+            let revealable = revealable.unwrap_or(was_revealable);
+            let plain: Option<&str> = if revealable { Some(token.as_str()) } else { None };
             conn.execute(
-                "UPDATE api_tokens SET token_hash = ?1, prefix = ?2 WHERE id = ?3 AND user_id = ?4",
-                rusqlite::params![token_hash, prefix, id, user_id],
+                "UPDATE api_tokens SET token_hash = ?1, prefix = ?2, token_plain = ?3
+                 WHERE id = ?4 AND user_id = ?5",
+                rusqlite::params![token_hash, prefix, plain, id, user_id],
             )?;
             Ok(Some(token))
+        })
+    }
+
+    /// What the list can show of a key: the plaintext when it was kept.
+    pub fn reveal_api_token(&self, user_id: &str, id: &str) -> AppResult<TokenSecret> {
+        let user_id = user_id.to_string();
+        let id = id.to_string();
+        self.db.call_sync(move |conn| {
+            let plain: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT token_plain FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+                    rusqlite::params![id, user_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?;
+            Ok(match plain {
+                None => TokenSecret::NotFound,
+                Some(None) => TokenSecret::ShowOnce,
+                Some(Some(value)) => TokenSecret::Stored(value),
+            })
+        })
+    }
+
+    /// Stop keeping the plaintext.  The secret itself is not touched:
+    /// a key that already works keeps working, it just can no longer
+    /// be looked at from the list.
+    pub fn hide_api_token(&self, user_id: &str, id: &str) -> AppResult<bool> {
+        let user_id = user_id.to_string();
+        let id = id.to_string();
+        self.db.call_sync(move |conn| {
+            let changed = conn.execute(
+                "UPDATE api_tokens SET token_plain = NULL WHERE id = ?1 AND user_id = ?2",
+                rusqlite::params![id, user_id],
+            )?;
+            Ok(changed > 0)
         })
     }
 
@@ -540,7 +598,8 @@ impl AuthService {
                         default_mode,
                         (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
                         sandbox, max_mode,
-                        user_id, username
+                        user_id, username,
+                        token_plain IS NOT NULL
                  FROM api_tokens ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -556,6 +615,7 @@ impl AuthService {
                             rule_count: row.get(8)?,
                             sandbox: row.get::<_, i64>(9)? != 0,
                             max_mode: row.get(10)?,
+                            revealable: row.get::<_, i64>(13)? != 0,
                             created_at: row.get(4)?,
                             expires_at: row.get(5)?,
                             last_used_at: row.get(6)?,
@@ -577,7 +637,8 @@ impl AuthService {
                 "SELECT id, name, prefix, scopes, created_at, expires_at, last_used_at,
                         default_mode,
                         (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
-                        sandbox, max_mode
+                        sandbox, max_mode,
+                        token_plain IS NOT NULL
                  FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -592,6 +653,7 @@ impl AuthService {
                         rule_count: row.get(8)?,
                         sandbox: row.get::<_, i64>(9)? != 0,
                         max_mode: row.get(10)?,
+                        revealable: row.get::<_, i64>(11)? != 0,
                         created_at: row.get(4)?,
                         expires_at: row.get(5)?,
                         last_used_at: row.get(6)?,
@@ -1253,6 +1315,19 @@ impl AuthService {
     }
 }
 
+/// What there is to show of a key's secret.
+///
+/// "shown once" is a choice made when the key was signed, not a
+/// failure: the server only ever had the hash for those.
+pub enum TokenSecret {
+    /// No such key on this account.
+    NotFound,
+    /// Signed as "shown once"; only the hash was kept.
+    ShowOnce,
+    /// Signed as "can be viewed again"; this is the plaintext.
+    Stored(String),
+}
+
 /// The name of a key, as it will be stored.
 ///
 /// A name is a label for a person, not a rule for the machine, so
@@ -1430,7 +1505,7 @@ mod tests {
         let created = auth.create_user("admin", "password123", "admin").unwrap();
         let user = auth_user(&created);
         let (info, token) = auth
-            .create_api_token(&user, "agent", &["read".to_string()], 30, "none", "write", true)
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "none", "write", true, false)
             .unwrap();
         assert!(info.sandbox);
 
@@ -1455,7 +1530,7 @@ mod tests {
         let created = auth.create_user("admin", "password123", "admin").unwrap();
         let user = auth_user(&created);
         let (info, _token) = auth
-            .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false)
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false, false)
             .unwrap();
 
         let (old, new) = auth
@@ -1481,7 +1556,7 @@ mod tests {
         let owner = auth_user(&first);
         let stranger = auth_user(&second);
         let (info, _token) = auth
-            .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false)
+            .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false, false)
             .unwrap();
 
         assert!(auth
@@ -1498,11 +1573,11 @@ mod tests {
         let created = auth.create_user("admin", "password123", "admin").unwrap();
         let user = auth_user(&created);
         let (info, old_token) = auth
-            .create_api_token(&user, "饮食健康管理", &["read".to_string()], 30, "none", "write", false)
+            .create_api_token(&user, "饮食健康管理", &["read".to_string()], 30, "none", "write", false, false)
             .unwrap();
 
         let new_token = auth
-            .rotate_api_token(&user.id, &info.id)
+            .rotate_api_token(&user.id, &info.id, None)
             .unwrap()
             .expect("这把 key 是这个账号的");
         assert_ne!(new_token, old_token);
@@ -1530,6 +1605,104 @@ mod tests {
     }
 
     #[test]
+    fn a_key_signed_to_be_viewed_again_can_be_looked_at_again() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, token) = auth
+            .create_api_token(&user, "饮食健康管理", &["read".to_string()], 30, "all", "write", false, true)
+            .unwrap();
+        assert!(info.revealable);
+
+        // The list says it can be viewed again...
+        let listed = auth.list_api_tokens(&user.id).unwrap();
+        assert!(listed[0].revealable);
+        // ...and it gives back exactly the plaintext that was shown at
+        // creation.
+        match auth.reveal_api_token(&user.id, &info.id).unwrap() {
+            TokenSecret::Stored(shown) => assert_eq!(shown, token),
+            _ => panic!("应该能拿回明文"),
+        }
+        // The hash is still what the key is checked against, so the
+        // stored copy does not change how a request is authenticated.
+        assert!(auth.user_for_api_token(&token).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_shown_once_key_has_no_plaintext_to_show() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, _token) = auth
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false, false)
+            .unwrap();
+        assert!(!info.revealable);
+        assert!(!auth.list_api_tokens(&user.id).unwrap()[0].revealable);
+        assert!(matches!(
+            auth.reveal_api_token(&user.id, &info.id).unwrap(),
+            TokenSecret::ShowOnce
+        ));
+        // Somebody else's key is not even found.
+        let other = auth.create_user("other", "password123", "admin").unwrap();
+        let stranger = auth_user(&other);
+        assert!(matches!(
+            auth.reveal_api_token(&stranger.id, &info.id).unwrap(),
+            TokenSecret::NotFound
+        ));
+    }
+
+    #[test]
+    fn hiding_the_plaintext_leaves_the_secret_working() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, token) = auth
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false, true)
+            .unwrap();
+        assert!(auth.hide_api_token(&user.id, &info.id).unwrap());
+        assert!(matches!(
+            auth.reveal_api_token(&user.id, &info.id).unwrap(),
+            TokenSecret::ShowOnce
+        ));
+        // The key itself was not touched: same secret, still valid.
+        assert!(auth.user_for_api_token(&token).unwrap().is_some());
+    }
+
+    #[test]
+    fn rotating_can_change_whether_the_plaintext_is_kept() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        // Signed shown-once, then rotated into viewable.
+        let (info, _token) = auth
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false, false)
+            .unwrap();
+        let new_token = auth
+            .rotate_api_token(&user.id, &info.id, Some(true))
+            .unwrap()
+            .expect("这把 key 是这个账号的");
+        match auth.reveal_api_token(&user.id, &info.id).unwrap() {
+            TokenSecret::Stored(shown) => assert_eq!(shown, new_token),
+            _ => panic!("旋转后应该能查看"),
+        }
+        // A rotation that does not mention the choice keeps it.
+        let again = auth
+            .rotate_api_token(&user.id, &info.id, None)
+            .unwrap()
+            .unwrap();
+        match auth.reveal_api_token(&user.id, &info.id).unwrap() {
+            TokenSecret::Stored(shown) => assert_eq!(shown, again),
+            _ => panic!("旋转应该保留「多次可见」"),
+        }
+        // And it can go back to shown-once.
+        auth.rotate_api_token(&user.id, &info.id, Some(false)).unwrap();
+        assert!(matches!(
+            auth.reveal_api_token(&user.id, &info.id).unwrap(),
+            TokenSecret::ShowOnce
+        ));
+    }
+
+    #[test]
     fn a_key_of_another_account_cannot_be_rotated() {
         let (auth, _dir) = test_service();
         let first = auth.create_user("one", "password123", "admin").unwrap();
@@ -1537,11 +1710,11 @@ mod tests {
         let owner = auth_user(&first);
         let stranger = auth_user(&second);
         let (info, _token) = auth
-            .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false)
+            .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false, false)
             .unwrap();
 
         assert!(auth
-            .rotate_api_token(&stranger.id, &info.id)
+            .rotate_api_token(&stranger.id, &info.id, None)
             .unwrap()
             .is_none());
     }
@@ -1552,7 +1725,7 @@ mod tests {
         let created = auth.create_user("admin", "password123", "admin").unwrap();
         let user = auth_user(&created);
         let (info, _token) = auth
-            .create_api_token(&user, "", &["read".to_string()], 30, "all", "write", false)
+            .create_api_token(&user, "", &["read".to_string()], 30, "all", "write", false, false)
             .unwrap();
         // Not a fixed word: two keys made without a name have to be
         // told apart in the list.
