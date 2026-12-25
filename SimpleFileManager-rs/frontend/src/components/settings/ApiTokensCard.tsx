@@ -23,6 +23,7 @@ import { copyToClipboard } from '../../clipboard';
 import { defaultTokenName } from '../../tokenNames';
 import { MenuButton } from '../ui/MenuButton';
 import { ConfirmDialog } from '../ui/Dialog';
+import { Icon } from '../ui/Icon';
 import { useToast } from '../ui/Toast';
 import { FolderPicker } from '../ui/FolderPicker';
 import { Card, inputClass } from './shared';
@@ -211,6 +212,9 @@ function GlobalRules({
   onChanged: () => void;
 }) {
   const { toast } = useToast();
+  // 三张表 + 每张表两排输入框，展开时很占地方；它又不是每天改的东西，
+  // 折叠起来只留一行摘要，要用时点开。
+  const [open, setOpen] = useState(false);
 
   const add = async (mode: string, path: string) => {
     try {
@@ -232,29 +236,54 @@ function GlobalRules({
     }
   };
 
-  return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-      <div className="text-xs font-medium text-slate-700">
-        所有 key 共同的规则
-        <span className="text-slate-400 font-normal">
-          （对每把 key 都生效；某把 key 在同一个路径上有自己的规则时，以它自己的为准）
-        </span>
-      </div>
+  const summary = LISTS
+    .map(list => ({ title: list.title, count: rules.filter(rule => rule.mode === list.mode).length }))
+    .filter(entry => entry.count > 0)
+    .map(entry => `${entry.title} ${entry.count}`)
+    .join(' · ');
 
-      <div className="space-y-2">
-        {LISTS.map(list => (
-          <PathList
-            key={list.mode}
-            title={list.title}
-            hint={list.allHint}
-            placeholder={`所有 key 都算，如 ${list.example}`}
-            tone={list.tone}
-            paths={rules.filter(rule => rule.mode === list.mode)}
-            onAdd={path => add(list.mode, path)}
-            onRemove={remove}
-          />
-        ))}
-      </div>
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50">
+      <button
+        type="button"
+        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        className="w-full flex items-start gap-2 px-3 py-2.5 text-left rounded-lg hover:bg-slate-100/70 transition-colors"
+      >
+        <Icon
+          name={open ? 'chevronDown' : 'chevronRight'}
+          size={14}
+          className="mt-0.5 flex-shrink-0 text-slate-400"
+        />
+        <span className="flex-1 min-w-0">
+          <span className="text-xs font-medium text-slate-700">
+            所有 key 共同的规则
+            <span className="text-slate-400 font-normal">
+              （对每把 key 都生效；某把 key 在同一个路径上有自己的规则时，以它自己的为准）
+            </span>
+          </span>
+          <span className="block text-[11px] text-slate-400 mt-0.5">
+            {rules.length > 0 ? `已设 ${rules.length} 条：${summary}` : '还没设共同规则'}
+          </span>
+        </span>
+      </button>
+
+      {open && (
+        <div className="px-3 pb-3 space-y-2">
+          {LISTS.map(list => (
+            <PathList
+              key={list.mode}
+              title={list.title}
+              hint={list.allHint}
+              placeholder={`所有 key 都算，如 ${list.example}`}
+              tone={list.tone}
+              paths={rules.filter(rule => rule.mode === list.mode)}
+              onAdd={path => add(list.mode, path)}
+              onRemove={remove}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
