@@ -21,6 +21,8 @@ import {
 } from '../../api';
 import { copyToClipboard } from '../../clipboard';
 import { defaultTokenName } from '../../tokenNames';
+import { MenuButton } from '../ui/MenuButton';
+import { ConfirmDialog } from '../ui/Dialog';
 import { useToast } from '../ui/Toast';
 import { FolderPicker } from '../ui/FolderPicker';
 import { Card, inputClass } from './shared';
@@ -529,6 +531,17 @@ export function ApiTokensCard({
   // The rules that hold for every key. They are shown once, above the
   // list, because they are not about any one key.
   const [globalRules, setGlobalRules] = useState<TokenRule[]>([]);
+  // One dialog for the three actions that cannot be undone from the
+  // list: revoke, rotate and hiding the plaintext.  They used to be
+  // the browser's native confirm(), which is a box that does not match
+  // the app and cannot say what is about to happen.
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmText: string;
+    danger?: boolean;
+    run: () => void | Promise<void>;
+  } | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -596,16 +609,23 @@ export function ApiTokensCard({
     }
   };
 
-  const handleRevoke = async (token: ApiTokenInfo) => {
-    if (!window.confirm(`吊销「${token.name}」?用它的脚本会立刻失去访问权限。`)) return;
-    try {
-      await revokeApiToken(token.id);
-      setFresh(prev => (prev && prev.id === token.id ? null : prev));
-      toast('已吊销', 'success');
-      await refresh();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : '吊销失败', 'error');
-    }
+  const handleRevoke = (token: ApiTokenInfo) => {
+    setConfirm({
+      title: `吊销「${token.name}」`,
+      message: '用这把 key 的脚本会立刻失去访问权限。这个动作没法撤回。',
+      confirmText: '吊销',
+      danger: true,
+      run: async () => {
+        try {
+          await revokeApiToken(token.id);
+          setFresh(prev => (prev && prev.id === token.id ? null : prev));
+          toast('已吊销', 'success');
+          await refresh();
+        } catch (e) {
+          toast(e instanceof Error ? e.message : '吊销失败', 'error');
+        }
+      },
+    });
   };
 
   // The way out of "the copy of the token is gone".  The key keeps
@@ -615,24 +635,25 @@ export function ApiTokensCard({
   // A key signed "单次可见" can become "多次可见" this way and only
   // this way: the old secret is a hash and cannot be turned back into
   // a string, so a fresh secret is what makes it viewable again.
-  const handleRotate = async (token: ApiTokenInfo, revealAfter?: boolean) => {
-    const note =
-      revealAfter === true
-        ? `\n\n这次会把它设成「多次可见」：新密钥会保留，以后还能再看。`
-        : '';
-    const confirmText =
-      `给「${token.name}」换一把新密钥？\n\n` +
-      `名字、权限、可见目录都不变。旧的密钥立刻失效 —— 正在用它的脚本要换成新的。` +
-      note;
-    if (!window.confirm(confirmText)) return;
-    try {
-      const rotated = await rotateApiToken(token.id, revealAfter);
-      setFresh({ id: rotated.id, token: rotated.token, kind: 'rotated' });
-      toast('已换一把 —— 旧密钥已经失效', 'success');
-      await refresh();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : '换密钥失败', 'error');
-    }
+  const handleRotate = (token: ApiTokenInfo, revealAfter?: boolean) => {
+    const extra =
+      revealAfter === true ? '新密钥会设成「多次可见」，以后还能再看。' : '';
+    setConfirm({
+      title: `给「${token.name}」换一把新密钥`,
+      message:
+        `名字、权限、可见目录都不变。旧的密钥立刻失效 —— 正在用它的脚本要换成新的一把。${extra}`,
+      confirmText: '换一把',
+      run: async () => {
+        try {
+          const rotated = await rotateApiToken(token.id, revealAfter);
+          setFresh({ id: rotated.id, token: rotated.token, kind: 'rotated' });
+          toast('已换一把 —— 旧密钥已经失效', 'success');
+          await refresh();
+        } catch (e) {
+          toast(e instanceof Error ? e.message : '换密钥失败', 'error');
+        }
+      },
+    });
   };
 
   // Look at a key that was signed "多次可见".
@@ -648,21 +669,22 @@ export function ApiTokensCard({
   // Turn "多次可见" back into "单次可见".  The secret is untouched --
   // the key keeps working exactly as before; only the stored copy is
   // dropped.
-  const handleHide = async (token: ApiTokenInfo) => {
-    if (
-      !window.confirm(
-        `把「${token.name}」改成「单次可见」？\n\n` +
-          `密钥本身不变，正在用它的脚本照常工作；只是以后不能再从列表里查看它了。`,
-      )
-    ) return;
-    try {
-      await hideApiToken(token.id);
-      setFresh(prev => (prev && prev.id === token.id ? null : prev));
-      toast('以后不再留存明文，密钥本身没变', 'success');
-      await refresh();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : '设为单次可见失败', 'error');
-    }
+  const handleHide = (token: ApiTokenInfo) => {
+    setConfirm({
+      title: `把「${token.name}」改成「单次可见」`,
+      message: '密钥本身不变，正在用它的脚本照常工作；只是以后不能再从列表里查看它了。',
+      confirmText: '改为单次可见',
+      run: async () => {
+        try {
+          await hideApiToken(token.id);
+          setFresh(prev => (prev && prev.id === token.id ? null : prev));
+          toast('以后不再留存明文，密钥本身没变', 'success');
+          await refresh();
+        } catch (e) {
+          toast(e instanceof Error ? e.message : '设为单次可见失败', 'error');
+        }
+      },
+    });
   };
 
   // The sandbox gives a command the machine.  It is off for every key
@@ -806,87 +828,94 @@ export function ApiTokensCard({
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 font-medium">已过期</span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5 flex items-center gap-1.5">
-                        <span>{token.prefix}…</span>
+                      <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
+                        <span className="font-mono">{token.prefix}…</span>
                         {token.revealable ? (
                           <>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 font-medium">
+                              多次可见
+                            </span>
                             <button
                               onClick={() => handleReveal(token)}
-                              className="font-sans not-italic text-indigo-600 hover:underline"
+                              className="text-[11px] text-indigo-600 hover:underline"
                             >
                               查看密钥
                             </button>
-                            <span className="text-[10px] px-1 rounded bg-indigo-50 text-indigo-600">
-                              多次可见
-                            </span>
                           </>
                         ) : (
-                          <span className="text-[10px] px-1 rounded bg-slate-100 text-slate-500">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-medium">
                             单次可见
                           </span>
                         )}
+                        {token.sandbox && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 font-medium">
+                            沙箱
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
+                      <div className="text-[11px] text-slate-400 mt-1">
                         创建于 {formatDate(token.created_at)} · 过期于 {formatDate(token.expires_at)}
                         {token.last_used_at ? ` · 最近使用 ${formatDate(token.last_used_at)}` : ' · 还没用过'}
                       </div>
                     </div>
-                    <div className="flex flex-shrink-0 flex-col items-end gap-1">
-                      {isAdmin && (
-                        <button
-                          onClick={() => toggleSandbox(token)}
-                          disabled={!sandboxEnabled}
-                          title={sandboxEnabled ? '让这把 key 可以在沙箱里执行命令' : '总开关没开'}
-                          className={`px-2 py-1 rounded text-xs transition-colors ${
-                            !sandboxEnabled
-                              ? 'text-slate-300 cursor-not-allowed'
-                              : token.sandbox
-                                ? 'text-indigo-600 hover:bg-indigo-50'
-                                : 'text-slate-400 hover:bg-slate-50'
-                          }`}
-                        >
-                          沙箱{token.sandbox ? '（开）' : '（关）'}
-                        </button>
-                      )}
+                    <div className="flex flex-shrink-0 items-center gap-1">
+                      {/* 可见范围是常做的一件事，留在外面做开关；
+                          其余的都收进 ⋯，免得一行五个按钮堆成一堵墙。 */}
                       {isAdmin && (
                         <button
                           onClick={() => toggleOpen(token)}
-                          className="px-2 py-1 rounded text-xs text-indigo-600 hover:bg-indigo-50 transition-colors"
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                            isOpen
+                              ? 'bg-indigo-50 text-indigo-600'
+                              : 'text-indigo-600 hover:bg-indigo-50'
+                          }`}
                         >
-                          {isOpen ? '收起可见范围' : '可见范围'}
+                          {isOpen ? '收起' : '可见范围'}
                           {token.rule_count > 0 && !isOpen ? `（${token.rule_count}）` : ''}
                         </button>
                       )}
-                      {token.revealable ? (
-                        <button
-                          onClick={() => handleHide(token)}
-                          title="以后不再保存明文：密钥本身不变，只是不能再从列表里查看"
-                          className="px-2 py-1 rounded text-xs text-slate-500 hover:bg-slate-50 transition-colors"
-                        >
-                          改为单次可见
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => handleRotate(token, true)}
-                          title="以后能再从列表里看到明文。要换一把新密钥（旧的立刻失效）"
-                          className="px-2 py-1 rounded text-xs text-slate-500 hover:bg-slate-50 transition-colors"
-                        >
-                          改为多次可见
-                        </button>
-                      )}
-                      <button
-                        onClick={() => handleRotate(token)}
-                        title="换一把新的密钥。名字、权限、可见目录都不变，只有密钥变；旧的立刻失效。"
-                        className="px-2 py-1 rounded text-xs text-slate-500 hover:bg-slate-50 transition-colors"
-                      >
-                        换一把
-                      </button>
-                      <button
-                        onClick={() => handleRevoke(token)}
-                        className="px-2 py-1 rounded text-xs text-red-500 hover:bg-red-50 transition-colors"
-                      >
-                        吊销
-                      </button>
+                      <MenuButton
+                        label="更多操作"
+                        items={[
+                          {
+                            label: '换一把新密钥',
+                            icon: 'refresh',
+                            hint: '名字、权限、可见目录都不变，旧密钥立刻失效',
+                            onClick: () => handleRotate(token),
+                          },
+                          token.revealable
+                            ? {
+                                label: '改为单次可见',
+                                icon: 'eye',
+                                hint: '不再留存明文，密钥本身不变',
+                                onClick: () => handleHide(token),
+                              }
+                            : {
+                                label: '改为多次可见',
+                                icon: 'eye',
+                                hint: '会换一把新密钥，新的明文留存',
+                                onClick: () => handleRotate(token, true),
+                              },
+                          ...(isAdmin
+                            ? [
+                                {
+                                  label: token.sandbox ? '关闭沙箱' : '打开沙箱',
+                                  icon: 'shield',
+                                  hint: sandboxEnabled ? '允许这把 key 在沙箱里跑命令' : '总开关没开',
+                                  disabled: !sandboxEnabled,
+                                  onClick: () => toggleSandbox(token),
+                                },
+                              ]
+                            : []),
+                          {
+                            label: '吊销',
+                            icon: 'trash',
+                            danger: true,
+                            divider: true,
+                            onClick: () => handleRevoke(token),
+                          },
+                        ]}
+                      />
                     </div>
                   </div>
                   {isOpen && (
@@ -1024,6 +1053,20 @@ export function ApiTokensCard({
           </button>
         )}
       </div>
+
+      <ConfirmDialog
+        open={!!confirm}
+        title={confirm?.title ?? ''}
+        message={confirm?.message ?? ''}
+        confirmText={confirm?.confirmText}
+        danger={confirm?.danger}
+        onConfirm={() => {
+          const pending = confirm;
+          setConfirm(null);
+          void pending?.run();
+        }}
+        onCancel={() => setConfirm(null)}
+      />
     </Card>
   );
 }
