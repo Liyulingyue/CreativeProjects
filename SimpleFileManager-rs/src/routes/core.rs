@@ -147,6 +147,11 @@ pub struct CreateApiTokenRequest {
     /// key a copy of the database cannot leak.
     #[serde(default)]
     pub revealable: bool,
+    /// Whether the key may delete for good instead of moving things to
+    /// the trash.  Off by default, and only an administrator can sign
+    /// a key with it.
+    #[serde(default)]
+    pub allow_permanent_delete: bool,
 }
 
 #[derive(Deserialize)]
@@ -174,7 +179,12 @@ pub async fn api_tokens_create(
             "一把 key 不能签发另一把 key：这是管理员在键盘前做的事".into(),
         ));
     }
-    let (info, token) = state.auth.create_api_token(
+    if req.allow_permanent_delete && !user.is_admin_session() {
+        return Err(AppError::Forbidden(
+            "只有管理员可以签发允许永久删除的 key".into(),
+        ));
+    }
+    let (mut info, token) = state.auth.create_api_token(
         &user,
         &req.name,
         &req.scopes,
@@ -184,19 +194,26 @@ pub async fn api_tokens_create(
         req.sandbox,
         req.revealable,
     )?;
+    if req.allow_permanent_delete {
+        state
+            .auth
+            .set_token_permanent_delete(&user.id, &info.id, true)?;
+        info.allow_permanent_delete = true;
+    }
     crate::audit::record(
         &state,
         &user,
         "token.created",
         &info.id,
         &format!(
-            "名字：{}；权限：{}；默认可见：{}；密钥权限：{}；沙箱：{}；明文：{}",
+            "名字：{}；权限：{}；默认可见：{}；密钥权限：{}；沙箱：{}；明文：{}；永久删除：{}",
             info.name,
             info.scopes.join(","),
             info.default_mode,
             info.max_mode,
             if info.sandbox { "开" } else { "关" },
-            if info.revealable { "留存" } else { "不留" }
+            if info.revealable { "留存" } else { "不留" },
+            if info.allow_permanent_delete { "允许" } else { "不允许" }
         ),
     );
     Ok(Json(json!({
@@ -207,6 +224,7 @@ pub async fn api_tokens_create(
         "default_mode": info.default_mode,
         "max_mode": info.max_mode,
         "sandbox": info.sandbox,
+        "allow_permanent_delete": info.allow_permanent_delete,
         "revealable": info.revealable,
         "created_at": info.created_at,
         "expires_at": info.expires_at,
@@ -620,6 +638,43 @@ pub async fn api_token_sandbox(
 #[derive(Deserialize)]
 pub struct SandboxRequest {
     pub enabled: bool,
+}
+
+/// Whether this key may delete for good instead of moving things to
+/// the trash.
+///
+/// Off for every key until an administrator says otherwise: a key is
+/// what an agent holds, and an agent that can skip the trash can empty
+/// the netdisk with one call.
+pub async fn api_token_permanent_delete(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<SandboxRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state
+        .auth
+        .set_token_permanent_delete(&user.id, &id, req.enabled)?
+    {
+        return Err(AppError::NotFound("找不到这个 token".into()));
+    }
+    crate::audit::record(
+        &state,
+        &user,
+        "token.permanent_delete_set",
+        &id,
+        if req.enabled {
+            "允许永久删除"
+        } else {
+            "不允许永久删除"
+        },
+    );
+    Ok(Json(json!({
+        "success": true,
+        "id": id,
+        "allow_permanent_delete": req.enabled,
+    })))
 }
 
 // ---- the audit log ----------------------------------------------------
@@ -2460,13 +2515,28 @@ pub async fn cold_backup_status(
 /// Start a cold backup.
 ///
 /// It runs in the background: a hundred gigabytes on a slow disk takes
-/// hours, and the page has to stay usable while it does.
+/// hours, and the page has to stay usable while it does.  The body is
+/// optional: `{"paths": ["/健康档案", "/合同"]}` copies only those
+/// folders this time; left out, the whole netdisk is mirrored.
 pub async fn cold_backup_run(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
+    body: Bytes,
 ) -> AppResult<Json<ColdBackupStatus>> {
     ensure_admin(&user)?;
-    crate::backup::start(state.clone()).map_err(AppError::BadRequest)?;
+    #[derive(Deserialize, Default)]
+    struct RunRequest {
+        #[serde(default)]
+        paths: Option<Vec<String>>,
+    }
+    let selection = if body.is_empty() {
+        None
+    } else {
+        let req: RunRequest = serde_json::from_slice(&body)
+            .map_err(|_| AppError::BadRequest("请求体不是 JSON".into()))?;
+        req.paths
+    };
+    crate::backup::start(state.clone(), selection).map_err(AppError::BadRequest)?;
     Ok(Json(state.backup.describe(&state)))
 }
 

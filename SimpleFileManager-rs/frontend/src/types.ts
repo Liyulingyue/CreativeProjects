@@ -196,6 +196,8 @@ export interface BackupReport {
   deleted: number;
   errors: number;
   message: string;
+  /** 这次只备了选中的文件夹；不会重置自动冷备的间隔。 */
+  partial: boolean;
 }
 
 /** The state of the cold backup. */

@@ -64,7 +64,7 @@ bash sfm.sh mkdir / "新目录"
 bash sfm.sh move "/a.pdf" "/b/a.pdf"    # 移动/重命名
 bash sfm.sh copy "/a.pdf" "/b/a.pdf"
 bash sfm.sh rm "/a.pdf"                # 删除（默认进回收站）
-bash sfm.sh rm "/a.pdf" --permanent    # 彻底删除
+bash sfm.sh rm "/a.pdf" --permanent    # 彻底删除（需要管理员给这把 key 开「允许永久删除」，否则 403）
 bash sfm.sh versions "/健康档案/饮食记录.md"   # 历史版本
 bash sfm.sh restore 3 --path "/健康档案/饮食记录.md"   # 回滚到某一版
 ```
@@ -250,7 +250,7 @@ bash sfm.sh restore 3 --path "/健康档案/饮食记录.md"   # 回滚
 - **上传的中文文件名**：multipart 里要写朴素的 `filename="报告.txt"`（原始 UTF-8 字节）。用 RFC 5987 的 `filename*=UTF-8''` 服务端不认，会静默返回 `{"count":0,"uploaded":[]}`。
 - **move 同时是重命名**（`src` → `dest` 改个名即可）。
 - **copy** 带 `overwrite:"never"` 时目标已存在会返回「目标已经存在」（409）。
-- **delete** `permanent:false` → 进回收站，返回值 `path` 是回收站条目 id（如 `20261222-081106-af9ba2`）；`permanent:true` → 彻底删除，不可恢复。
+- **delete** `permanent:false` → 进回收站，返回值 `path` 是回收站条目 id（如 `20261222-081106-af9ba2`）；`permanent:true` → 彻底删除，不可恢复，而且默认 key 没有这个权限（403），要管理员在设置页打开「允许永久删除」。
 - **content** 支持 `offset`/`limit` 分页，响应里的 `next_offset` 是下一页起点，`total_chars` 是总字符数；**响应里带 `hash`**。
 - **preview** 对纯文本也可用，返回 `kind: "text"`；文档返回 `kind: "document"`，正文在 `content` 字段。
 - **search/query** 是对文件名的子串匹配（大小写不敏感），目录也参与匹配。
@@ -269,5 +269,5 @@ bash sfm.sh restore 3 --path "/健康档案/饮食记录.md"   # 回滚
 ## 注意
 
 - 删除、覆盖会真的动用户的远端数据。批量操作前先 `browse` 确认目标路径。
-- 用 `permanent:true` 前确认目标——那不进回收站。
+- 用 `permanent:true` 前确认目标——那不进回收站；没被管理员授权时它会直接 403，不会误删。
 - **测试新接口时用临时文件，别拿用户的真实档案试。** 写坏了虽然能 `restore`，但会产生一堆快照版本。

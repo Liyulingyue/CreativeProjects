@@ -200,6 +200,10 @@ DELETE /api/auth/tokens/acl/{rule_id}
 - **key 进不了管理接口**：用户、密钥、设置、索引这些页面只认网页登录。
 - **key 不能签发 key，也不能吊销别人的 key**：一把 key 顶多能吊销自己。
   否则它可以给自己发一把更宽的 key，可见范围就只是个设置而不是边界了。
+- **key 默认不能永久删除**：`permanent=true` 会跳过回收站、连同版本历史一起清掉，
+  正是 agent 最容易做的破坏。没有管理员打开「允许永久删除」的 key 调它会被
+  `403` 拒绝，只能先进回收站；回收站里单条彻底销毁同样要先有这个权限。
+  清空回收站、清过期项一直是管理员专属。详见 2.7。
 
 ---
 
@@ -233,7 +237,44 @@ DELETE /api/auth/tokens/acl/{rule_id}
 
 ---
 
-## 2.7 审计日志
+## 2.7 永久删除：默认只能进回收站
+
+删除接口的 `permanent=true` 不进回收站，直接删文件并把它的版本历史一起丢掉。
+所以**默认每把 key 都不允许永久删除**：
+
+| 操作 | 普通 key | 开了「允许永久删除」的 key | 管理员会话 |
+|---|---|---|---|
+| `POST /api/fs/delete {"permanent":false}`（进回收站） | ✅ | ✅ | ✅ |
+| `POST /api/fs/delete {"permanent":true}`（彻底删除） | ❌ 403 | ✅ | ✅ |
+| `DELETE /api/fs/trash/{id}`（销毁回收站里的某一项） | ❌ 403 | ✅ | ✅ |
+| `POST /api/fs/trash/empty`、`/purge-expired` | ❌ 403（管理员专属） | ❌ 403 | ✅ |
+
+打开方式（只有管理员能改）：
+
+```bash
+# 签发时直接打开（默认不写就是不允许）
+curl -s -X POST "$SFM_SERVER/api/auth/tokens" \
+  -H "Authorization: Bearer $SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"备份清理脚本","scopes":["write"],"expires_days":90,"allow_permanent_delete":true}'
+
+# 给已有的 key 打开 / 关掉
+curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/permanent-delete" \
+  -H "Authorization: Bearer $SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled":true}'
+```
+
+页面上的做法：设置页「安全」→「API Token」卡片里，每把 key 的「更多操作（⋯）」菜单里有
+「允许永久删除 / 禁止永久删除」；打开后列表里会出现红色的「可永久删除」标记。
+签发新 token 时也有一组「永久删除：不允许（默认）/ 允许」的选项，只有管理员看得到。
+
+审计日志里对应 `token.permanent_delete_set`。回收站默认保留 **30 天**
+（设置 → 索引与自动化 → 「回收站保留天数」，0 = 永久保留）。
+
+---
+
+## 2.8 审计日志
 
 做过的事都记下来了：谁删了文件、谁签发了哪把 key、谁改了哪条规则、
 谁在沙箱里执行了什么命令。
@@ -354,7 +395,8 @@ curl -X POST "$SFM_SERVER/api/fs/copy" \
   -H 'Content-Type: application/json' \
   -d '{"src":"/docs/a.pdf","dest":"/docs/b.pdf","overwrite":"never"}'
 
-# 删除（默认进回收站；permanent=true 才彻底删除）
+# 删除（默认进回收站；permanent=true 才彻底删除，且要求这把 key 被管理员
+# 打开了「允许永久删除」，否则 403 —— 见 2.7）
 curl -X POST "$SFM_SERVER/api/fs/delete" \
   -H "Authorization: Bearer $SFM_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -504,6 +546,12 @@ curl -H "Authorization: Bearer $SESSION" "$SFM_SERVER/api/auth/tokens/<id>/secre
 # 密钥本身不变（还在用它的人不受影响），只是以后不能再查看。
 curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/hide" \
   -H "Authorization: Bearer $SESSION"
+
+# 允许 / 禁止这把 key 永久删除（只有管理员能改；默认不允许）
+curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/permanent-delete" \
+  -H "Authorization: Bearer $SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled":true}'
 
 # 吊销
 curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \

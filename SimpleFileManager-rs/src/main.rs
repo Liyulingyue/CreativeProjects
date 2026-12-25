@@ -127,7 +127,7 @@ fn start_background(state: Arc<state::AppState>) {
                 if record.last_run_epoch > 0 && now - record.last_run_epoch < 6 * 3600 {
                     continue;
                 }
-                if let Err(e) = backup::start(state.clone()) {
+                if let Err(e) = backup::start(state.clone(), None) {
                     tracing::info!("这次没冷备：{e}");
                 }
             }

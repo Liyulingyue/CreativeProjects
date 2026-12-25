@@ -463,7 +463,7 @@ def main():
 
     p = sub.add_parser("rm", help="删除（默认进回收站）")
     p.add_argument("path")
-    p.add_argument("--permanent", action="store_true", help="彻底删除，不进回收站")
+    p.add_argument("--permanent", action="store_true", help="彻底删除，不进回收站（需要管理员给这把 key 开「允许永久删除」）")
     p.set_defaults(func=cmd_rm)
 
     p = sub.add_parser("enc", help="路径 URL 编码")

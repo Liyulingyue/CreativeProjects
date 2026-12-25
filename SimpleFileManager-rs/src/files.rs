@@ -628,6 +628,11 @@ pub fn delete_path(
     crate::storage::ensure_writable(state)?;
     let target = resolve_under_root(&state.cfg.storage_root, requested)?;
     check_access(state, user, &target, AccessMode::Write)?;
+    if permanent && !state.auth.may_delete_permanently(user) {
+        return Err(AppError::Forbidden(
+            "这把 key 不允许永久删除，文件只能先进回收站".into(),
+        ));
+    }
     if !target.exists() {
         return Err(AppError::NotFound("找不到这个路径".into()));
     }
@@ -1651,6 +1656,38 @@ mod move_tests {
         let err = move_path(&state, &admin(), "/a.txt", "/b.txt", "garbage").unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)), "got {err:?}");
         assert!(root.join("a.txt").exists());
+        assert!(!root.join("b.txt").exists());
+    }
+
+    #[test]
+    fn a_key_that_may_not_delete_for_good_is_sent_to_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        let state = state_at(root.clone());
+        let key = AuthUser {
+            id: "u1".into(),
+            username: "admin".into(),
+            role: "admin".into(),
+            scopes: Some(vec!["write".into()]),
+            token_id: Some("k1".into()),
+            default_mode: None,
+            max_mode: None,
+            sandbox: None,
+        };
+
+        let err = delete_path(&state, &key, "/a.txt", true).unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(_)), "got {err:?}");
+        assert!(root.join("a.txt").exists(), "nothing was removed");
+
+        // The same key may still move it to the trash, which is the
+        // whole point of the rule.
+        delete_path(&state, &key, "/a.txt", false).unwrap();
+        assert!(!root.join("a.txt").exists());
+
+        // A person at the keyboard keeps the power to delete for good.
+        std::fs::write(root.join("b.txt"), b"b").unwrap();
+        delete_path(&state, &admin(), "/b.txt", true).unwrap();
         assert!(!root.join("b.txt").exists());
     }
 }

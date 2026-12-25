@@ -381,6 +381,11 @@ pub fn init_schema(app: &Db, search: &Db, index: &Db) -> AppResult<()> {
             // this column is a convenience for the person reading the
             // list, so "shown once" is a choice, not a limitation.
             ("api_tokens", "token_plain", "TEXT"),
+            // Whether this key may delete for good instead of moving
+            // things to the trash.  Off by default: a key is something
+            // an agent holds, and an agent that can skip the trash can
+            // empty the netdisk with one request.
+            ("api_tokens", "allow_permanent_delete", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let cols: Vec<String> = {
                 let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;

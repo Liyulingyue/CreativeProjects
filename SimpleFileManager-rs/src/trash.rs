@@ -380,6 +380,11 @@ pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<V
 }
 
 pub fn purge(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<Value> {
+    if !state.auth.may_delete_permanently(user) {
+        return Err(AppError::Forbidden(
+            "这把 key 不允许永久删除，回收站里的东西要管理员来清".into(),
+        ));
+    }
     if !may_touch(state, user, entry_id)? {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
     }

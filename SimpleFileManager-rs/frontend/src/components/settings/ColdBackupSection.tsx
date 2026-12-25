@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchColdBackupStatus, runColdBackup, stopColdBackup } from '../../api';
+import {
+  fetchColdBackupStatus,
+  fetchTree,
+  runColdBackup,
+  stopColdBackup,
+  type TreeNode,
+} from '../../api';
 import type { AppSettings, ColdBackupStatus } from '../../types';
+import { Sheet } from '../ui/Dialog';
+import { Icon } from '../ui/Icon';
 import { useToast } from '../ui/Toast';
 import { Card, Field, Toggle, inputClass } from './shared';
 
@@ -15,10 +23,28 @@ interface Props {
 /** How long to wait between two looks at the status. */
 const POLL_MS = 2000;
 
+interface FolderOption {
+  path: string;
+  depth: number;
+}
+
+/** Every folder in the netdisk, with how deep it sits. */
+function flattenDirs(node: TreeNode, depth: number, out: FolderOption[]) {
+  if (node.path !== '/') out.push({ path: node.path, depth });
+  (node.children ?? []).forEach(child => {
+    if (child.is_dir) flattenDirs(child, depth + 1, out);
+  });
+}
+
 export function ColdBackupSection({ settings, set, savedPath }: Props) {
   const { toast } = useToast();
   const [status, setStatus] = useState<ColdBackupStatus | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  // Picking a few folders for one manual run: the list comes from the
+  // netdisk itself, and nothing is remembered after the run.
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickList, setPickList] = useState<FolderOption[] | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   // The poller is stopped when the page is left, so that a running
   // backup is not watched from a page nobody is looking at.
   const poll = useRef<number | null>(null);
@@ -61,17 +87,44 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
   const unsaved = settings.cold_backup_path.trim() !== savedPath.trim();
   const allowed = status?.allowed_root ?? '';
 
-  const start = async () => {
+  const start = async (paths?: string[]) => {
     setIsBusy(true);
     try {
-      setStatus(await runColdBackup());
-      toast('冷备开始了', 'success');
+      setStatus(await runColdBackup(paths));
+      setPickerOpen(false);
+      toast(paths && paths.length > 0 ? `开始冷备选中的 ${paths.length} 个目录` : '冷备开始了', 'success');
     } catch (e) {
       toast(e instanceof Error ? e.message : '开始冷备失败', 'error');
     } finally {
       setIsBusy(false);
     }
   };
+
+  const openPicker = () => {
+    setPicked([]);
+    setPickerOpen(true);
+    if (pickList === null) {
+      fetchTree('/', 3)
+        .then(root => {
+          const out: FolderOption[] = [];
+          flattenDirs(root, 0, out);
+          setPickList(out);
+        })
+        .catch(() => setPickList([]));
+    }
+  };
+
+  // Choosing a parent covers what is under it, so the children that
+  // were picked before are folded into the parent.
+  const togglePicked = (path: string) => {
+    setPicked(prev => {
+      if (prev.includes(path)) return prev.filter(p => p !== path);
+      const kept = prev.filter(p => p !== path && !p.startsWith(`${path}/`));
+      return [...kept, path];
+    });
+  };
+
+  const coveredByParent = (path: string) => picked.some(p => p !== path && path.startsWith(`${p}/`));
 
   const stop = async () => {
     setIsBusy(true);
@@ -180,8 +233,21 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
                   停止
                 </button>
               ) : null}
+              {!status?.running && (
+                <button
+                  onClick={openPicker}
+                  disabled={
+                    isBusy || !status?.configured || unsaved
+                    || !(settings.cold_backup_data ?? true)
+                  }
+                  title={!(settings.cold_backup_data ?? true) ? '没选「网盘文件」时不能只挑文件夹' : undefined}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 transition-colors"
+                >
+                  选择文件夹…
+                </button>
+              )}
               <button
-                onClick={start}
+                onClick={() => start()}
                 disabled={
                   isBusy || !status?.configured || unsaved
                   || (!(settings.cold_backup_data ?? true) && !(settings.cold_backup_manager ?? true))
@@ -251,6 +317,7 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
           <li>上面两样可以分开备：只想备文件的时候，几兆的管理数据也可以不备。</li>
           <li>只复制改过的文件：大小和时间都对得上的文件不动，所以第二次冷备很快。</li>
           <li>源里删掉的文件，目标里也会删掉——两边始终一样。删的范围只限这两个目录里面，源没读完的时候一个都不删。</li>
+          <li>手动冷备时可以只挑几个文件夹：挑中的目录照常镜像，没挑的目录在冷备盘上一动也不动；只备一部分不会让自动冷备以为「刚备过」。</li>
         </ul>
         <p className="text-xs text-slate-400 leading-relaxed">
           这里能改的只是允许目录下面的地方。要换一块盘，得在部署里改允许目录，
@@ -259,6 +326,89 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
           （先加 <code className="px-1 rounded bg-slate-100 text-slate-600">--dry-run</code> 看一遍）。
         </p>
       </div>
+
+      <Sheet open={pickerOpen} title="选要冷备的文件夹" onClose={() => setPickerOpen(false)} size="lg">
+        <div className="space-y-3">
+          <p className="text-xs text-slate-500 leading-relaxed">
+            挑中的文件夹这次会被镜像到冷备盘；没挑的地方在冷备盘上一动也不动。
+            挑一个上级目录就包含它下面所有东西。
+          </p>
+          <div className="border border-slate-200 rounded-lg overflow-hidden">
+            {pickList === null ? (
+              <div className="px-3 py-4 text-xs text-slate-400 text-center">正在读目录…</div>
+            ) : pickList.length === 0 ? (
+              <div className="px-3 py-4 text-xs text-slate-400 text-center">网盘里还没有子文件夹。</div>
+            ) : (
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                {pickList.map(folder => {
+                  const covered = coveredByParent(folder.path);
+                  const checked = picked.includes(folder.path) || covered;
+                  return (
+                    <label
+                      key={folder.path}
+                      className={`flex items-center gap-2 px-3 py-2 hover:bg-slate-50 ${covered ? 'opacity-60' : 'cursor-pointer'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={covered}
+                        onChange={() => togglePicked(folder.path)}
+                        className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-400 flex-shrink-0"
+                      />
+                      <span
+                        style={{ paddingLeft: `${Math.max(0, folder.depth - 1) * 16}px` }}
+                        className="flex items-center gap-1.5 text-sm text-slate-700 min-w-0"
+                      >
+                        <Icon name="folder" size={14} className="text-amber-500 flex-shrink-0" />
+                        <span className="truncate" title={folder.path}>{folder.path}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {picked.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {picked.map(path => (
+                <span
+                  key={path}
+                  className="inline-flex items-center gap-1 pl-2 pr-1 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs"
+                >
+                  <Icon name="folder" size={12} />
+                  <span className="max-w-[16rem] truncate" title={path}>{path}</span>
+                  <button
+                    type="button"
+                    onClick={() => togglePicked(path)}
+                    title="去掉这个目录"
+                    className="p-0.5 rounded-full hover:bg-indigo-100 text-indigo-400 hover:text-indigo-700 transition-colors"
+                  >
+                    <Icon name="x" size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="text-xs text-slate-400">不选的话，直接点「立即冷备」就是整个网盘。</div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setPickerOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-medium hover:bg-slate-200 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => start(picked)}
+                disabled={isBusy || picked.length === 0 || !status?.configured || unsaved}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors"
+              >
+                {isBusy ? '正在开始...' : `冷备选中的 ${picked.length} 个目录`}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Sheet>
     </div>
   );
 }

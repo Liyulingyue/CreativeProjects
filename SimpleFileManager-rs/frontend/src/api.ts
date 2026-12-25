@@ -315,9 +315,18 @@ export async function fetchColdBackupStatus(): Promise<ColdBackupStatus> {
   return res.json();
 }
 
-/** Start a cold backup. It runs in the background. */
-export async function runColdBackup(): Promise<ColdBackupStatus> {
-  const res = await authFetch(`${API_BASE}/settings/cold_backup`, { method: 'POST' });
+/**
+ * Start a cold backup. It runs in the background.
+ *
+ * `paths` narrows this run to a few folders (`["/健康档案", "/合同"]`);
+ * left out, the whole netdisk is mirrored.
+ */
+export async function runColdBackup(paths?: string[]): Promise<ColdBackupStatus> {
+  const res = await authFetch(`${API_BASE}/settings/cold_backup`, {
+    method: 'POST',
+    headers: paths && paths.length > 0 ? { 'Content-Type': 'application/json' } : undefined,
+    body: paths && paths.length > 0 ? JSON.stringify({ paths }) : undefined,
+  });
   if (!res.ok) {
     let detail = '开始冷备失败';
     try {
@@ -722,6 +731,13 @@ export interface ApiTokenInfo {
    */
   sandbox: boolean;
   /**
+   * Whether this key may delete for good instead of moving things to
+   * the trash.  Off unless an administrator turns it on for the key:
+   * an agent that can skip the trash can empty the netdisk with one
+   * call.
+   */
+  allow_permanent_delete: boolean;
+  /**
    * Whether the plaintext was kept, so this key can be looked at again
    * from the list.  A key signed "shown once" has false here and the
    * server cannot show it -- only its hash was kept.
@@ -747,7 +763,7 @@ export async function listApiTokens(): Promise<ApiTokenInfo[]> {
   return Array.isArray(body?.tokens) ? body.tokens : [];
 }
 
-export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; max_mode?: string; sandbox?: boolean; revealable?: boolean }): Promise<ApiTokenCreated> {
+export async function createApiToken(input: { name: string; scopes: string[]; expires_days: number; max_mode?: string; sandbox?: boolean; revealable?: boolean; allow_permanent_delete?: boolean }): Promise<ApiTokenCreated> {
   const res = await authFetch(`${API_BASE}/auth/tokens`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -771,6 +787,23 @@ export async function setTokenSandbox(id: string, enabled: boolean): Promise<voi
     body: JSON.stringify({ enabled }),
   });
   if (!res.ok) throw await apiError(res, '设置沙箱失败');
+}
+
+/**
+ * Whether this key may delete for good instead of moving things to
+ * the trash.
+ *
+ * Off for every key until an administrator says otherwise: a key is
+ * what an agent holds, and an agent that can skip the trash can empty
+ * the netdisk with one call.
+ */
+export async function setTokenPermanentDelete(id: string, enabled: boolean): Promise<void> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/permanent-delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw await apiError(res, '设置永久删除权限失败');
 }
 
 export async function revokeApiToken(id: string): Promise<void> {

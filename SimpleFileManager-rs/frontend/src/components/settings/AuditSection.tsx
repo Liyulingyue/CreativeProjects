@@ -26,6 +26,7 @@ const ACTION_WORDS: Record<string, string> = {
   'token.rule_deleted': '删了规则',
   'token.default_changed': '改了默认可见范围',
   'token.sandbox_changed': '改了沙箱开关',
+  'token.permanent_delete_set': '改了密钥能否永久删除',
   'settings.updated': '改了设置',
   'file.created': '新建了文件夹',
   'file.moved': '移动了文件',

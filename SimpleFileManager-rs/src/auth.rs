@@ -466,6 +466,7 @@ impl AuthService {
             max_mode: max_mode.clone(),
             rule_count: 0,
             sandbox,
+            allow_permanent_delete: false,
             revealable,
             created_at,
             expires_at,
@@ -599,7 +600,7 @@ impl AuthService {
                         (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
                         sandbox, max_mode,
                         user_id, username,
-                        token_plain IS NOT NULL
+                        token_plain IS NOT NULL, allow_permanent_delete
                  FROM api_tokens ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -615,6 +616,7 @@ impl AuthService {
                             rule_count: row.get(8)?,
                             sandbox: row.get::<_, i64>(9)? != 0,
                             max_mode: row.get(10)?,
+                            allow_permanent_delete: row.get::<_, i64>(14)? != 0,
                             revealable: row.get::<_, i64>(13)? != 0,
                             created_at: row.get(4)?,
                             expires_at: row.get(5)?,
@@ -638,7 +640,7 @@ impl AuthService {
                         default_mode,
                         (SELECT COUNT(*) FROM token_acl WHERE subject = api_tokens.id),
                         sandbox, max_mode,
-                        token_plain IS NOT NULL
+                        token_plain IS NOT NULL, allow_permanent_delete
                  FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt
@@ -653,6 +655,7 @@ impl AuthService {
                         rule_count: row.get(8)?,
                         sandbox: row.get::<_, i64>(9)? != 0,
                         max_mode: row.get(10)?,
+                        allow_permanent_delete: row.get::<_, i64>(12)? != 0,
                         revealable: row.get::<_, i64>(11)? != 0,
                         created_at: row.get(4)?,
                         expires_at: row.get(5)?,
@@ -675,6 +678,50 @@ impl AuthService {
             )?;
             Ok(changed > 0)
         })
+    }
+
+    /// Whether this key may delete for good instead of moving things
+    /// to the trash.
+    pub fn set_token_permanent_delete(
+        &self,
+        user_id: &str,
+        id: &str,
+        allowed: bool,
+    ) -> AppResult<bool> {
+        let user_id = user_id.to_string();
+        let id = id.to_string();
+        self.db.call_sync(move |conn| {
+            let changed = conn.execute(
+                "UPDATE api_tokens SET allow_permanent_delete = ?1
+                 WHERE id = ?2 AND user_id = ?3",
+                rusqlite::params![if allowed { 1 } else { 0 }, id, user_id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Whether the caller may delete for good.
+    ///
+    /// A session is the account itself at a keyboard and keeps the
+    /// power it always had.  A key may only when it was signed that
+    /// way; a key id that is no longer there is not allowed.
+    pub fn may_delete_permanently(&self, user: &AuthUser) -> bool {
+        let Some(token_id) = user.token_id.as_deref() else {
+            return true;
+        };
+        let id = token_id.to_string();
+        self.db
+            .call_sync(move |conn| {
+                let flag: Option<i64> = conn
+                    .query_row(
+                        "SELECT allow_permanent_delete FROM api_tokens WHERE id = ?1",
+                        rusqlite::params![id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                Ok(flag.unwrap_or(0) != 0)
+            })
+            .unwrap_or(false)
     }
 
     /// Give a key a different name.
@@ -1888,6 +1935,52 @@ mod tests {
             sandbox: None,
         };
         assert!(ensure_admin(&session).is_ok());
+    }
+
+    #[test]
+    fn a_key_may_not_delete_for_good_until_it_is_signed_that_way() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, token) = auth
+            .create_api_token(
+                &user,
+                "agent",
+                &["write".to_string()],
+                30,
+                "all",
+                "write",
+                false,
+                false,
+            )
+            .unwrap();
+        // Off unless asked for.
+        assert!(!info.allow_permanent_delete);
+        assert!(!auth.list_api_tokens(&user.id).unwrap()[0].allow_permanent_delete);
+        let key = auth.user_for_api_token(&token).unwrap().unwrap();
+        assert!(!auth.may_delete_permanently(&key));
+        // A person at the keyboard keeps the power they always had.
+        assert!(auth.may_delete_permanently(&user));
+        // An id that is not a key at all is not allowed either.
+        let mut stray = user.clone();
+        stray.token_id = Some("no-such-token".into());
+        assert!(!auth.may_delete_permanently(&stray));
+
+        // Turning it on is a setting on the key, not a new secret.
+        assert!(auth
+            .set_token_permanent_delete(&user.id, &info.id, true)
+            .unwrap());
+        assert!(auth.list_api_tokens(&user.id).unwrap()[0].allow_permanent_delete);
+        assert!(auth.may_delete_permanently(&key));
+        assert!(auth.user_for_api_token(&token).unwrap().is_some());
+
+        // Another account cannot flip it.
+        let other = auth.create_user("other", "password123", "admin").unwrap();
+        let stranger = auth_user(&other);
+        assert!(!auth
+            .set_token_permanent_delete(&stranger.id, &info.id, false)
+            .unwrap());
+        assert!(auth.may_delete_permanently(&key));
     }
 
     #[test]

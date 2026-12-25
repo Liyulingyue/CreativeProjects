@@ -105,17 +105,37 @@ fn build_plan(
     data_dir: &Path,
     want_data: bool,
     want_manager: bool,
+    selection: Option<&[String]>,
 ) -> Result<Vec<Source>, String> {
     if !want_data && !want_manager {
         return Err("两样都没选，这一次冷备什么也不做".into());
     }
     let mut plan: Vec<Source> = Vec::new();
     if want_data {
-        plan.push(Source {
-            label: "网盘文件",
-            from: storage_root.to_path_buf(),
-            to: target.join("netdisk"),
-        });
+        match selection {
+            // A run may name a few folders instead of the whole
+            // netdisk.  Each one becomes its own small mirror, so the
+            // prune that follows only reaches inside what was picked.
+            Some(paths) if !paths.is_empty() => {
+                for rel in paths {
+                    let rel = rel.trim_matches('/');
+                    plan.push(Source {
+                        label: "网盘文件",
+                        from: storage_root.join(rel),
+                        to: target.join("netdisk").join(rel),
+                    });
+                }
+            }
+            _ => {
+                plan.push(Source {
+                    label: "网盘文件",
+                    from: storage_root.to_path_buf(),
+                    to: target.join("netdisk"),
+                });
+            }
+        }
+    } else if selection.is_some_and(|paths| !paths.is_empty()) {
+        return Err("这次没有选「网盘文件」，不能只挑文件夹冷备".into());
     }
     if want_manager {
         plan.push(Source {
@@ -561,7 +581,11 @@ fn is_manager_skipped(path: &Path, databases: &[String]) -> bool {
 ///
 /// It either finishes or says why it could not; it never leaves the
 /// service in a worse state than it found it.
-pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
+pub fn run(
+    state: &AppState,
+    target: &Path,
+    selection: Option<&[String]>,
+) -> Result<BackupReport, String> {
     let target = target.to_path_buf();
     if target.as_os_str().is_empty() {
         return Err("还没有设置冷备目录".into());
@@ -632,7 +656,9 @@ pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
         &state.cfg.data_dir,
         want_data,
         want_manager,
+        selection,
     )?;
+    let partial = selection.is_some_and(|paths| !paths.is_empty());
 
     // The marker says that this directory belongs to the cold backup.
     // A target that has a marker of another version is not touched.
@@ -728,29 +754,87 @@ pub fn run(state: &AppState, target: &Path) -> Result<BackupReport, String> {
     }
 
     let mut report = mirror.report;
+    report.partial = partial;
     if !mirror.errors.is_empty() {
         report.message = mirror.errors.join("；");
     }
     Ok(report)
 }
 
+/// Put the folders a run asked for in order.
+///
+/// The paths come from a page, so each one is checked against the
+/// netdisk itself: it has to be a directory that is really there and
+/// inside the storage root.  A path inside another chosen one is
+/// dropped -- the parent already covers it.
+fn normalize_selection(state: &AppState, raw_paths: &[String]) -> Result<Vec<String>, String> {
+    let root = &state.cfg.storage_root;
+    let mut out: Vec<String> = Vec::new();
+    for raw in raw_paths {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let path = crate::util::resolve_under_root(root, raw)
+            .map_err(|_| format!("路径不对：{raw}"))?;
+        if !path.is_dir() {
+            return Err(format!("{raw} 不是一个目录"));
+        }
+        let Ok(rel) = path.strip_prefix(root) else {
+            return Err(format!("{raw} 不在网盘里"));
+        };
+        let rel = rel
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string();
+        if rel.is_empty() {
+            return Err("不能只挑网盘的根目录".into());
+        }
+        if !out.contains(&rel) {
+            out.push(rel);
+        }
+    }
+    out.sort();
+    let all = out.clone();
+    out.retain(|p| {
+        !all.iter()
+            .any(|other| other != p && p.starts_with(&format!("{other}/")))
+    });
+    Ok(out)
+}
+
 /// Start the cold backup, if it is not already running.
 ///
-/// The copy takes a long time -- it is a hundred gigabytes on a slow
-/// disk -- so it runs in the background and the page watches it.
-pub fn start(state: Arc<AppState>) -> Result<(), String> {
+/// A manual run may name the folders it wants (`selection`); left
+/// out, the whole netdisk is copied.  The copy takes a long time -- it
+/// is a hundred gigabytes on a slow disk -- so it runs in the
+/// background and the page watches it.
+pub fn start(state: Arc<AppState>, selection: Option<Vec<String>>) -> Result<(), String> {
     let settings = state.settings.get();
     let target = settings.cold_backup_path.trim().to_string();
     if target.is_empty() {
         return Err("还没有设置冷备目录".into());
     }
+    let selection = match selection {
+        Some(paths) => {
+            let normalized = normalize_selection(&state, &paths)?;
+            if normalized.is_empty() {
+                None
+            } else {
+                Some(normalized)
+            }
+        }
+        None => None,
+    };
+    let selected_count = selection.as_ref().map(|paths| paths.len()).unwrap_or(0);
     if !state.backup.begin() {
         return Err("已经有一份冷备在跑了".into());
     }
     let state2 = state.clone();
     tokio::task::spawn_blocking(move || {
         let path = PathBuf::from(&target);
-        match run(&state2, &path) {
+        match run(&state2, &path, selection.as_deref()) {
             Ok(report) => {
                 let message = if report.errors > 0 {
                     format!(
@@ -758,6 +842,11 @@ pub fn start(state: Arc<AppState>) -> Result<(), String> {
                         report.copied,
                         report.errors,
                         report.message
+                    )
+                } else if report.partial {
+                    format!(
+                        "只备了选中的 {} 个目录：复制了 {} 个文件，{} 个没动，删了 {} 个",
+                        selected_count, report.copied, report.skipped, report.deleted
                     )
                 } else {
                     format!(
@@ -850,6 +939,11 @@ impl BackupState {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.cancel.store(false, Ordering::Relaxed);
         let now = now_secs();
+        let partial = report.as_ref().is_some_and(|r| r.partial);
+        // A run that only copied a few chosen folders says nothing
+        // about the rest of the netdisk, so it must not push the
+        // automatic backup a whole interval away.
+        let full_success = ok && !partial;
         let mut status = self.status.lock();
         status.running = false;
         status.current = None;
@@ -859,12 +953,12 @@ impl BackupState {
         status.last_report = report;
         let record = BackupRecord {
             last_run_epoch: now,
-            last_success_epoch: if ok { now } else { self.record().last_success_epoch },
+            last_success_epoch: if full_success { now } else { self.record().last_success_epoch },
             last_ok: ok,
             last_message: status.last_message.clone(),
             last_report: status.last_report.clone(),
         };
-        if ok {
+        if full_success {
             status.last_success_at = human_time(now);
         }
         drop(status);
@@ -1066,20 +1160,20 @@ mod tests {
         let storage = PathBuf::from("/srv/sda/netdisk");
         let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
 
-        let both = build_plan(&target, &storage, &manager, true, true).unwrap();
+        let both = build_plan(&target, &storage, &manager, true, true, None).unwrap();
         assert_eq!(both.len(), 2);
         assert_eq!(both[0].to, target.join("netdisk"));
         assert_eq!(both[1].to, target.join("manager"));
 
-        let data_only = build_plan(&target, &storage, &manager, true, false).unwrap();
+        let data_only = build_plan(&target, &storage, &manager, true, false, None).unwrap();
         assert_eq!(data_only.len(), 1);
         assert_eq!(data_only[0].label, "网盘文件");
 
-        let manager_only = build_plan(&target, &storage, &manager, false, true).unwrap();
+        let manager_only = build_plan(&target, &storage, &manager, false, true, None).unwrap();
         assert_eq!(manager_only.len(), 1);
         assert_eq!(manager_only[0].label, "管理数据");
 
-        assert!(build_plan(&target, &storage, &manager, false, false).is_err());
+        assert!(build_plan(&target, &storage, &manager, false, false, None).is_err());
     }
 
     #[test]
@@ -1154,5 +1248,55 @@ mod tests {
         assert!(dst.join("other.txt").exists());
         assert_eq!(mirror.report.deleted, 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_run_leaves_the_rest_of_the_target_alone() {
+        let dir = scratch("partial");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("a").join("x.txt"), "x");
+        write(&src.join("b").join("y.txt"), "y");
+        write(&dst.join("a").join("gone.txt"), "old");
+        write(&dst.join("b").join("y.txt"), "y");
+
+        let cancel = AtomicBool::new(false);
+        let state = crate::backup::BackupState::load(&dir.join("state"));
+        let mut mirror = Mirror::new(&state, &cancel);
+        mirror.run(
+            &Source {
+                label: "网盘文件",
+                from: src.join("a"),
+                to: dst.join("a"),
+            },
+            &|_| false,
+            true,
+        );
+
+        assert!(dst.join("a").join("x.txt").exists());
+        assert!(
+            !dst.join("a").join("gone.txt").exists(),
+            "the chosen folder is still mirrored"
+        );
+        assert!(dst.join("b").join("y.txt").exists(), "the rest is not touched");
+        assert_eq!(mirror.report.deleted, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_can_be_narrowed_to_the_folders_that_were_picked() {
+        let target = PathBuf::from("/srv/sdb/backup");
+        let storage = PathBuf::from("/srv/sda/netdisk");
+        let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
+        let picked = vec!["健康档案".to_string(), "资料/2026".to_string()];
+
+        let plan = build_plan(&target, &storage, &manager, true, false, Some(&picked)).unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].from, storage.join("健康档案"));
+        assert_eq!(plan[0].to, target.join("netdisk").join("健康档案"));
+        assert_eq!(plan[1].to, target.join("netdisk").join("资料").join("2026"));
+
+        // Picking folders while the netdisk part is switched off says so.
+        assert!(build_plan(&target, &storage, &manager, false, true, Some(&picked)).is_err());
     }
 }

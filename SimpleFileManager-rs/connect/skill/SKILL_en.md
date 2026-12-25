@@ -64,7 +64,7 @@ bash sfm.sh mkdir / "new folder"
 bash sfm.sh move "/a.pdf" "/b/a.pdf"        # move / rename
 bash sfm.sh copy "/a.pdf" "/b/a.pdf"
 bash sfm.sh rm "/a.pdf"                     # delete (goes to the trash)
-bash sfm.sh rm "/a.pdf" --permanent         # delete for good
+bash sfm.sh rm "/a.pdf" --permanent         # delete for good (needs the key to be allowed permanent delete by an admin, else 403)
 bash sfm.sh versions "/health/diet.md"      # version history
 bash sfm.sh restore 3 --path "/health/diet.md"   # roll back to version 3
 ```
@@ -251,7 +251,7 @@ original path and the time), and `POST /api/fs/trash/{entry_id}/restore` puts a 
 - **Chinese file names on upload**: write a plain `filename="报告.txt"` in the multipart header (raw UTF-8 bytes). The server does not understand RFC 5987's `filename*=UTF-8''` and silently returns `{"count":0,"uploaded":[]}`.
 - **`move` is also a rename** (change the name in `dest`).
 - **`copy` with `overwrite:"never"`** returns "target already exists" (409) when the destination is there.
-- **`delete` with `permanent:false`** goes to the trash, and the returned `path` is the trash entry id (e.g. `20261222-081106-af9ba2`); `permanent:true` deletes for good and cannot be undone.
+- **`delete` with `permanent:false`** goes to the trash, and the returned `path` is the trash entry id (e.g. `20261222-081106-af9ba2`); `permanent:true` deletes for good and cannot be undone — and a key is not allowed it (403) unless an admin turned on "allow permanent delete" for that key.
 - **`content` pages** with `offset`/`limit`; `next_offset` is the start of the next page, `total_chars` the total length; **the response carries `hash`**.
 - **`preview` works on plain text too**, returning `kind: "text"`; for documents it returns `kind: "document"` with the text in `content`.
 - **`search/query` is a case-insensitive substring match on file names**; directories match too.
@@ -270,6 +270,6 @@ original path and the time), and `POST /api/fs/trash/{entry_id}/restore` puts a 
 ## Notes
 
 - Deleting and overwriting really do touch the user's remote data. Browse first to confirm the target before a bulk operation.
-- Confirm the target before using `permanent:true` — that one skips the trash.
+- Confirm the target before using `permanent:true` — that one skips the trash; without the admin permission it answers 403 and deletes nothing.
 - **Use a temporary file when testing a new call; do not try it on the user's real archive.** A mistake is
   recoverable with `restore`, but it leaves a trail of snapshots.

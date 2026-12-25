@@ -120,6 +120,12 @@ pub struct BackupReport {
     pub errors: u64,
     /// What went wrong, in words.
     pub message: String,
+    /// Whether this run only copied the directories somebody picked.
+    ///
+    /// A partial run does not cover the whole netdisk, so it must not
+    /// reset the clock of the automatic backup.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// The state of the cold backup.
@@ -312,6 +318,12 @@ pub struct ApiTokenInfo {
     pub rule_count: i64,
     /// Whether this key may run commands in the sandbox.
     pub sandbox: bool,
+    /// Whether this key may delete for good instead of moving things
+    /// to the trash.
+    ///
+    /// Off by default: a key is what an agent holds, and an agent
+    /// that can skip the trash can empty the netdisk with one call.
+    pub allow_permanent_delete: bool,
     /// Whether the plaintext was kept, so the key can be viewed again
     /// instead of only once.  A key signed "shown once" has this
     /// false -- the server only has its hash and cannot show it.
@@ -448,7 +460,7 @@ impl Default for Settings {
         Self {
             index_interval: 300,
             auto_index_enabled: true,
-            trash_retention_days: 0,
+            trash_retention_days: 30,
             index_debounce_seconds: 10,
             index_active_hours: "all".into(),
             max_agent_steps: 8,

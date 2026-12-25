@@ -14,6 +14,7 @@ import {
   setTokenAclDefault,
   setTokenAclPermission,
   setTokenAclRule,
+  setTokenPermanentDelete,
   setTokenSandbox,
   type ApiTokenInfo,
   type TokenAcl,
@@ -558,6 +559,9 @@ export function ApiTokensCard({
   // the list.  Off by default: a key that only has a hash is a key a
   // copy of the database cannot leak.
   const [revealable, setRevealable] = useState(false);
+  // Whether the new key may delete for good.  Off by default: an agent
+  // that can skip the trash can empty the netdisk with one call.
+  const [allowPermanentDelete, setAllowPermanentDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   // The plaintext comes back once from the server, at creation or
   // rotation; a key signed "多次可见" can also be asked for again
@@ -634,12 +638,14 @@ export function ApiTokensCard({
         expires_days: expiresDays,
         max_mode: maxMode,
         revealable,
+        allow_permanent_delete: allowPermanentDelete,
       });
       setFresh({ id: created.id, token: created.token, kind: 'created' });
       setName('');
       setScopes(['read']);
       setMaxMode('write');
       setRevealable(false);
+      setAllowPermanentDelete(false);
       setShowCreate(false);
       await refresh();
     } catch (e) {
@@ -736,6 +742,19 @@ export function ApiTokensCard({
       await refresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : '设置沙箱失败', 'error');
+    }
+  };
+
+  // Whether this key may delete for good.  Off for every key until an
+  // administrator says otherwise: skipping the trash is how an agent
+  // empties a netdisk.
+  const togglePermanentDelete = async (token: ApiTokenInfo) => {
+    try {
+      await setTokenPermanentDelete(token.id, !token.allow_permanent_delete);
+      toast(token.allow_permanent_delete ? '以后只能删进回收站' : '已允许这把 key 永久删除', 'success');
+      await refresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '设置永久删除权限失败', 'error');
     }
   };
 
@@ -892,6 +911,11 @@ export function ApiTokensCard({
                             沙箱
                           </span>
                         )}
+                        {token.allow_permanent_delete && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-600 font-medium">
+                            可永久删除
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-400 mt-1">
                         创建于 {formatDate(token.created_at)} · 过期于 {formatDate(token.expires_at)}
@@ -944,6 +968,14 @@ export function ApiTokensCard({
                                   hint: sandboxEnabled ? '允许这把 key 在沙箱里跑命令' : '总开关没开',
                                   disabled: !sandboxEnabled,
                                   onClick: () => toggleSandbox(token),
+                                },
+                                {
+                                  label: token.allow_permanent_delete ? '禁止永久删除' : '允许永久删除',
+                                  icon: 'alert',
+                                  hint: token.allow_permanent_delete
+                                    ? '以后只能删进回收站'
+                                    : '允许跳过回收站直接删文件',
+                                  onClick: () => togglePermanentDelete(token),
                                 },
                               ]
                             : []),
@@ -1068,6 +1100,34 @@ export function ApiTokensCard({
                   : '只显示这一次：服务器只留哈希。副本丢了可以「换一把」，规则不用重配。'}
               </div>
             </div>
+            {isAdmin && (
+              <div>
+                <div className="text-[11px] font-medium text-slate-500 mb-1.5">永久删除</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: false, label: '不允许（默认）' },
+                    { id: true, label: '允许' },
+                  ].map(option => (
+                    <button
+                      key={String(option.id)}
+                      onClick={() => setAllowPermanentDelete(option.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                        allowPermanentDelete === option.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1">
+                  {allowPermanentDelete
+                    ? '这把 key 可以跳过回收站直接删文件。只给确实需要清空间的脚本开。'
+                    : '删除只会进回收站；回收站里的东西要管理员来清。'}
+                </div>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <button
                 onClick={handleCreate}

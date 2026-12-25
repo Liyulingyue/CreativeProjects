@@ -45,6 +45,10 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/auth/acl/global", get(core::api_global_acl))
         .route("/api/auth/acl/global", post(core::api_global_acl_set))
         .route("/api/auth/tokens/{id}/sandbox", post(core::api_token_sandbox))
+        .route(
+            "/api/auth/tokens/{id}/permanent-delete",
+            post(core::api_token_permanent_delete),
+        )
         // files
         .route("/api/fs/browse", get(core::fs_browse))
         .route("/api/fs/dir_sizes", get(core::fs_dir_sizes))
