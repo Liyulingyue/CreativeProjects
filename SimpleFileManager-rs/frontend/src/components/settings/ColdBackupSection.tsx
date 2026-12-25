@@ -454,15 +454,21 @@ function BackupDirList({
   const statusOf = (path: string) =>
     coverage?.dirs.find(dir => dir.path.replace(/^\//, '') === path);
 
+  // The tree speaks in the netdisk's own paths ("/健康档案"), but the
+  // list is kept relative to the storage root ("健康档案") -- that is
+  // the form the server takes, and the form a person reads.
+  const relative = (path: string) => path.replace(/^\/+/, '').replace(/\/+$/, '');
+
   const toggle = (path: string) => {
     onChange(value.includes(path) ? value.filter(p => p !== path) : [...value, path]);
   };
 
   const togglePicked = (path: string) => {
+    const rel = relative(path);
     onPickedChange(
-      picked.includes(path)
-        ? picked.filter(p => p !== path)
-        : [...picked.filter(p => p !== path && !p.startsWith(`${path}/`)), path],
+      picked.includes(rel)
+        ? picked.filter(p => p !== rel)
+        : [...picked.filter(p => p !== rel && !p.startsWith(`${rel}/`)), rel],
     );
   };
 
@@ -539,7 +545,8 @@ function BackupDirList({
                 onClick={() => {
                   const next = [...value];
                   for (const path of picked) {
-                    if (!next.includes(path)) next.push(path);
+                    const rel = relative(path);
+                    if (rel && !next.includes(rel)) next.push(rel);
                   }
                   onChange(next);
                   onPickedChange([]);
