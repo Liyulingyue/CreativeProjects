@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { fetchInspect } from '../api';
-import type { PathInspection } from '../types';
+import { fetchBackupStatus, fetchInspect } from '../api';
+import type { BackupPathStatus, PathInspection } from '../types';
 import { Icon } from './ui/Icon';
 import { Sheet } from './ui/Dialog';
 
@@ -16,6 +16,9 @@ import { Sheet } from './ui/Dialog';
 export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => void }) {
   const [info, setInfo] = useState<PathInspection | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The cold backup is asked about separately: it is a comparison
+  // with another disk, and it may take a moment for a big folder.
+  const [backup, setBackup] = useState<BackupPathStatus | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -24,6 +27,17 @@ export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => 
     fetchInspect(path)
       .then(data => { if (alive) setInfo(data); })
       .catch(e => { if (alive) setError(e instanceof Error ? e.message : '读取失败'); });
+    return () => { alive = false; };
+  }, [path]);
+
+  useEffect(() => {
+    let alive = true;
+    setBackup(null);
+    fetchBackupStatus(path)
+      .then(data => { if (alive) setBackup(data); })
+      // A folder that cannot be looked at is not a failure here; the
+      // panel above already says what went wrong.
+      .catch(() => { if (alive) setBackup(null); });
     return () => { alive = false; };
   }, [path]);
 
@@ -91,6 +105,56 @@ export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => 
             </div>
           </section>
 
+          {backup && (
+            <section>
+              <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">冷备</h4>
+              {backup.configured ? (
+                <div className="space-y-2">
+                  <div className="flex items-start gap-2 text-sm text-slate-700">
+                    <Icon
+                      name={backup.up_to_date ? 'checkCircle' : 'alert'}
+                      size={16}
+                      className={`flex-shrink-0 mt-0.5 ${backup.up_to_date ? 'text-green-600' : 'text-amber-600'}`}
+                    />
+                    <span>{backupWord(backup)}</span>
+                  </div>
+                  <div className="space-y-1.5 text-sm">
+                    {backup.backed_up && (
+                      <Row label="副本位置" value={backup.backup_path || '（在冷备盘上）'} mono />
+                    )}
+                    {backup.same > 0 && <Row label="一样" value={`${backup.same} 个文件`} />}
+                    {backup.changed_since_backup > 0 && (
+                      <Row label="备份之后改过" value={`${backup.changed_since_backup} 个文件`} />
+                    )}
+                    {backup.missing_in_backup > 0 && (
+                      <Row label="还没备份" value={`${backup.missing_in_backup} 个文件`} />
+                    )}
+                    {backup.only_in_backup > 0 && (
+                      <Row label="备份之后删了" value={`${backup.only_in_backup} 个文件（那边还留着）`} />
+                    )}
+                    {backup.truncated && (
+                      <Row label="说明" value="文件太多，只比了一部分" />
+                    )}
+                    {backup.last_success_at && (
+                      <Row label="上次冷备" value={backup.last_success_at} />
+                    )}
+                    {backup.last_run_at && !backup.last_success_at && (
+                      <Row label="上次冷备" value={`${backup.last_run_at}（没成功）`} />
+                    )}
+                  </div>
+                  {backup.last_message && (
+                    <p className="text-xs text-slate-400">{backup.last_message}</p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-400">
+                  这台机器没有开冷备（或者冷备不备网盘文件），所以这里只有一份。
+                  可以在「设置 → 冷备」里打开。
+                </p>
+              )}
+            </section>
+          )}
+
           {info.access.keys.length > 0 && (
             <section>
               <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">API Key</h4>
@@ -147,6 +211,21 @@ export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => 
       )}
     </Sheet>
   );
+}
+
+/** What the cold backup holds of a place, in words. */
+function backupWord(backup: BackupPathStatus): string {
+  if (!backup.backed_up) {
+    return '冷备盘上还没有这个地方 —— 这里的东西只有一份。';
+  }
+  if (backup.up_to_date) {
+    return '冷备盘上有这个地方，而且和现在一模一样。';
+  }
+  const parts: string[] = [];
+  if (backup.missing_in_backup > 0) parts.push(`${backup.missing_in_backup} 个文件还没进去`);
+  if (backup.changed_since_backup > 0) parts.push(`${backup.changed_since_backup} 个文件备份之后被改过`);
+  if (backup.only_in_backup > 0) parts.push(`${backup.only_in_backup} 个文件备份之后被删了（那边还留着）`);
+  return `冷备盘上有这个地方，但和现在不完全一样：${parts.join('，')}。`;
 }
 
 function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {

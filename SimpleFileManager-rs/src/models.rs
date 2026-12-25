@@ -128,6 +128,46 @@ pub struct BackupReport {
     pub partial: bool,
 }
 
+/// What the cold backup holds of one place in the netdisk.
+///
+/// The cold backup is a mirror: the netdisk is copied to another disk
+/// as it is, and what is not in the source any more is removed from
+/// the target.  So the state of a folder in the backup is a question
+/// of comparing it with its copy over there.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BackupPathStatus {
+    /// Whether a cold backup is set up at all.
+    pub configured: bool,
+    /// Where the copy of this place is.
+    pub backup_path: String,
+    /// Whether the copy is there at all.
+    pub backed_up: bool,
+    /// Whether the copy is the same as what is here now.
+    ///
+    /// A file is the same when its size and its time match; a folder
+    /// is the same when every file under it is.
+    pub up_to_date: bool,
+    /// Files here that the copy does not have.
+    pub missing_in_backup: u64,
+    /// Files here that the copy has, but with a different size or time.
+    pub changed_since_backup: u64,
+    /// Files the copy has that are not here any more.
+    pub only_in_backup: u64,
+    /// Files that are the same in both.
+    pub same: u64,
+    /// Whether the comparison was cut short because the folder holds
+    /// more files than one answer is allowed to look at.
+    pub truncated: bool,
+    /// When the last cold backup ran.
+    pub last_run_at: Option<String>,
+    /// When the last cold backup that worked ran.
+    pub last_success_at: Option<String>,
+    /// Whether the last one worked.
+    pub last_ok: Option<bool>,
+    /// What the last one said.
+    pub last_message: String,
+}
+
 /// The state of the cold backup.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ColdBackupStatus {

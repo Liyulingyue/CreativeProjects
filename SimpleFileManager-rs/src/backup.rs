@@ -28,11 +28,12 @@
 //! - and the target cannot be inside the source, nor the source
 //!   inside the target, which is what would make the copy eat itself.
 
-use crate::models::{BackupReport, ColdBackupStatus};
+use crate::error::AppResult;
+use crate::models::{BackupPathStatus, BackupReport, ColdBackupStatus};
 use crate::state::AppState;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1021,6 +1022,215 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// How many files one answer is allowed to look at.
+///
+/// A folder with a hundred thousand files in it must not turn a right
+/// click into a walk of the whole disk, so the comparison stops here
+/// and says that it did.
+const MAX_FILES_COMPARED: usize = 20_000;
+
+/// What the cold backup holds of one place in the netdisk.
+///
+/// The cold backup is a mirror: the netdisk is copied to another disk
+/// as it is.  So the state of a folder in the backup is a question of
+/// comparing it with its copy over there -- and the answer is the
+/// one a person actually wants: "is my stuff over there, and is it
+/// still the same?".
+pub fn path_status(state: &AppState, path: &Path) -> AppResult<BackupPathStatus> {
+    let settings = state.settings.get();
+    let status = state.backup.describe(state);
+    let mut out = BackupPathStatus {
+        configured: !settings.cold_backup_path.trim().is_empty()
+            && settings.cold_backup_data,
+        last_run_at: status.last_run_at.clone(),
+        last_success_at: status.last_success_at.clone(),
+        last_ok: status.last_ok,
+        last_message: status.last_message.clone(),
+        ..Default::default()
+    };
+    if !out.configured {
+        return Ok(out);
+    }
+
+    // The copy of a place in the netdisk is at the same place under
+    // the netdisk part of the backup.
+    let root = &state.cfg.storage_root;
+    let relative = crate::util::relative_to_root(root, path).unwrap_or_default();
+    let target = PathBuf::from(settings.cold_backup_path.trim());
+    let backup_root = target.join("netdisk");
+    let backup_path = if relative.is_empty() {
+        backup_root.clone()
+    } else {
+        backup_root.join(&relative)
+    };
+    out.backup_path = backup_path.to_string_lossy().to_string();
+
+    if !backup_path.exists() {
+        // Nothing over there: everything here is missing from it.
+        out.backed_up = false;
+        let files = count_files(path, MAX_FILES_COMPARED);
+        out.missing_in_backup = files.0;
+        out.truncated = files.1;
+        return Ok(out);
+    }
+    out.backed_up = true;
+
+    // A file is compared with itself; a folder with everything under
+    // it.
+    if path.is_file() {
+        let same = files_match(path, &backup_path);
+        if same {
+            out.same = 1;
+            out.up_to_date = true;
+        } else {
+            out.changed_since_backup = 1;
+        }
+        return Ok(out);
+    }
+
+    let mut missing = 0u64;
+    let mut changed = 0u64;
+    let mut same = 0u64;
+    let mut truncated = false;
+
+    // What is here, by its place under this folder.
+    let mut here: HashMap<String, (u64, Option<SystemTime>)> = HashMap::new();
+    collect_files(path, "", &mut here, MAX_FILES_COMPARED, &mut truncated);
+
+    // What is over there.
+    let mut there: HashMap<String, (u64, Option<SystemTime>)> = HashMap::new();
+    let mut there_truncated = false;
+    collect_files(
+        &backup_path,
+        "",
+        &mut there,
+        MAX_FILES_COMPARED,
+        &mut there_truncated,
+    );
+    truncated = truncated || there_truncated;
+
+    for (name, stamp) in &here {
+        match there.get(name) {
+            None => missing += 1,
+            Some(other) => {
+                if stamps_match(stamp, other) {
+                    same += 1;
+                } else {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    for name in there.keys() {
+        if !here.contains_key(name) {
+            // Over there but not here: it was deleted here after the
+            // last backup, and the mirror has not caught up yet.
+            out.only_in_backup += 1;
+        }
+    }
+
+    out.missing_in_backup = missing;
+    out.changed_since_backup = changed;
+    out.same = same;
+    out.truncated = truncated;
+    out.up_to_date = missing == 0 && changed == 0 && out.only_in_backup == 0;
+    Ok(out)
+}
+
+/// The size and the time of a file, or of the directory that holds it.
+type Stamp = (u64, Option<SystemTime>);
+
+/// Whether two stamps are the same file.
+///
+/// The size has to match and so does the time: the copy keeps the
+/// time of the original, so a file that was changed after the backup
+/// has a later time over there.
+fn stamps_match(a: &Stamp, b: &Stamp) -> bool {
+    if a.0 != b.0 {
+        return false;
+    }
+    match (a.1, b.1) {
+        (Some(x), Some(y)) => match (x.duration_since(UNIX_EPOCH), y.duration_since(UNIX_EPOCH)) {
+            (Ok(x), Ok(y)) => x.abs_diff(y) <= MTIME_TOLERANCE,
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+/// Whether one file and its copy are the same.
+fn files_match(a: &Path, b: &Path) -> bool {
+    let Ok(x) = a.metadata() else {
+        return false;
+    };
+    let Ok(y) = b.metadata() else {
+        return false;
+    };
+    stamps_match(
+        &(x.len(), x.modified().ok()),
+        &(y.len(), y.modified().ok()),
+    )
+}
+
+/// Every file under a folder, by its place under that folder.
+///
+/// The walk stops at `limit` files; what was left is reported by the
+/// flag, so that an answer never quietly pretends to have seen
+/// everything.
+fn collect_files(
+    root: &Path,
+    prefix: &str,
+    out: &mut HashMap<String, Stamp>,
+    limit: usize,
+    truncated: &mut bool,
+) {
+    if out.len() >= limit {
+        *truncated = true;
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            *truncated = true;
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            let sub = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            collect_files(&path, &sub, out, limit, truncated);
+        } else if kind.is_file() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let key = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            out.insert(key, (meta.len(), meta.modified().ok()));
+        }
+    }
+}
+
+/// How many files are under a folder, and whether the count was cut
+/// short.
+fn count_files(root: &Path, limit: usize) -> (u64, bool) {
+    let mut map: HashMap<String, Stamp> = HashMap::new();
+    let mut truncated = false;
+    collect_files(root, "", &mut map, limit, &mut truncated);
+    (map.len() as u64, truncated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1261,6 +1471,61 @@ mod tests {
 
         assert!(dst.join("other.txt").exists());
         assert_eq!(mirror.report.deleted, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_is_the_same_when_every_file_under_it_is() {
+        let dir = scratch("compare");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("a.txt"), "a");
+        write(&dst.join("a.txt"), "a");
+        // The copy keeps the time of the original.
+        let meta = fs::metadata(&src.join("a.txt")).unwrap();
+        let file = fs::File::options().write(true).open(dst.join("a.txt")).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(meta.modified().unwrap()))
+            .unwrap();
+
+        let mut here = HashMap::new();
+        let mut truncated = false;
+        collect_files(&src, "", &mut here, 100, &mut truncated);
+        let mut there = HashMap::new();
+        collect_files(&dst, "", &mut there, 100, &mut truncated);
+        assert_eq!(here.len(), 1);
+        assert!(stamps_match(&here["a.txt"], &there["a.txt"]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_changed_after_the_backup_is_not_the_same() {
+        let dir = scratch("changed");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("a.txt"), "a longer version");
+        write(&dst.join("a.txt"), "a");
+
+        let mut here = HashMap::new();
+        let mut there = HashMap::new();
+        let mut truncated = false;
+        collect_files(&src, "", &mut here, 100, &mut truncated);
+        collect_files(&dst, "", &mut there, 100, &mut truncated);
+        assert!(!stamps_match(&here["a.txt"], &there["a.txt"]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_walk_that_stops_short_says_so() {
+        let dir = scratch("limit");
+        let src = dir.join("src");
+        for i in 0..10 {
+            write(&src.join(format!("f{i}.txt")), "x");
+        }
+        let mut map = HashMap::new();
+        let mut truncated = false;
+        collect_files(&src, "", &mut map, 4, &mut truncated);
+        assert_eq!(map.len(), 4);
+        assert!(truncated, "the walk should say it did not see everything");
         let _ = fs::remove_dir_all(&dir);
     }
 

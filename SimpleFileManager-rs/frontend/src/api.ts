@@ -1,5 +1,5 @@
 import type {
-  AgentPlan, AppSettings, AutoIndexStatus, ColdBackupStatus,
+  AgentPlan, AppSettings, AutoIndexStatus, BackupPathStatus, ColdBackupStatus,
   LLMProvider, LLMProviderCreate, LLMProviderUpdate,
   EmbeddingProvider, EmbeddingProviderCreate, EmbeddingProviderUpdate,
   PlanActionType, PathInspection,
@@ -305,6 +305,19 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<App
 export async function fetchInspect(path: string): Promise<PathInspection> {
   const res = await authFetch(`${API_BASE}/fs/inspect?path=${encodeURIComponent(path)}`);
   if (!res.ok) throw await apiError(res, '读取信息失败');
+  return res.json();
+}
+
+/**
+ * What the cold backup holds of this place.
+ *
+ * The cold backup is a mirror on another disk, so the answer is a
+ * comparison with the copy over there: is my stuff there, and is it
+ * still the same?
+ */
+export async function fetchBackupStatus(path: string): Promise<BackupPathStatus> {
+  const res = await authFetch(`${API_BASE}/fs/backup_status?path=${encodeURIComponent(path)}`);
+  if (!res.ok) throw await apiError(res, '读取冷备情况失败');
   return res.json();
 }
 

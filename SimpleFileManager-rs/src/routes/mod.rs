@@ -55,6 +55,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/fs/tree", get(core::fs_tree))
         .route("/api/fs/info", get(core::fs_info))
         .route("/api/fs/inspect", get(core::fs_inspect))
+        .route("/api/fs/backup_status", get(core::fs_backup_status))
         .route("/api/fs/storage", get(core::fs_storage_status))
         .route("/api/fs/create_folder", post(core::fs_create_folder))
         .route("/api/fs/move", post(core::fs_move))

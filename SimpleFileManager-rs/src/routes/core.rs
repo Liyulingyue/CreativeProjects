@@ -1040,6 +1040,28 @@ pub async fn fs_inspect(
     Ok(Json(crate::inspect::inspect_path(&state, &user, &q.path)?))
 }
 
+/// What the cold backup holds of this place in the netdisk.
+///
+/// The cold backup is a mirror on another disk, so the answer is a
+/// comparison with the copy over there: is my stuff there, and is it
+/// still the same?
+pub async fn fs_backup_status(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Query(q): Query<PathQuery>,
+) -> AppResult<Json<BackupPathStatus>> {
+    let target = crate::util::resolve_under_root(&state.cfg.storage_root, &q.path)?;
+    check_access(&state, &user, &target, AccessMode::Read)?;
+    let mut status = crate::backup::path_status(&state, &target)?;
+    // Where the cold backup lives is the deployment's business: an
+    // ordinary user is told whether their folder is safe, not where
+    // the other disk is.
+    if !user.is_admin_session() {
+        status.backup_path.clear();
+    }
+    Ok(Json(status))
+}
+
 #[derive(Deserialize)]
 pub struct ContentQuery {
     pub path: String,

@@ -256,6 +256,37 @@ export interface PathAccess {
 }
 
 /** Everything the service knows about one path. */
+/**
+ * What the cold backup holds of one place in the netdisk.
+ *
+ * The cold backup is a mirror on another disk, so this is a
+ * comparison with the copy over there.
+ */
+export interface BackupPathStatus {
+  /** 这台机器有没有设冷备、并且备的是网盘文件。 */
+  configured: boolean;
+  /** 副本在冷备盘上的位置（只有管理员看得到）。 */
+  backup_path: string;
+  /** 那边有没有这个位置的副本。 */
+  backed_up: boolean;
+  /** 副本和现在这里是不是一样的。 */
+  up_to_date: boolean;
+  /** 这里有、那边没有的文件。 */
+  missing_in_backup: number;
+  /** 那边有、但和现在不一样的文件（备份之后被改过）。 */
+  changed_since_backup: number;
+  /** 那边有、这里已经没有了的文件（备份之后被删的）。 */
+  only_in_backup: number;
+  /** 两边一样的文件。 */
+  same: number;
+  /** 文件太多，只比了一部分。 */
+  truncated: boolean;
+  last_run_at: string | null;
+  last_success_at: string | null;
+  last_ok: boolean | null;
+  last_message: string;
+}
+
 export interface PathInspection {
   path: string;
   name: string;
