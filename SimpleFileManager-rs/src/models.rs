@@ -116,6 +116,12 @@ pub struct BackupReport {
     pub skipped: u64,
     /// Files and directories removed from the target.
     pub deleted: u64,
+    /// What this run covered: "full", "listed" or "manual".
+    #[serde(default)]
+    pub scope: String,
+    /// How many directories the scope names.
+    #[serde(default)]
+    pub scope_dirs: u64,
     /// How many things went wrong.
     pub errors: u64,
     /// What went wrong, in words.
@@ -140,6 +146,17 @@ pub struct BackupPathStatus {
     pub configured: bool,
     /// Where the copy of this place is.
     pub backup_path: String,
+    /// Whether this place is inside what the cold backup copies.
+    ///
+    /// A folder that the administrator left out of the list is not
+    /// missing from the backup -- it was never meant to be there.
+    pub in_scope: bool,
+    /// What the cold backup covers: "full" or "listed".
+    pub scope_kind: String,
+    /// The list entries that hold this place.
+    pub covered_by: Vec<String>,
+    /// The list entries that are inside this place.
+    pub contains: Vec<String>,
     /// Whether the copy is there at all.
     pub backed_up: bool,
     /// Whether the copy is the same as what is here now.
@@ -166,6 +183,38 @@ pub struct BackupPathStatus {
     pub last_ok: Option<bool>,
     /// What the last one said.
     pub last_message: String,
+}
+
+/// How one directory of the cold backup's scope is doing.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BackupDirStatus {
+    /// The directory, in the netdisk's own form.
+    pub path: String,
+    /// Whether the directory is still there.
+    pub exists: bool,
+    /// Whether the backup has a copy of it.
+    pub backed_up: bool,
+    /// Whether the copy is the same as what is there now.
+    pub up_to_date: bool,
+    /// Files here that the copy does not have.
+    pub missing_in_backup: u64,
+    /// Files here that the copy has, but older.
+    pub changed_since_backup: u64,
+    /// Files the copy has that are not here any more.
+    pub only_in_backup: u64,
+    /// Files that are the same in both.
+    pub same: u64,
+    /// Whether the comparison was cut short.
+    pub truncated: bool,
+}
+
+/// What the cold backup covers, and how each part of it is doing.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BackupCoverage {
+    /// "full" or "listed".
+    pub scope_kind: String,
+    /// One entry per directory of the scope.
+    pub dirs: Vec<BackupDirStatus>,
 }
 
 /// The state of the cold backup.
@@ -496,6 +545,18 @@ pub struct Settings {
     /// part that says what the netdisk is: without it a restored
     /// netdisk has no users.
     pub cold_backup_manager: bool,
+    /// The directories the cold backup copies, relative to the storage
+    /// root.
+    ///
+    /// Empty means the whole netdisk.  A list means only these
+    /// directories: a hundred gigabytes of films that nobody wants a
+    /// second copy of stays out with one entry here.
+    pub cold_backup_include_dirs: Vec<String>,
+    /// Whether the trash and the old versions come along with them.
+    ///
+    /// They are the way back from a mistake, so they come by default;
+    /// but the trash holds whatever was deleted, which can be a lot.
+    pub cold_backup_include_service_dirs: bool,
 }
 
 impl Default for Settings {
@@ -525,6 +586,8 @@ impl Default for Settings {
             cold_backup_interval_days: 30,
             cold_backup_data: true,
             cold_backup_manager: true,
+            cold_backup_include_dirs: Vec::new(),
+            cold_backup_include_service_dirs: true,
             key_sandbox_enabled: false,
         }
     }

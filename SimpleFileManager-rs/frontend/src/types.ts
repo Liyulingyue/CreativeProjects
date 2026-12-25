@@ -186,6 +186,49 @@ export interface AppSettings {
   cold_backup_data: boolean;
   /** 这次冷备要不要备管理数据（账号、设置、索引）。 */
   cold_backup_manager: boolean;
+  /**
+   * 要冷备的目录：存储根里的相对路径。
+   *
+   * 留空 = 整个网盘都备。填了就只备这些目录 —— 一百多 G 的
+   * 电影没人想要第二份，用一条清单就能把它留在外面。
+   */
+  cold_backup_include_dirs: string[];
+  /**
+   * 回收站和旧版本是不是跟着一起备。
+   *
+   * 它们是出错之后回头路，所以默认跟着；但回收站里放着删掉
+   * 的东西，也可能很大。
+   */
+  cold_backup_include_service_dirs: boolean;
+}
+
+/** 一个目录在冷备里的情况。 */
+export interface BackupDirStatus {
+  /** 目录在网盘里的位置。 */
+  path: string;
+  /** 目录还在不在。 */
+  exists: boolean;
+  /** 冷备盘上有没有它的副本。 */
+  backed_up: boolean;
+  /** 副本和现在是不是一样。 */
+  up_to_date: boolean;
+  /** 这里有、那边没有的文件。 */
+  missing_in_backup: number;
+  /** 那边有、但和现在不一样的文件。 */
+  changed_since_backup: number;
+  /** 那边有、这里已经没有了的文件。 */
+  only_in_backup: number;
+  /** 两边一样的文件。 */
+  same: number;
+  /** 文件太多，只比了一部分。 */
+  truncated: boolean;
+}
+
+/** 冷备的范围，以及每个部分的状况。 */
+export interface BackupCoverage {
+  /** "full"（整个网盘）或 "listed"（清单上的目录）。 */
+  scope_kind: string;
+  dirs: BackupDirStatus[];
 }
 
 /** What one cold backup did. */
@@ -198,6 +241,10 @@ export interface BackupReport {
   message: string;
   /** 这次只备了选中的文件夹；不会重置自动冷备的间隔。 */
   partial: boolean;
+  /** 这次备的范围："full"（整个网盘）、"listed"（清单）或 "manual"（这次手动挑的）。 */
+  scope: string;
+  /** 范围里有多少个目录。 */
+  scope_dirs: number;
 }
 
 /** The state of the cold backup. */
@@ -267,6 +314,18 @@ export interface BackupPathStatus {
   configured: boolean;
   /** 副本在冷备盘上的位置（只有管理员看得到）。 */
   backup_path: string;
+  /**
+   * 这个位置在不在冷备的范围里。
+   *
+   * 不在清单上的目录不是「丢了」，而是本来就不该在那儿。
+   */
+  in_scope: boolean;
+  /** 冷备的范围："full" 或 "listed"。 */
+  scope_kind: string;
+  /** 清单上哪些条目罩着这个地方。 */
+  covered_by: string[];
+  /** 清单上哪些条目在这个地方里面。 */
+  contains: string[];
   /** 那边有没有这个位置的副本。 */
   backed_up: boolean;
   /** 副本和现在这里是不是一样的。 */

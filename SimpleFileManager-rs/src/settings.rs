@@ -196,6 +196,20 @@ fn validate_windows(settings: &Settings) -> AppResult<()> {
             )));
         }
     }
+    for dir in &settings.cold_backup_include_dirs {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // The same rule as the index's exclude list: a path that
+        // points outside the netdisk is refused rather than quietly
+        // meaning something else.
+        if trimmed.starts_with('/') || trimmed.contains("..") || trimmed.contains('\\') {
+            return Err(AppError::BadRequest(format!(
+                "要冷备的目录只能是存储根里的相对路径：{trimmed}"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -271,6 +285,32 @@ mod tests {
             .update(serde_json::json!({"trash_retention_days": 0}))
             .unwrap();
         assert_eq!(saved.trash_retention_days, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_directory_outside_the_netdisk_is_refused() {
+        let dir = scratch("include-dirs");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let store = SettingsStore::load(file, &dir.join("netdisk"), &dir.join("manager"), None);
+
+        // A relative path inside the netdisk is fine.
+        let saved = store
+            .update(serde_json::json!({"cold_backup_include_dirs": ["个人档案", "资料/2026"]}))
+            .unwrap();
+        assert_eq!(saved.cold_backup_include_dirs.len(), 2);
+
+        // An absolute path or a `..` would point outside the netdisk.
+        for bad in ["/etc", "../outside", "a\\b"] {
+            let err = store
+                .update(serde_json::json!({"cold_backup_include_dirs": [bad]}))
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("相对路径"),
+                "{bad} should be refused: {err}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

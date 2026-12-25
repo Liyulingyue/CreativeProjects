@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  fetchBackupCoverage,
   fetchColdBackupStatus,
   runColdBackup,
   stopColdBackup,
 } from '../../api';
-import type { AppSettings, ColdBackupStatus } from '../../types';
+import type { AppSettings, BackupCoverage, ColdBackupStatus } from '../../types';
 import { Sheet } from '../ui/Dialog';
 import { FolderTree } from '../ui/FolderTree';
 import { Icon } from '../ui/Icon';
@@ -30,6 +31,11 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
   // netdisk itself, and nothing is remembered after the run.
   const [pickerOpen, setPickerOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
+  // The standing list of directories that get backed up, and how each
+  // of them is doing over there.
+  const [listOpen, setListOpen] = useState(false);
+  const [coverage, setCoverage] = useState<BackupCoverage | null>(null);
+  const [listPicked, setListPicked] = useState<string[]>([]);
   // The poller is stopped when the page is left, so that a running
   // backup is not watched from a page nobody is looking at.
   const poll = useRef<number | null>(null);
@@ -47,6 +53,16 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
     return () => {
       if (poll.current !== null) window.clearInterval(poll.current);
     };
+  }, []);
+
+  // The coverage walks the backup disk, so it is asked for once when
+  // the page opens rather than on every change.
+  useEffect(() => {
+    let alive = true;
+    fetchBackupCoverage()
+      .then(data => { if (alive) setCoverage(data); })
+      .catch(() => { if (alive) setCoverage(null); });
+    return () => { alive = false; };
   }, []);
 
   // While one is running, the page watches it.
@@ -170,6 +186,44 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
               </p>
             )}
           </div>
+          <div className="space-y-2">
+            <div className="text-sm font-medium text-slate-700">要冷备的目录</div>
+            <BackupDirList
+              value={settings.cold_backup_include_dirs ?? []}
+              onChange={dirs => set({ cold_backup_include_dirs: dirs })}
+              coverage={coverage}
+              open={listOpen}
+              onOpenChange={setListOpen}
+              picked={listPicked}
+              onPickedChange={setListPicked}
+            />
+            <p className="text-xs text-slate-400">
+              {(settings.cold_backup_include_dirs ?? []).length === 0 ? (
+                <>留空就是<strong className="text-slate-600">整个网盘都冷备</strong>。填了以后只备这些目录——
+                  一百多 G 的电影没人想要第二份，用一条清单就能把它留在外面。</>
+              ) : (
+                <>只备清单上的 {settings.cold_backup_include_dirs.length} 个目录，其余的不复制。
+                  手动冷备时挑的目录这一次有效，但不改这份清单。</>
+              )}
+            </p>
+            {(settings.cold_backup_include_dirs ?? []).length > 0 && (
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.cold_backup_include_service_dirs ?? true}
+                  onChange={() => set({
+                    cold_backup_include_service_dirs: !(settings.cold_backup_include_service_dirs ?? true),
+                  })}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-400"
+                />
+                <span className="text-xs">
+                  <span className="font-medium text-slate-700">回收站和旧版本跟着备</span>
+                  <span className="text-slate-400"> · 它们是出错之后回头路，所以默认跟着；
+                    但回收站里放着删掉的东西，也可能很大。</span>
+                </span>
+              </label>
+            )}
+          </div>
           <Field label="间隔天数" hint="0 = 只在有人点「立即冷备」的时候才做">
             <input
               type="number"
@@ -265,6 +319,16 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
                   <span className="text-slate-500">删掉</span>
                   <span className="text-slate-700">{report.deleted} 个（源里没有了，目标里还留着）</span>
                 </div>
+                {report.scope && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-500">范围</span>
+                    <span className="text-slate-700">
+                      {report.scope === 'full' ? '整个网盘'
+                        : report.scope === 'listed' ? `清单上的 ${report.scope_dirs} 个目录`
+                          : `这次手动挑的 ${report.scope_dirs} 个目录`}
+                    </span>
+                  </div>
+                )}
               </>
             )}
             {status.last_message && (
@@ -358,6 +422,161 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
       </Sheet>
     </div>
   );
+}
+
+/**
+ * The directories the cold backup copies.
+ *
+ * The list is the scope: leave it empty and the whole netdisk is
+ * copied; fill it in and only these directories are.  Each one shows
+ * how it is doing over there, so a directory that was never backed
+ * up says so instead of looking like a failure.
+ */
+function BackupDirList({
+  value,
+  onChange,
+  coverage,
+  open,
+  onOpenChange,
+  picked,
+  onPickedChange,
+}: {
+  value: string[];
+  onChange: (next: string[]) => void;
+  coverage: BackupCoverage | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  picked: string[];
+  onPickedChange: (next: string[]) => void;
+}) {
+  // What the server says about each directory of the list.
+  const statusOf = (path: string) =>
+    coverage?.dirs.find(dir => dir.path.replace(/^\//, '') === path);
+
+  const toggle = (path: string) => {
+    onChange(value.includes(path) ? value.filter(p => p !== path) : [...value, path]);
+  };
+
+  const togglePicked = (path: string) => {
+    onPickedChange(
+      picked.includes(path)
+        ? picked.filter(p => p !== path)
+        : [...picked.filter(p => p !== path && !p.startsWith(`${path}/`)), path],
+    );
+  };
+
+  return (
+    <div>
+      {value.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {value.map(path => {
+            const st = statusOf(path);
+            return (
+              <span
+                key={path}
+                className="inline-flex items-center gap-1 pl-2 pr-1 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs"
+              >
+                <Icon name="folder" size={12} />
+                <span className="max-w-[16rem] truncate" title={path}>{path}</span>
+                {st && (
+                  <span
+                    title={dirStatusWord(st)}
+                    className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                      !st.exists ? 'bg-slate-300'
+                        : st.up_to_date ? 'bg-green-500'
+                          : st.backed_up ? 'bg-amber-500'
+                            : 'bg-red-500'
+                    }`}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => toggle(path)}
+                  title="去掉这个目录"
+                  className="p-0.5 rounded-full hover:bg-indigo-100 text-indigo-400 hover:text-indigo-700 transition-colors"
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => { onOpenChange(!open); onPickedChange([]); }}
+        className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-600 hover:bg-slate-50 hover:border-slate-300 transition-colors"
+      >
+        <Icon name="folderOpen" size={14} />
+        挑目录
+        <Icon name="chevronDown" size={12} className={open ? 'rotate-180 transition-transform' : 'transition-transform'} />
+      </button>
+
+      {open && (
+        <div className="mt-2 border border-slate-200 rounded-lg bg-white">
+          <div className="max-h-64 overflow-y-auto">
+            <FolderTree
+              multiple
+              selected={picked}
+              onToggle={togglePicked}
+              existing={value.map(p => `/${p}`)}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2 border-t border-slate-100">
+            <span className="text-[11px] text-slate-400">
+              点箭头展开，点名字勾上；勾上以后按下面的「加入清单」才算数。
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => onOpenChange(false)}
+                className="px-2.5 py-1 rounded-lg text-xs text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  const next = [...value];
+                  for (const path of picked) {
+                    if (!next.includes(path)) next.push(path);
+                  }
+                  onChange(next);
+                  onPickedChange([]);
+                  onOpenChange(false);
+                }}
+                disabled={picked.length === 0}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors"
+              >
+                加入清单
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** How one directory of the list is doing, in words. */
+function dirStatusWord(st: {
+  exists: boolean;
+  backed_up: boolean;
+  up_to_date: boolean;
+  missing_in_backup: number;
+  changed_since_backup: number;
+  truncated: boolean;
+}): string {
+  if (!st.exists) return '这个目录已经不在网盘里了';
+  if (!st.backed_up) {
+    return st.missing_in_backup > 0
+      ? `冷备盘上还没有它（这里有 ${st.missing_in_backup} 个文件）`
+      : '冷备盘上还没有它';
+  }
+  if (st.up_to_date) return '冷备盘上有它，而且和现在一模一样';
+  const parts: string[] = [];
+  if (st.missing_in_backup > 0) parts.push(`${st.missing_in_backup} 个文件还没进去`);
+  if (st.changed_since_backup > 0) parts.push(`${st.changed_since_backup} 个文件备份之后被改过`);
+  return `冷备盘上有它，但和现在不完全一样：${parts.join('，')}`;
 }
 
 /** How big a number of bytes is, in words. */

@@ -29,7 +29,9 @@
 //!   inside the target, which is what would make the copy eat itself.
 
 use crate::error::AppResult;
-use crate::models::{BackupPathStatus, BackupReport, ColdBackupStatus};
+use crate::models::{
+    BackupCoverage, BackupDirStatus, BackupPathStatus, BackupReport, ColdBackupStatus, Settings,
+};
 use crate::state::AppState;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -107,17 +109,27 @@ fn build_plan(
     want_data: bool,
     want_manager: bool,
     selection: Option<&[String]>,
-) -> Result<Vec<Source>, String> {
+    include_dirs: &[String],
+    include_service_dirs: bool,
+) -> Result<(Vec<Source>, &'static str, u64), String> {
     if !want_data && !want_manager {
         return Err("两样都没选，这一次冷备什么也不做".into());
     }
     let mut plan: Vec<Source> = Vec::new();
+    // What this run covers, and how it is written down: "full" (the
+    // whole netdisk), "listed" (the directories the administrator put
+    // in the list) or "manual" (the folders picked for this run).
+    let mut scope = "full";
+    let mut scope_dirs = 1u64;
+
     if want_data {
         match selection {
             // A run may name a few folders instead of the whole
             // netdisk.  Each one becomes its own small mirror, so the
             // prune that follows only reaches inside what was picked.
             Some(paths) if !paths.is_empty() => {
+                scope = "manual";
+                scope_dirs = paths.len() as u64;
                 for rel in paths {
                     let rel = rel.trim_matches('/');
                     plan.push(Source {
@@ -128,11 +140,47 @@ fn build_plan(
                 }
             }
             _ => {
-                plan.push(Source {
-                    label: "网盘文件",
-                    from: storage_root.to_path_buf(),
-                    to: target.join("netdisk"),
-                });
+                let listed: Vec<String> = include_dirs
+                    .iter()
+                    .map(|d| d.trim().trim_matches('/').to_string())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                if listed.is_empty() {
+                    plan.push(Source {
+                        label: "网盘文件",
+                        from: storage_root.to_path_buf(),
+                        to: target.join("netdisk"),
+                    });
+                } else {
+                    // Only the directories on the list.  Each one is a
+                    // mirror of its own, so the prune that follows
+                    // reaches inside it and nowhere else.
+                    scope = "listed";
+                    scope_dirs = listed.len() as u64;
+                    for rel in &listed {
+                        plan.push(Source {
+                            label: "网盘文件",
+                            from: storage_root.join(rel),
+                            to: target.join("netdisk").join(rel),
+                        });
+                    }
+                    // The trash and the old versions are the way back
+                    // from a mistake, so they come along unless the
+                    // administrator says otherwise.
+                    if include_service_dirs {
+                        for special in [".trash", ".versions"] {
+                            let from = storage_root.join(special);
+                            if !from.is_dir() {
+                                continue;
+                            }
+                            plan.push(Source {
+                                label: "网盘文件",
+                                from,
+                                to: target.join("netdisk").join(special),
+                            });
+                        }
+                    }
+                }
             }
         }
     } else if selection.is_some_and(|paths| !paths.is_empty()) {
@@ -145,7 +193,35 @@ fn build_plan(
             to: target.join("manager"),
         });
     }
-    Ok(plan)
+    Ok((plan, scope, scope_dirs))
+}
+
+/// The directories the cold backup covers, and what is under them.
+///
+/// A path is inside the scope when it is one of the listed
+/// directories or is under one of them.  A listed directory that is
+/// inside this path is the other way round: this path holds it.
+fn scope_of(settings: &Settings, relative: &str) -> (bool, &'static str, Vec<String>, Vec<String>) {
+    let listed: Vec<String> = settings
+        .cold_backup_include_dirs
+        .iter()
+        .map(|d| d.trim().trim_matches('/').to_string())
+        .filter(|d| !d.is_empty())
+        .collect();
+    if listed.is_empty() {
+        return (true, "full", Vec::new(), Vec::new());
+    }
+    let inside: Vec<String> = listed
+        .iter()
+        .filter(|dir| relative == *dir || relative.starts_with(&format!("{dir}/")))
+        .cloned()
+        .collect();
+    let holds: Vec<String> = listed
+        .iter()
+        .filter(|dir| dir.starts_with(&format!("{relative}/")))
+        .cloned()
+        .collect();
+    (!inside.is_empty(), "listed", inside, holds)
 }
 
 /// The mirror of one tree.
@@ -651,15 +727,20 @@ pub fn run(
     let settings = state.settings.get();
     let want_data = settings.cold_backup_data;
     let want_manager = settings.cold_backup_manager;
-    let plan = build_plan(
+    let (plan, scope, scope_dirs) = build_plan(
         &target,
         &state.cfg.storage_root,
         &state.cfg.data_dir,
         want_data,
         want_manager,
         selection,
+        &settings.cold_backup_include_dirs,
+        settings.cold_backup_include_service_dirs,
     )?;
-    let partial = selection.is_some_and(|paths| !paths.is_empty());
+    // A run that covers only part of the netdisk does not say that the
+    // rest of it is safe, so it must not push the automatic backup a
+    // whole interval away.
+    let partial = scope != "full";
 
     // The marker says that this directory belongs to the cold backup.
     // A target that has a marker of another version is not touched.
@@ -770,6 +851,8 @@ pub fn run(
 
     let mut report = mirror.report;
     report.partial = partial;
+    report.scope = scope.to_string();
+    report.scope_dirs = scope_dirs;
     if !mirror.errors.is_empty() {
         report.message = mirror.errors.join("；");
     }
@@ -859,9 +942,14 @@ pub fn start(state: Arc<AppState>, selection: Option<Vec<String>>) -> Result<(),
                         report.message
                     )
                 } else if report.partial {
+                    let what = if report.scope == "manual" {
+                        format!("选中的 {} 个目录", selected_count)
+                    } else {
+                        format!("清单上的 {} 个目录", report.scope_dirs)
+                    };
                     format!(
-                        "只备了选中的 {} 个目录：复制了 {} 个文件，{} 个没动，删了 {} 个",
-                        selected_count, report.copied, report.skipped, report.deleted
+                        "只备了{}：复制了 {} 个文件，{} 个没动，删了 {} 个",
+                        what, report.copied, report.skipped, report.deleted
                     )
                 } else {
                     format!(
@@ -1065,6 +1153,17 @@ pub fn path_status(state: &AppState, path: &Path) -> AppResult<BackupPathStatus>
     };
     out.backup_path = backup_path.to_string_lossy().to_string();
 
+    // A place that the administrator left out of the list is not
+    // missing from the backup -- it was never meant to be there.
+    let (in_scope, scope_kind, covered_by, contains) = scope_of(&settings, &relative);
+    out.in_scope = in_scope;
+    out.scope_kind = scope_kind.to_string();
+    out.covered_by = covered_by;
+    out.contains = contains;
+    if !in_scope {
+        return Ok(out);
+    }
+
     if !backup_path.exists() {
         // Nothing over there: everything here is missing from it.
         out.backed_up = false;
@@ -1135,6 +1234,126 @@ pub fn path_status(state: &AppState, path: &Path) -> AppResult<BackupPathStatus>
     out.truncated = truncated;
     out.up_to_date = missing == 0 && changed == 0 && out.only_in_backup == 0;
     Ok(out)
+}
+
+/// How each directory of the cold backup's scope is doing.
+///
+/// The list is the scope: a directory that is on it should have a
+/// copy over there, and the answer says whether that copy is the
+/// same as what is here now.
+pub fn coverage(state: &AppState) -> AppResult<BackupCoverage> {
+    let settings = state.settings.get();
+    let mut out = BackupCoverage {
+        scope_kind: "full".to_string(),
+        dirs: Vec::new(),
+    };
+    let listed: Vec<String> = settings
+        .cold_backup_include_dirs
+        .iter()
+        .map(|d| d.trim().trim_matches('/').to_string())
+        .filter(|d| !d.is_empty())
+        .collect();
+    if listed.is_empty() {
+        // The whole netdisk is the scope: the top-level folders are
+        // what a person would want to see.
+        out.scope_kind = "full".to_string();
+        let root = &state.cfg.storage_root;
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return Ok(out);
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        for name in names {
+            let path = root.join(&name);
+            out.dirs.push(dir_status(state, &path, &name));
+        }
+        return Ok(out);
+    }
+
+    out.scope_kind = "listed".to_string();
+    for name in listed {
+        let path = state.cfg.storage_root.join(&name);
+        out.dirs.push(dir_status(state, &path, &name));
+    }
+    Ok(out)
+}
+
+/// How one directory of the scope is doing.
+fn dir_status(state: &AppState, path: &Path, relative: &str) -> BackupDirStatus {
+    let mut out = BackupDirStatus {
+        path: format!("/{relative}"),
+        exists: path.is_dir(),
+        ..Default::default()
+    };
+    if !out.exists {
+        return out;
+    }
+    let settings = state.settings.get();
+    if settings.cold_backup_path.trim().is_empty() || !settings.cold_backup_data {
+        return out;
+    }
+    let backup_path = PathBuf::from(settings.cold_backup_path.trim())
+        .join("netdisk")
+        .join(relative);
+    if !backup_path.exists() {
+        let (files, truncated) = count_files(path, MAX_FILES_COMPARED);
+        out.missing_in_backup = files;
+        out.truncated = truncated;
+        return out;
+    }
+    out.backed_up = true;
+
+    if path.is_file() {
+        if files_match(path, &backup_path) {
+            out.same = 1;
+            out.up_to_date = true;
+        } else {
+            out.changed_since_backup = 1;
+        }
+        return out;
+    }
+
+    let mut here: HashMap<String, Stamp> = HashMap::new();
+    let mut truncated = false;
+    collect_files(path, "", &mut here, MAX_FILES_COMPARED, &mut truncated);
+    let mut there: HashMap<String, Stamp> = HashMap::new();
+    let mut there_truncated = false;
+    collect_files(
+        &backup_path,
+        "",
+        &mut there,
+        MAX_FILES_COMPARED,
+        &mut there_truncated,
+    );
+    truncated = truncated || there_truncated;
+
+    for (name, stamp) in &here {
+        match there.get(name) {
+            None => out.missing_in_backup += 1,
+            Some(other) => {
+                if stamps_match(stamp, other) {
+                    out.same += 1;
+                } else {
+                    out.changed_since_backup += 1;
+                }
+            }
+        }
+    }
+    for name in there.keys() {
+        if !here.contains_key(name) {
+            out.only_in_backup += 1;
+        }
+    }
+    out.truncated = truncated;
+    out.up_to_date = out.missing_in_backup == 0
+        && out.changed_since_backup == 0
+        && out.only_in_backup == 0;
+    out
 }
 
 /// The size and the time of a file, or of the directory that holds it.
@@ -1383,21 +1602,103 @@ mod tests {
         let target = PathBuf::from("/srv/sdb/backup");
         let storage = PathBuf::from("/srv/sda/netdisk");
         let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
+        let no_dirs: Vec<String> = Vec::new();
 
-        let both = build_plan(&target, &storage, &manager, true, true, None).unwrap();
+        let (both, scope, _) =
+            build_plan(&target, &storage, &manager, true, true, None, &no_dirs, false).unwrap();
         assert_eq!(both.len(), 2);
         assert_eq!(both[0].to, target.join("netdisk"));
         assert_eq!(both[1].to, target.join("manager"));
+        assert_eq!(scope, "full");
 
-        let data_only = build_plan(&target, &storage, &manager, true, false, None).unwrap();
+        let (data_only, _, _) =
+            build_plan(&target, &storage, &manager, true, false, None, &no_dirs, false).unwrap();
         assert_eq!(data_only.len(), 1);
         assert_eq!(data_only[0].label, "网盘文件");
 
-        let manager_only = build_plan(&target, &storage, &manager, false, true, None).unwrap();
+        let (manager_only, _, _) =
+            build_plan(&target, &storage, &manager, false, true, None, &no_dirs, false).unwrap();
         assert_eq!(manager_only.len(), 1);
         assert_eq!(manager_only[0].label, "管理数据");
 
-        assert!(build_plan(&target, &storage, &manager, false, false, None).is_err());
+        assert!(
+            build_plan(&target, &storage, &manager, false, false, None, &no_dirs, false).is_err()
+        );
+    }
+
+    #[test]
+    fn a_list_narrows_the_backup_to_the_directories_on_it() {
+        let target = PathBuf::from("/srv/sdb/backup");
+        let storage = PathBuf::from("/srv/sda/netdisk");
+        let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
+        let listed = vec!["个人档案".to_string(), "我的专利".to_string()];
+
+        let (plan, scope, dirs) =
+            build_plan(&target, &storage, &manager, true, false, None, &listed, false).unwrap();
+        assert_eq!(scope, "listed");
+        assert_eq!(dirs, 2);
+        // One mirror per listed directory, and nothing else: the
+        // hundred gigabytes that are not on the list stay out.
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].from, storage.join("个人档案"));
+        assert_eq!(plan[0].to, target.join("netdisk").join("个人档案"));
+        assert_eq!(plan[1].to, target.join("netdisk").join("我的专利"));
+    }
+
+    #[test]
+    fn a_folders_picked_for_one_run_win_over_the_list() {
+        let target = PathBuf::from("/srv/sdb/backup");
+        let storage = PathBuf::from("/srv/sda/netdisk");
+        let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
+        let listed = vec!["个人档案".to_string()];
+        let picked = vec!["健康档案".to_string()];
+
+        let (plan, scope, _) =
+            build_plan(&target, &storage, &manager, true, false, Some(&picked), &listed, false)
+                .unwrap();
+        assert_eq!(scope, "manual");
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].from, storage.join("健康档案"));
+    }
+
+    #[test]
+    fn a_place_is_inside_the_scope_when_the_list_says_so() {
+        let listed = vec!["个人档案".to_string(), "资料/2026".to_string()];
+        let settings = Settings {
+            cold_backup_include_dirs: listed.clone(),
+            ..Default::default()
+        };
+
+        // The directory itself, and what is under it.
+        let (inside, kind, covered, holds) = scope_of(&settings, "个人档案");
+        assert!(inside);
+        assert_eq!(kind, "listed");
+        assert_eq!(covered, vec!["个人档案".to_string()]);
+        assert!(holds.is_empty());
+
+        let (inside, _, covered, holds) = scope_of(&settings, "个人档案/照片");
+        assert!(inside);
+        assert_eq!(covered, vec!["个人档案".to_string()]);
+
+        // A directory that holds one of the listed ones.
+        let (inside, _, covered, holds) = scope_of(&settings, "资料");
+        assert!(!inside);
+        assert!(covered.is_empty());
+        assert_eq!(holds, vec!["资料/2026".to_string()]);
+
+        // Something that is not on the list at all.
+        let (inside, _, _, _) = scope_of(&settings, "我的专利");
+        assert!(!inside);
+    }
+
+    #[test]
+    fn an_empty_list_means_the_whole_netdisk() {
+        let settings = Settings::default();
+        let (inside, kind, covered, holds) = scope_of(&settings, "任何地方");
+        assert!(inside);
+        assert_eq!(kind, "full");
+        assert!(covered.is_empty());
+        assert!(holds.is_empty());
     }
 
     #[test]
@@ -1569,13 +1870,20 @@ mod tests {
         let manager = PathBuf::from("/home/u/.local/share/sfm-rs");
         let picked = vec!["健康档案".to_string(), "资料/2026".to_string()];
 
-        let plan = build_plan(&target, &storage, &manager, true, false, Some(&picked)).unwrap();
+        let no_dirs: Vec<String> = Vec::new();
+        let (plan, scope, _) =
+            build_plan(&target, &storage, &manager, true, false, Some(&picked), &no_dirs, false)
+                .unwrap();
+        assert_eq!(scope, "manual");
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].from, storage.join("健康档案"));
         assert_eq!(plan[0].to, target.join("netdisk").join("健康档案"));
         assert_eq!(plan[1].to, target.join("netdisk").join("资料").join("2026"));
 
         // Picking folders while the netdisk part is switched off says so.
-        assert!(build_plan(&target, &storage, &manager, false, true, Some(&picked)).is_err());
+        assert!(
+            build_plan(&target, &storage, &manager, false, true, Some(&picked), &no_dirs, false)
+                .is_err()
+        );
     }
 }

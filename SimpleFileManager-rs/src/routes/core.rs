@@ -2562,6 +2562,19 @@ pub async fn cold_backup_run(
     Ok(Json(state.backup.describe(&state)))
 }
 
+/// How each directory of the cold backup's scope is doing.
+///
+/// The list is the scope, so this is the page that answers "is what I
+/// put on the list really being backed up, and is the copy the same
+/// as what I have?".
+pub async fn cold_backup_coverage(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> AppResult<Json<BackupCoverage>> {
+    ensure_admin(&user)?;
+    Ok(Json(crate::backup::coverage(&state)?))
+}
+
 /// Stop the cold backup that is running.
 pub async fn cold_backup_stop(
     State(state): State<Arc<AppState>>,

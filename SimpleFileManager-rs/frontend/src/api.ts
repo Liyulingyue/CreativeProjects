@@ -1,5 +1,5 @@
 import type {
-  AgentPlan, AppSettings, AutoIndexStatus, BackupPathStatus, ColdBackupStatus,
+  AgentPlan, AppSettings, AutoIndexStatus, BackupCoverage, BackupPathStatus, ColdBackupStatus,
   LLMProvider, LLMProviderCreate, LLMProviderUpdate,
   EmbeddingProvider, EmbeddingProviderCreate, EmbeddingProviderUpdate,
   PlanActionType, PathInspection,
@@ -305,6 +305,18 @@ export async function updateSettings(updates: Partial<AppSettings>): Promise<App
 export async function fetchInspect(path: string): Promise<PathInspection> {
   const res = await authFetch(`${API_BASE}/fs/inspect?path=${encodeURIComponent(path)}`);
   if (!res.ok) throw await apiError(res, '读取信息失败');
+  return res.json();
+}
+
+/**
+ * How each directory of the cold backup's scope is doing.
+ *
+ * The list is the scope, so this answers "is what I put on the list
+ * really being backed up, and is the copy the same as what I have?".
+ */
+export async function fetchBackupCoverage(): Promise<BackupCoverage> {
+  const res = await authFetch(`${API_BASE}/settings/cold_backup/coverage`);
+  if (!res.ok) throw await apiError(res, '读取冷备覆盖情况失败');
   return res.json();
 }
 

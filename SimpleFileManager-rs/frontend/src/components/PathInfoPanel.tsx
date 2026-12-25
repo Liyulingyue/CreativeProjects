@@ -112,9 +112,15 @@ export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => 
                 <div className="space-y-2">
                   <div className="flex items-start gap-2 text-sm text-slate-700">
                     <Icon
-                      name={backup.up_to_date ? 'checkCircle' : 'alert'}
+                      name={backup.in_scope
+                        ? (backup.up_to_date ? 'checkCircle' : 'alert')
+                        : 'info'}
                       size={16}
-                      className={`flex-shrink-0 mt-0.5 ${backup.up_to_date ? 'text-green-600' : 'text-amber-600'}`}
+                      className={`flex-shrink-0 mt-0.5 ${
+                        !backup.in_scope ? 'text-slate-400'
+                          : backup.up_to_date ? 'text-green-600'
+                            : 'text-amber-600'
+                      }`}
                     />
                     <span>{backupWord(backup)}</span>
                   </div>
@@ -218,6 +224,14 @@ export function PathInfoPanel({ path, onClose }: { path: string; onClose: () => 
 
 /** What the cold backup holds of a place, in words. */
 function backupWord(backup: BackupPathStatus): string {
+  if (!backup.in_scope) {
+    // A directory that is not on the list was never meant to be in
+    // the backup; saying it is "missing" would be a lie.
+    if (backup.contains.length > 0) {
+      return `这个位置不在冷备清单里，但清单上有 ${backup.contains.length} 个目录在里面：${backup.contains.join('、')}。`;
+    }
+    return '这个位置不在冷备清单里，所以不在冷备盘上——清单管的是哪些目录要备。';
+  }
   if (!backup.backed_up) {
     return '冷备盘上还没有这个地方 —— 这里的东西只有一份。';
   }

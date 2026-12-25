@@ -149,6 +149,10 @@ pub fn build(state: Arc<AppState>) -> Router {
             post(core::cold_backup_stop),
         )
         .route(
+            "/api/settings/cold_backup/coverage",
+            get(core::cold_backup_coverage),
+        )
+        .route(
             "/api/settings/index_status",
             get(core::settings_index_stats),
         )
