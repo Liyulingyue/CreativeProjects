@@ -490,6 +490,11 @@ curl -X PATCH "$SFM_SERVER/api/auth/tokens/<id>" \
   -H 'Content-Type: application/json' \
   -d '{"name":"备份任务"}'
 
+# 换一把新密钥。名字、权限、可见目录、有效期全都保留，只换密钥本身，
+# 旧的立刻失效。副本弄丢了用这个，不用重新配一遍规则。
+curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/rotate" \
+  -H "Authorization: Bearer $SESSION"
+
 # 吊销
 curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
   -H "Authorization: Bearer $SESSION"
@@ -498,10 +503,17 @@ curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
 名字留空会按**签发时刻**命名（`apikey-20261225-1154`），最长 100 个字。
 不给名字的 key 不会撞名 —— 列表里就是靠名字分清哪一把的。
 
-注意：用 API token 调 `PATCH /api/auth/tokens/<id>` 和 `DELETE /api/auth/tokens/<id>`
-都可以，但只能改/吊销自己的 token；`read` token 不能改别的 token 或提升权限。
+**密钥的明文只显示一次**，服务器只留 SHA-256 哈希，给不出来。
+但这不等于「弄丢了就没了」：对这把 key 执行 `rotate` 就能拿到一把新的，
+名字和规则都还在。想换密钥的原因通常也正是这个 —— 怀疑旧的那把泄露了，
+换一把旧的立刻作废。
 
-页面上的做法：设置页「API Token」卡片里，点一下名字就能改，回车保存，Esc 取消。
+注意：用 API token 调 `PATCH /api/auth/tokens/<id>`、`POST /api/auth/tokens/<id>/rotate`
+和 `DELETE /api/auth/tokens/<id>` 都可以，但只能改/换/吊销自己的 token；
+`read` token 不能动别的 token 或提升权限。
+
+页面上的做法：设置页「安全」→「API Token」卡片里，点一下名字就能改（回车保存，Esc 取消），
+点「换一把」就换一把新密钥（旧的立刻失效，名字和规则不变），点「吊销」就吊销。
 
 ---
 

@@ -789,6 +789,21 @@ export async function renameApiToken(id: string, name: string): Promise<void> {
 }
 
 /**
+ * Give a key a new secret.
+ *
+ * The key keeps its name, its scopes and its visible directories;
+ * only the secret changes, and the old one stops working at once.
+ * This is the way out of "the copy of the token is lost" without
+ * re-doing the whole setup of the key -- the plaintext comes back
+ * once, for the same reason it does when a key is created.
+ */
+export async function rotateApiToken(id: string): Promise<{ id: string; token: string; warning: string }> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}/rotate`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, '换密钥失败');
+  return res.json();
+}
+
+/**
  * One rule of a key's view: what it may do at a path.
  *
  * "none" means the path is not even visible, "read" means it can be

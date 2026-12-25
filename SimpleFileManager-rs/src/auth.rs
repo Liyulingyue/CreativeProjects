@@ -486,6 +486,47 @@ impl AuthService {
         Ok((info, token))
     }
 
+    /// Give a key a new secret, keeping everything else about it.
+    ///
+    /// This is the way out of "the copy of the token is gone": the
+    /// key stays the same key -- same name, same scopes, same visible
+    /// directories, same expiry -- and only the secret changes.  The
+    /// old secret stops working at once, which is the point: a secret
+    /// that may have leaked can be killed without losing the setup.
+    ///
+    /// Re-creating a key instead would mean re-doing the name and
+    /// the whole set of directory rules, and the rules are the part
+    /// nobody wants to redo.
+    ///
+    /// The plaintext is returned once, for the same reason it is
+    /// returned once when the key is created: only its hash is kept.
+    /// The rule is the one that holds for revoking as well -- the key
+    /// belongs to the account that issued it, and to nobody else.
+    pub fn rotate_api_token(&self, user_id: &str, id: &str) -> AppResult<Option<String>> {
+        let user_id = user_id.to_string();
+        let id = id.to_string();
+        let token = format!("sfm_{}", random_hex(32));
+        let token_hash = sha256_hex(token.as_bytes());
+        let prefix: String = token.chars().take(12).collect();
+        self.db.call_sync(move |conn| {
+            let exists: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+                    rusqlite::params![id, user_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            conn.execute(
+                "UPDATE api_tokens SET token_hash = ?1, prefix = ?2 WHERE id = ?3 AND user_id = ?4",
+                rusqlite::params![token_hash, prefix, id, user_id],
+            )?;
+            Ok(Some(token))
+        })
+    }
+
     /// Every key of the netdisk, with the account it was handed out
     /// by.
     ///
@@ -1449,6 +1490,60 @@ mod tests {
             .is_none());
         let listed = auth.list_api_tokens(&owner.id).unwrap();
         assert_eq!(listed[0].name, "agent");
+    }
+
+    #[test]
+    fn a_rotated_key_is_the_same_key_with_a_new_secret() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, old_token) = auth
+            .create_api_token(&user, "饮食健康管理", &["read".to_string()], 30, "none", "write", false)
+            .unwrap();
+
+        let new_token = auth
+            .rotate_api_token(&user.id, &info.id)
+            .unwrap()
+            .expect("这把 key 是这个账号的");
+        assert_ne!(new_token, old_token);
+
+        // The old secret is dead.
+        assert!(auth.user_for_api_token(&old_token).unwrap().is_none());
+        // The new one works, and it is the same key: same id, same
+        // name, same scopes, same visible directories.
+        let found = auth
+            .user_for_api_token(&new_token)
+            .unwrap()
+            .expect("新密钥应该能用");
+        assert_eq!(found.token_id.as_deref(), Some(info.id.as_str()));
+        assert_eq!(found.default_mode.as_deref(), Some("none"));
+
+        let listed = auth.list_api_tokens(&user.id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, info.id);
+        assert_eq!(listed[0].name, "饮食健康管理");
+        assert_eq!(listed[0].scopes, info.scopes);
+        assert_eq!(listed[0].default_mode, "none");
+        // The prefix is how the key is recognised in the list, so it
+        // has to follow the secret.
+        assert_eq!(listed[0].prefix, new_token.chars().take(12).collect::<String>());
+    }
+
+    #[test]
+    fn a_key_of_another_account_cannot_be_rotated() {
+        let (auth, _dir) = test_service();
+        let first = auth.create_user("one", "password123", "admin").unwrap();
+        let second = auth.create_user("two", "password123", "admin").unwrap();
+        let owner = auth_user(&first);
+        let stranger = auth_user(&second);
+        let (info, _token) = auth
+            .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false)
+            .unwrap();
+
+        assert!(auth
+            .rotate_api_token(&stranger.id, &info.id)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -420,6 +420,36 @@ pub async fn api_tokens_list(
     Ok(Json(json!({"tokens": tokens, "count": tokens.len()})))
 }
 
+/// Give a key a new secret.
+///
+/// The key keeps its name, its scopes and its visible directories;
+/// only the secret changes, and the old one stops working at once.
+/// This is the way out of "the copy of the token is lost" without
+/// re-doing the whole setup of the key.
+pub async fn api_token_rotate(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    // A key may rotate itself, and nothing else: the other keys of
+    // the account it was issued from are not its to touch.
+    if let Some(token_id) = user.token_id.as_deref() {
+        if token_id != id {
+            return Err(AppError::Forbidden("这把 key 只能换自己的".into()));
+        }
+    }
+    let Some(token) = state.auth.rotate_api_token(&user.id, &id)? else {
+        return Err(AppError::NotFound("找不到这个 token".into()));
+    };
+    crate::audit::record(&state, &user, "token.rotated", &id, "");
+    Ok(Json(json!({
+        "success": true,
+        "id": id,
+        "token": token,
+        "warning": "旧密钥已经失效 —— 正在用它的脚本要换成这一把。",
+    })))
+}
+
 /// Rename a key.
 ///
 /// The name is the only label a key carries, and it is what tells two

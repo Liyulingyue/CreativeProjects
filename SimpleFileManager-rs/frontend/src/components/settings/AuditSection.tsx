@@ -19,6 +19,7 @@ const ACTION_WORDS: Record<string, string> = {
   'auth.password_changed': '改了密码',
   'token.created': '签发了密钥',
   'token.renamed': '给密钥改了名',
+  'token.rotated': '给密钥换了新密钥',
   'token.revoked': '吊销了密钥',
   'token.rule_set': '改了可见范围',
   'token.rule_deleted': '删了规则',

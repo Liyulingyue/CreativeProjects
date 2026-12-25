@@ -7,6 +7,7 @@ import {
   listApiTokens,
   renameApiToken,
   revokeApiToken,
+  rotateApiToken,
   setGlobalAclRule,
   setTokenAclDefault,
   setTokenAclPermission,
@@ -511,10 +512,12 @@ export function ApiTokensCard({
   const [maxMode, setMaxMode] = useState('write');
   const [busy, setBusy] = useState(false);
   // The plaintext exists only in this one response. It is shown here,
-  // once, and never asked for again. The id is kept alongside it so
-  // that revoking that token takes the secret off the screen too --
-  // there is no point showing a token that no longer works.
-  const [fresh, setFresh] = useState<{ id: string; token: string } | null>(null);
+  // once, and never asked for again -- but the key is not lost when
+  // the copy is: it can be given a new secret ("换一把"), which keeps
+  // its name and its rules. The id is kept alongside it so that
+  // revoking that token takes the secret off the screen too -- there
+  // is no point showing a token that no longer works.
+  const [fresh, setFresh] = useState<{ id: string; token: string; kind: 'created' | 'rotated' } | null>(null);
   // Which key has its rules open, and what they are.
   const [openId, setOpenId] = useState<string | null>(null);
   const [acl, setAcl] = useState<TokenAcl | null>(null);
@@ -573,7 +576,7 @@ export function ApiTokensCard({
         expires_days: expiresDays,
         max_mode: maxMode,
       });
-      setFresh({ id: created.id, token: created.token });
+      setFresh({ id: created.id, token: created.token, kind: 'created' });
       setName('');
       setScopes(['read']);
       setMaxMode('write');
@@ -595,6 +598,26 @@ export function ApiTokensCard({
       await refresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : '吊销失败', 'error');
+    }
+  };
+
+  // The way out of "the copy of the token is gone".  The key keeps
+  // its name, its scopes and its visible directories; only the
+  // secret changes, and the old one stops working at once.
+  const handleRotate = async (token: ApiTokenInfo) => {
+    if (
+      !window.confirm(
+        `给「${token.name}」换一把新密钥？\n\n` +
+          `名字、权限、可见目录都不变。旧的密钥立刻失效 —— 正在用它的脚本要换成新的。`,
+      )
+    ) return;
+    try {
+      const rotated = await rotateApiToken(token.id);
+      setFresh({ id: rotated.id, token: rotated.token, kind: 'rotated' });
+      toast('已换一把 —— 旧密钥已经失效', 'success');
+      await refresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '换密钥失败', 'error');
     }
   };
 
@@ -658,8 +681,15 @@ export function ApiTokensCard({
 
         {fresh && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-            <div className="text-xs font-medium text-amber-800 mb-2">
-              这是唯一一次显示完整 token —— 关闭后无法再查看，请现在复制走。
+            <div className="text-xs font-medium text-amber-800 mb-1">
+              {fresh.kind === 'rotated' ? '这是新的密钥，旧的已经失效了。' : '这是新签发的密钥。'}
+            </div>
+            <div className="text-xs text-amber-700 mb-2 leading-relaxed">
+              {fresh.kind === 'rotated'
+                ? '正在用旧密钥的脚本要换成这一把，否则它们会开始收到 401。'
+                : '完整内容只显示这一次 —— 服务器只留哈希，给不出来。'}
+              副本弄丢了不要紧：在列表里点「换一把」，名字、权限、可见目录都保留，
+              只是换一个密钥（旧的会立刻失效）。
             </div>
             <div className="flex items-center gap-2">
               <code className="flex-1 min-w-0 text-xs font-mono bg-white border border-amber-200 rounded px-2 py-1.5 break-all select-all">
@@ -758,6 +788,13 @@ export function ApiTokensCard({
                           {token.rule_count > 0 && !isOpen ? `（${token.rule_count}）` : ''}
                         </button>
                       )}
+                      <button
+                        onClick={() => handleRotate(token)}
+                        title="换一把新的密钥。名字、权限、可见目录都不变，只有密钥变；旧的立刻失效。"
+                        className="px-2 py-1 rounded text-xs text-slate-500 hover:bg-slate-50 transition-colors"
+                      >
+                        换一把
+                      </button>
                       <button
                         onClick={() => handleRevoke(token)}
                         className="px-2 py-1 rounded text-xs text-red-500 hover:bg-red-50 transition-colors"
