@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   fetchColdBackupStatus,
-  fetchTree,
   runColdBackup,
   stopColdBackup,
-  type TreeNode,
 } from '../../api';
 import type { AppSettings, ColdBackupStatus } from '../../types';
 import { Sheet } from '../ui/Dialog';
+import { FolderTree } from '../ui/FolderTree';
 import { Icon } from '../ui/Icon';
 import { useToast } from '../ui/Toast';
 import { Card, Field, Toggle, inputClass } from './shared';
@@ -23,19 +22,6 @@ interface Props {
 /** How long to wait between two looks at the status. */
 const POLL_MS = 2000;
 
-interface FolderOption {
-  path: string;
-  depth: number;
-}
-
-/** Every folder in the netdisk, with how deep it sits. */
-function flattenDirs(node: TreeNode, depth: number, out: FolderOption[]) {
-  if (node.path !== '/') out.push({ path: node.path, depth });
-  (node.children ?? []).forEach(child => {
-    if (child.is_dir) flattenDirs(child, depth + 1, out);
-  });
-}
-
 export function ColdBackupSection({ settings, set, savedPath }: Props) {
   const { toast } = useToast();
   const [status, setStatus] = useState<ColdBackupStatus | null>(null);
@@ -43,7 +29,6 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
   // Picking a few folders for one manual run: the list comes from the
   // netdisk itself, and nothing is remembered after the run.
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickList, setPickList] = useState<FolderOption[] | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   // The poller is stopped when the page is left, so that a running
   // backup is not watched from a page nobody is looking at.
@@ -103,15 +88,6 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
   const openPicker = () => {
     setPicked([]);
     setPickerOpen(true);
-    if (pickList === null) {
-      fetchTree('/', 3)
-        .then(root => {
-          const out: FolderOption[] = [];
-          flattenDirs(root, 0, out);
-          setPickList(out);
-        })
-        .catch(() => setPickList([]));
-    }
   };
 
   // Choosing a parent covers what is under it, so the children that
@@ -123,8 +99,6 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
       return [...kept, path];
     });
   };
-
-  const coveredByParent = (path: string) => picked.some(p => p !== path && path.startsWith(`${p}/`));
 
   const stop = async () => {
     setIsBusy(true);
@@ -334,40 +308,13 @@ export function ColdBackupSection({ settings, set, savedPath }: Props) {
             挑一个上级目录就包含它下面所有东西。
           </p>
           <div className="border border-slate-200 rounded-lg overflow-hidden">
-            {pickList === null ? (
-              <div className="px-3 py-4 text-xs text-slate-400 text-center">正在读目录…</div>
-            ) : pickList.length === 0 ? (
-              <div className="px-3 py-4 text-xs text-slate-400 text-center">网盘里还没有子文件夹。</div>
-            ) : (
-              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                {pickList.map(folder => {
-                  const covered = coveredByParent(folder.path);
-                  const checked = picked.includes(folder.path) || covered;
-                  return (
-                    <label
-                      key={folder.path}
-                      className={`flex items-center gap-2 px-3 py-2 hover:bg-slate-50 ${covered ? 'opacity-60' : 'cursor-pointer'}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={covered}
-                        onChange={() => togglePicked(folder.path)}
-                        className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-400 flex-shrink-0"
-                      />
-                      <span
-                        style={{ paddingLeft: `${Math.max(0, folder.depth - 1) * 16}px` }}
-                        className="flex items-center gap-1.5 text-sm text-slate-700 min-w-0"
-                      >
-                        <Icon name="folder" size={14} className="text-amber-500 flex-shrink-0" />
-                        <span className="truncate" title={folder.path}>{folder.path}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
+            <div className="max-h-72 overflow-y-auto">
+              <FolderTree multiple selected={picked} onToggle={togglePicked} />
+            </div>
           </div>
+          <p className="text-[11px] text-slate-400">
+            点箭头展开，点名字勾选；勾上一个上级目录就包含它下面所有东西。
+          </p>
           {picked.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {picked.map(path => (

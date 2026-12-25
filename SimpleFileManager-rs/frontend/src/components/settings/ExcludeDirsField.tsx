@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { fetchTree, type TreeNode } from '../../api';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui/Icon';
+import { FolderTree } from '../ui/FolderTree';
 import { inputClass } from './shared';
 
 interface Props {
@@ -28,12 +28,6 @@ function unacceptable(path: string): string | null {
   return null;
 }
 
-function collect(node: TreeNode, out: string[]) {
-  if (!node.is_dir) return;
-  if (node.path !== '/') out.push(normalize(node.path));
-  (node.children ?? []).forEach(child => collect(child, out));
-}
-
 /**
  * The directories that are kept out of the index.
  *
@@ -41,25 +35,16 @@ function collect(node: TreeNode, out: string[]) {
  * directories comes from the netdisk itself, so the paths are picked
  * rather than typed -- but typing still works, for a directory that is
  * deeper than the tree goes.
+ *
+ * The tree opens one level at a time: a netdisk with a thousand
+ * folders in it does not turn into a thousand rows, and the folders
+ * nobody is looking for are never read at all.
  */
 export function ExcludeDirsField({ value, onChange, id }: Props) {
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(false);
-  const [dirs, setDirs] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
-
-  // The tree is only asked for when the list is opened, and then once.
-  useEffect(() => {
-    if (!open || dirs) return;
-    fetchTree('/', 3)
-      .then(node => {
-        const out: string[] = [];
-        collect(node, out);
-        setDirs(out);
-      })
-      .catch(() => setDirs([]));
-  }, [open, dirs]);
 
   // Clicking anywhere else closes the list.
   useEffect(() => {
@@ -85,13 +70,6 @@ export function ExcludeDirsField({ value, onChange, id }: Props) {
   };
 
   const remove = (path: string) => onChange(value.filter(v => v !== path));
-
-  // What the list shows: the directories that are not in yet, and the
-  // ones the text matches.
-  const shown = useMemo(() => {
-    const q = normalize(draft).toLowerCase();
-    return (dirs ?? []).filter(d => !value.includes(d) && (!q || d.toLowerCase().includes(q)));
-  }, [dirs, value, draft]);
 
   return (
     <div className="relative" ref={boxRef}>
@@ -140,25 +118,11 @@ export function ExcludeDirsField({ value, onChange, id }: Props) {
       </div>
 
       {open && (
-        <div className="absolute z-20 mt-1 w-full max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg py-1">
-          {dirs === null && (
-            <div className="px-3 py-2 text-xs text-slate-400">正在读目录…</div>
-          )}
-          {dirs !== null && shown.length === 0 && (
-            <div className="px-3 py-2 text-xs text-slate-400">
-              {draft ? '没有匹配的目录' : '没有可挑的目录了'}
-            </div>
-          )}
-          {shown.map(path => (
-            <button
-              key={path}
-              type="button"
-              onClick={() => { add(path); setOpen(false); }}
-              className="w-full text-left px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50 flex items-center gap-1.5">
-              <Icon name="folder" size={12} className="text-slate-400 flex-shrink-0" />
-              <span className="truncate">{path}</span>
-            </button>
-          ))}
+        <div className="absolute z-20 mt-1 w-full max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg py-1">
+          <FolderTree
+            existing={value.map(p => `/${p}`)}
+            onPick={path => { add(path); setOpen(false); }}
+          />
         </div>
       )}
 
