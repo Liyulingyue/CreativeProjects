@@ -483,13 +483,24 @@ curl -H "Authorization: Bearer $SFM_TOKEN" "$SFM_SERVER/api/settings"
 # 列出自己的 token（不返回明文）
 curl -H "Authorization: Bearer $SESSION" "$SFM_SERVER/api/auth/tokens"
 
+# 改名。名字只是给人看的标签，改它不影响这把 key 的任何权限，
+# 但它是列表里唯一能区分两把 key 的东西 —— 吊销前值得先确认自己看的是哪一把。
+curl -X PATCH "$SFM_SERVER/api/auth/tokens/<id>" \
+  -H "Authorization: Bearer $SESSION" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"备份任务"}'
+
 # 吊销
 curl -X DELETE "$SFM_SERVER/api/auth/tokens/<id>" \
   -H "Authorization: Bearer $SESSION"
 ```
 
-注意：用 API token 调 `DELETE /api/auth/tokens/<id>` 也可以，但只能吊销自己的 token；
-`read` token 不能吊销其他 token 或提升权限。
+名字留空会落回默认的 `api-token`，最长 100 个字。
+
+注意：用 API token 调 `PATCH /api/auth/tokens/<id>` 和 `DELETE /api/auth/tokens/<id>`
+都可以，但只能改/吊销自己的 token；`read` token 不能改别的 token 或提升权限。
+
+页面上的做法：设置页「API Token」卡片里，点一下名字就能改，回车保存，Esc 取消。
 
 ---
 

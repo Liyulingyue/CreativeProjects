@@ -30,7 +30,7 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/auth/password", post(core::change_password))
         .route("/api/auth/tokens", get(core::api_tokens_list))
         .route("/api/auth/tokens", post(core::api_tokens_create))
-        .route("/api/auth/tokens/{id}", delete(core::api_tokens_revoke))
+        .route("/api/auth/tokens/{id}", delete(core::api_tokens_revoke).patch(core::api_token_rename))
         .route("/api/auth/tokens/{id}/acl", get(core::api_token_acl))
         .route("/api/auth/tokens/{id}/acl", post(core::api_token_acl_set))
         .route("/api/auth/tokens/{id}/acl/default", post(core::api_token_acl_default))

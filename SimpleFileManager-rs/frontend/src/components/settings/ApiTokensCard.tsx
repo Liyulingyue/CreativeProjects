@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createApiToken,
   deleteTokenAclRule,
   fetchGlobalAcl,
   fetchTokenAcl,
   listApiTokens,
+  renameApiToken,
   revokeApiToken,
   setGlobalAclRule,
   setTokenAclDefault,
@@ -404,6 +405,89 @@ function AclEditor({
   );
 }
 
+/**
+ * A key's name, editable where it is shown.
+ *
+ * The name is the only label a key carries, so the place where
+ * somebody is deciding which key to revoke is exactly the place
+ * where they need to fix a name that was typed carelessly.  Nothing
+ * about the key itself moves when the name changes -- the same key,
+ * the same powers, a better label.
+ */
+function TokenName({ token, onRenamed }: { token: ApiTokenInfo; onRenamed: () => void }) {
+  const { toast } = useToast();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(token.name);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Escape throws the edit away; the blur that follows the edit box
+  // disappearing must not save it.
+  const cancelled = useRef(false);
+
+  useEffect(() => {
+    if (editing) inputRef.current?.focus();
+  }, [editing]);
+
+  const save = async () => {
+    if (cancelled.current) {
+      cancelled.current = false;
+      return;
+    }
+    const next = value.trim();
+    setEditing(false);
+    if (!next || next === token.name) {
+      setValue(token.name);
+      return;
+    }
+    try {
+      await renameApiToken(token.id, next);
+      toast('已改名', 'success');
+      onRenamed();
+    } catch (e) {
+      setValue(token.name);
+      toast(e instanceof Error ? e.message : '改名失败', 'error');
+    }
+  };
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          cancelled.current = false;
+          setValue(token.name);
+          setEditing(true);
+        }}
+        title="点一下改名字（回车保存，Esc 取消）"
+        className="font-medium text-sm text-slate-800 truncate text-left hover:text-indigo-600 transition-colors"
+      >
+        {token.name}
+      </button>
+    );
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      className="font-medium text-sm text-slate-800 border border-indigo-300 rounded px-1.5 py-0.5 focus:outline-none focus:ring-2 focus:ring-indigo-400/30 max-w-[220px]"
+      value={value}
+      maxLength={100}
+      onChange={e => setValue(e.target.value)}
+      onKeyDown={e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void save();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelled.current = true;
+          setValue(token.name);
+          setEditing(false);
+        }
+      }}
+      onBlur={() => void save()}
+    />
+  );
+}
+
 export function ApiTokensCard({
   isAdmin,
   sandboxEnabled = false,
@@ -614,7 +698,7 @@ export function ApiTokensCard({
                   <div className="flex items-start gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium text-sm text-slate-800 truncate">{token.name}</span>
+                        <TokenName token={token} onRenamed={refresh} />
                         {token.scopes.map(scope => (
                           <span
                             key={scope}

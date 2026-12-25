@@ -432,11 +432,7 @@ impl AuthService {
             "read" | "ro" | "只读" => "read".to_string(),
             _ => "write".to_string(),
         };
-        let name: String = if name.trim().is_empty() {
-            "api-token".to_string()
-        } else {
-            name.trim().chars().take(100).collect()
-        };
+        let name = normalize_token_name(name);
         let token = format!("sfm_{}", random_hex(32));
         let token_hash = sha256_hex(token.as_bytes());
         let prefix: String = token.chars().take(12).collect();
@@ -572,6 +568,28 @@ impl AuthService {
             let changed = conn.execute(
                 "UPDATE api_tokens SET sandbox = ?1 WHERE id = ?2",
                 rusqlite::params![if enabled { 1 } else { 0 }, id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Give a key a different name.
+    ///
+    /// The name is the only label a key has.  It says nothing about
+    /// what the key can do, which is exactly why it is worth changing:
+    /// it is what tells two keys apart when somebody is about to
+    /// revoke one.
+    ///
+    /// The rule is the one that holds for revoking as well: the key
+    /// belongs to the account that issued it, and to nobody else.
+    pub fn rename_api_token(&self, user_id: &str, id: &str, name: &str) -> AppResult<bool> {
+        let user_id = user_id.to_string();
+        let id = id.to_string();
+        let name = normalize_token_name(name);
+        self.db.call_sync(move |conn| {
+            let changed = conn.execute(
+                "UPDATE api_tokens SET name = ?1 WHERE id = ?2 AND user_id = ?3",
+                rusqlite::params![name, id, user_id],
             )?;
             Ok(changed > 0)
         })
@@ -1174,6 +1192,22 @@ impl AuthService {
     }
 }
 
+/// The name of a key, as it will be stored.
+///
+/// A name is a label for a person, not a rule for the machine, so
+/// there is not much to check: it has to be something, and it has to
+/// fit on a line.  An empty name falls back to the same one a key
+/// created without a name gets, so that "no name" and "no name yet"
+/// cannot be told apart.
+fn normalize_token_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        "api-token".to_string()
+    } else {
+        trimmed.chars().take(100).collect()
+    }
+}
+
 pub fn hash_password(password: &str, salt: &str) -> String {
     let mut out = [0u8; 32];
     pbkdf2_hmac::<Sha256>(
@@ -1340,6 +1374,56 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(listed[0].sandbox);
         assert_eq!(listed[0].default_mode, "none");
+    }
+
+    #[test]
+    fn a_key_can_be_given_another_name() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, _token) = auth
+            .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false)
+            .unwrap();
+
+        assert!(auth.rename_api_token(&user.id, &info.id, "备份任务").unwrap());
+        let listed = auth.list_api_tokens(&user.id).unwrap();
+        assert_eq!(listed[0].name, "备份任务");
+        // The name is a label, not a rule: nothing else about the key
+        // moves when it changes.
+        assert_eq!(listed[0].prefix, info.prefix);
+        assert_eq!(listed[0].scopes, info.scopes);
+        assert_eq!(listed[0].max_mode, info.max_mode);
+    }
+
+    #[test]
+    fn a_key_of_another_account_cannot_be_renamed() {
+        let (auth, _dir) = test_service();
+        let first = auth.create_user("one", "password123", "admin").unwrap();
+        let second = auth.create_user("two", "password123", "admin").unwrap();
+        let owner = auth_user(&first);
+        let stranger = auth_user(&second);
+        let (info, _token) = auth
+            .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false)
+            .unwrap();
+
+        assert!(!auth.rename_api_token(&stranger.id, &info.id, "偷来的").unwrap());
+        let listed = auth.list_api_tokens(&owner.id).unwrap();
+        assert_eq!(listed[0].name, "agent");
+    }
+
+    #[test]
+    fn a_name_that_is_nothing_falls_back_to_the_default() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let user = auth_user(&created);
+        let (info, _token) = auth
+            .create_api_token(&user, "", &["read".to_string()], 30, "all", "write", false)
+            .unwrap();
+        assert_eq!(info.name, "api-token");
+
+        assert!(auth.rename_api_token(&user.id, &info.id, "   ").unwrap());
+        let listed = auth.list_api_tokens(&user.id).unwrap();
+        assert_eq!(listed[0].name, "api-token");
     }
 
     #[test]

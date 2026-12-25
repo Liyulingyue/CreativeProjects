@@ -773,6 +773,22 @@ export async function revokeApiToken(id: string): Promise<void> {
 }
 
 /**
+ * Give a key another name.
+ *
+ * The name is the only label a key has, and it is what tells two keys
+ * apart when somebody is about to revoke one.  It grants nothing and
+ * takes nothing away, so it can be changed at any time.
+ */
+export async function renameApiToken(id: string, name: string): Promise<void> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) throw await apiError(res, '改名失败');
+}
+
+/**
  * One rule of a key's view: what it may do at a path.
  *
  * "none" means the path is not even visible, "read" means it can be

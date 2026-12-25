@@ -144,6 +144,13 @@ pub struct CreateApiTokenRequest {
     pub sandbox: bool,
 }
 
+#[derive(Deserialize)]
+pub struct RenameApiTokenRequest {
+    /// The new label.  An empty one falls back to "api-token".
+    #[serde(default)]
+    pub name: String,
+}
+
 fn default_token_expiry_days() -> i64 {
     365
 }
@@ -410,6 +417,32 @@ pub async fn api_tokens_list(
         tokens.retain(|token| token.id == token_id);
     }
     Ok(Json(json!({"tokens": tokens, "count": tokens.len()})))
+}
+
+/// Rename a key.
+///
+/// The name is the only label a key carries, and it is what tells two
+/// keys apart in the list -- so it is worth being able to fix one
+/// that was named carelessly.  It grants nothing and takes nothing
+/// away, which is why this is allowed where revoking is careful.
+pub async fn api_token_rename(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<RenameApiTokenRequest>,
+) -> AppResult<Json<Value>> {
+    // A key may rename itself, and nothing else: the other keys of
+    // the account it was issued from are not its to touch.
+    if let Some(token_id) = user.token_id.as_deref() {
+        if token_id != id {
+            return Err(AppError::Forbidden("这把 key 只能改自己的名字".into()));
+        }
+    }
+    if !state.auth.rename_api_token(&user.id, &id, &req.name)? {
+        return Err(AppError::NotFound("找不到这个 token".into()));
+    }
+    crate::audit::record(&state, &user, "token.renamed", &id, &req.name);
+    Ok(Json(json!({"success": true, "id": id})))
 }
 
 /// Call a key back.
