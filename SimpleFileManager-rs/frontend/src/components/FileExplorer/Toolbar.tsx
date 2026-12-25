@@ -1,4 +1,5 @@
 import { Icon } from '../ui/Icon';
+import { MenuButton } from '../ui/MenuButton';
 
 interface ToolbarProps {
   searchQuery: string;
@@ -6,6 +7,7 @@ interface ToolbarProps {
   onSearch: () => void;
   onRefresh: () => void;
   onNewFolder: () => void;
+  onNewFile: () => void;
   onDelete: () => void;
   onMove: () => void;
   onUpload: () => void;
@@ -25,7 +27,7 @@ const btnGhost = `${btnBase} text-slate-500 hover:bg-slate-100 hover:text-slate-
 const btnDanger = `${btnBase} text-slate-500 hover:bg-red-50 hover:text-red-600`;
 
 export function Toolbar({
-  searchQuery, onSearchChange, onSearch, onRefresh, onNewFolder,
+  searchQuery, onSearchChange, onSearch, onRefresh, onNewFolder, onNewFile,
   onDelete, onMove, onUpload, onUploadFolder, onDownload, onCopy, onPaste,
   hasSelection, selectionCount, clipboardHasContent, viewMode, onViewModeChange,
 }: ToolbarProps) {
@@ -73,13 +75,33 @@ export function Toolbar({
       <button onClick={onRefresh} className={btnGhost} title="刷新"><Icon name="refresh" size={18} /></button>
       <button onClick={onUpload} className={btnGhost} title="上传文件"><Icon name="upload" size={18} /></button>
       <button onClick={onUploadFolder} className={btnGhost} title="上传整个文件夹"><Icon name="folder" size={18} /></button>
-      <button
-        onClick={onNewFolder}
-        className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2.5 sm:py-1.5 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors"
-      >
-        <Icon name="plus" size={16} />
-        <span className="hidden sm:inline">新建</span>
-      </button>
+      {/* 新建不只有文件夹：点开挑一个，再在列表里原地填名字。 */}
+      <MenuButton
+        label="新建"
+        ariaLabel="新建"
+        trigger={
+          <>
+            <Icon name="plus" size={16} />
+            <span className="hidden sm:inline">新建</span>
+            <Icon name="chevronDown" size={12} className="opacity-70" />
+          </>
+        }
+        triggerClassName="flex items-center gap-1.5 px-2.5 sm:px-3 py-2.5 sm:py-1.5 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors"
+        items={[
+          {
+            label: '新建文件夹',
+            icon: 'folder',
+            hint: '在当前目录里建一个子文件夹',
+            onClick: onNewFolder,
+          },
+          {
+            label: '新建文本文件',
+            icon: 'fileText',
+            hint: '默认加 .md 后缀，建成后可直接编辑',
+            onClick: onNewFile,
+          },
+        ]}
+      />
       <button onClick={onDownload} disabled={!hasSelection || selectionCount > 1} className={`${btnGhost} hidden sm:flex`} title="下载"><Icon name="download" size={18} /></button>
       <button onClick={onMove} disabled={!hasSelection} className={`${btnGhost} hidden sm:flex`} title="移动"><Icon name="move" size={18} /></button>
       <button onClick={onCopy} disabled={!hasSelection} className={`${btnGhost} hidden sm:flex`} title="复制"><Icon name="copy" size={18} /></button>

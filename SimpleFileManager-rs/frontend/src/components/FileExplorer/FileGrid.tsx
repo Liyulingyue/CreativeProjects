@@ -1,7 +1,7 @@
 import type { MouseEvent, DragEvent } from 'react';
 import type { FileNode } from '../../api';
 import type { DropTarget } from '../../dropFiles';
-import { formatSize } from './utils';
+import { formatSize, type CreatingItem } from './utils';
 import { FileIcon, Icon } from '../ui/Icon';
 
 interface FileGridProps {
@@ -20,11 +20,10 @@ interface FileGridProps {
   /** Where a dragged thing would land if it were let go right now. */
   dropTarget: DropTarget | null;
   setDropTarget: (target: DropTarget | null) => void;
-  isCreatingFolder: boolean;
-  newFolderName: string;
-  setNewFolderName: (name: string) => void;
-  onCreateFolder: () => void;
-  onCancelCreateFolder: () => void;
+  creating: CreatingItem | null;
+  onCreatingNameChange: (name: string) => void;
+  onCreateConfirm: () => void;
+  onCreateCancel: () => void;
   onBack: () => void;
   /** The folder above this one, if there is one. */
   parentPath: string | null;
@@ -33,7 +32,7 @@ interface FileGridProps {
 export default function FileGrid({
   items, thumbnailToken, selectedPaths, onSelect, onDoubleClick, onContextMenu,
   onDragStart, onDrop, onRename, onDelete, onDownload, dropTarget, setDropTarget,
-  isCreatingFolder, newFolderName, setNewFolderName, onCreateFolder, onCancelCreateFolder,
+  creating, onCreatingNameChange, onCreateConfirm, onCreateCancel,
   onBack, parentPath
 }: FileGridProps) {
   const folders = items.filter(i => i.is_dir);
@@ -66,24 +65,31 @@ export default function FileGrid({
         </div>
       )}
 
-      {/* New Folder Input */}
-      {isCreatingFolder && (
+      {/* The thing being named right now: a new folder, or a new text file. */}
+      {creating && (
         <div className="flex flex-col items-center p-3 rounded-xl bg-white shadow-card ring-2 ring-indigo-400 relative">
-          <div className="mb-1.5"><Icon name="folder" size={40} className="text-amber-500" /></div>
+          <div className="mb-1.5">
+            {creating.kind === 'folder'
+              ? <Icon name="folder" size={40} className="text-amber-500" />
+              : <Icon name="fileText" size={40} className="text-indigo-500" />}
+          </div>
           <input
             autoFocus
-            value={newFolderName}
-            onChange={(e) => setNewFolderName(e.target.value)}
-            onBlur={onCreateFolder}
+            value={creating.name}
+            onChange={(e) => onCreatingNameChange(e.target.value)}
+            onBlur={onCreateConfirm}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') onCreateFolder();
-              if (e.key === 'Escape') onCancelCreateFolder();
+              if (e.key === 'Enter') onCreateConfirm();
+              if (e.key === 'Escape') onCreateCancel();
             }}
-            placeholder="文件夹名称"
+            placeholder={creating.kind === 'folder' ? '文件夹名称' : '文件名，如 笔记.md'}
             className="w-full bg-transparent text-center text-base sm:text-xs text-slate-700 outline-none border-b border-indigo-300 pb-0.5"
           />
           <button
-            onClick={onCancelCreateFolder}
+            // mousedown before blur: clicking × must not first save the name.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onCreateCancel}
+            title="取消"
             className="absolute top-1.5 right-1.5 p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
           >
             <Icon name="x" size={14} />

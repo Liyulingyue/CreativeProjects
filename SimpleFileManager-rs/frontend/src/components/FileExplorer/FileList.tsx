@@ -1,7 +1,7 @@
 import type { MouseEvent, DragEvent } from 'react';
 import type { FileNode } from '../../api';
 import type { DropTarget } from '../../dropFiles';
-import { formatSize, formatDate } from './utils';
+import { formatSize, formatDate, type CreatingItem } from './utils';
 import { FileIcon, Icon } from '../ui/Icon';
 
 interface FileListProps {
@@ -23,12 +23,18 @@ interface FileListProps {
   onBack: () => void;
   /** The folder above this one, if there is one. */
   parentPath: string | null;
+  /** The row being named right now: a new folder or a new text file. */
+  creating: CreatingItem | null;
+  onCreatingNameChange: (name: string) => void;
+  onCreateConfirm: () => void;
+  onCreateCancel: () => void;
 }
 
 export default function FileList({
   items, thumbnailToken, selectedPaths, onSelect, onDoubleClick, onContextMenu,
   onDragStart, onDrop, onRename, onDelete, onDownload, dropTarget, setDropTarget,
-  onBack, parentPath
+  onBack, parentPath,
+  creating, onCreatingNameChange, onCreateConfirm, onCreateCancel
 }: FileListProps) {
   const folders = items.filter(i => i.is_dir);
   const files = items.filter(i => !i.is_dir);
@@ -63,6 +69,38 @@ export default function FileList({
         >
           <div className="w-9 flex items-center"><Icon name="arrowLeft" size={16} className="text-slate-400" /></div>
           <div className="flex-1 text-sm text-slate-500">..</div>
+        </div>
+      )}
+
+      {/* 正在命名的那一行：和新文件夹/新文件同一行结构，列表视图里也看得见。 */}
+      {creating && (
+        <div className="flex items-center px-3 py-2 rounded-lg bg-indigo-50/60 ring-1 ring-indigo-300">
+          <div className="w-9 flex items-center">
+            {creating.kind === 'folder'
+              ? <Icon name="folder" size={20} className="text-amber-500" />
+              : <Icon name="fileText" size={20} className="text-indigo-500" />}
+          </div>
+          <input
+            autoFocus
+            value={creating.name}
+            onChange={e => onCreatingNameChange(e.target.value)}
+            onBlur={onCreateConfirm}
+            onKeyDown={e => {
+              if (e.key === 'Enter') onCreateConfirm();
+              if (e.key === 'Escape') onCreateCancel();
+            }}
+            placeholder={creating.kind === 'folder' ? '文件夹名称' : '文件名，如 笔记.md'}
+            className="flex-1 min-w-0 text-sm text-slate-700 bg-white border border-indigo-300 rounded px-2 py-1 outline-none focus:ring-2 focus:ring-indigo-400/30"
+          />
+          <button
+            // mousedown before blur: clicking × must not first save the name.
+            onMouseDown={e => e.preventDefault()}
+            onClick={onCreateCancel}
+            title="取消"
+            className="ml-2 flex-shrink-0 p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+          >
+            <Icon name="x" size={15} />
+          </button>
         </div>
       )}
 

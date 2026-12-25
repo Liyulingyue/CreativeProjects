@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon';
 
 export interface MenuItem {
@@ -30,11 +30,17 @@ export function MenuButton({
   items,
   label = '更多操作',
   ariaLabel,
+  trigger,
+  triggerClassName,
 }: {
   items: MenuItem[];
   /** The ⋯ itself has no text; this is the tooltip. */
   label?: string;
   ariaLabel?: string;
+  /** What the trigger looks like.  Without it the trigger is the ⋯. */
+  trigger?: ReactNode;
+  /** The trigger's classes, for a trigger that is a full button. */
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -90,11 +96,14 @@ export function MenuButton({
           setPos(null);
           setOpen(v => !v);
         }}
-        className={`w-7 h-7 flex items-center justify-center rounded-lg transition-colors ${
-          open ? 'bg-slate-100 text-slate-600' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'
-        }`}
+        className={
+          triggerClassName ??
+          `w-7 h-7 flex items-center justify-center rounded-lg transition-colors ${
+            open ? 'bg-slate-100 text-slate-600' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-600'
+          }`
+        }
       >
-        <Icon name="more" size={16} />
+        {trigger ?? <Icon name="more" size={16} />}
       </button>
       {open && (
         <div

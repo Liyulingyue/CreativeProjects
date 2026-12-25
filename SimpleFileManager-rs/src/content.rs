@@ -224,7 +224,15 @@ pub async fn write_whole(
     let target = target_for_write(state, user, requested)?;
     let loaded = load(&target)?;
     check_condition(loaded.hash.as_deref(), if_match)?;
-    let written = save(state, user, &target, &new_text, "被接口整份改写").await?;
+    // Writing to a path that has nothing at it yet is how a new text
+    // file is made, and the version history / audit log should say so
+    // rather than call it a rewrite of something.
+    let note = if loaded.hash.is_none() {
+        "被接口新建"
+    } else {
+        "被接口整份改写"
+    };
+    let written = save(state, user, &target, &new_text, note).await?;
     Ok(reply(state, &target, &written, json!({})))
 }
 

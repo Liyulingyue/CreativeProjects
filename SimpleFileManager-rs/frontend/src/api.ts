@@ -2510,6 +2510,24 @@ export interface ContentWrite {
 }
 
 /**
+ * Replace a whole text file in one go -- or create it, if there is no
+ * file at that path yet.
+ *
+ * The server counts a write to a path that does not exist as a new
+ * file, so this is also how a new text file is made.
+ */
+export async function writeFileText(path: string, text: string, ifMatch?: string): Promise<ContentWrite> {
+  const params = new URLSearchParams({ path });
+  const res = await authFetch(`${API_BASE}/fs/content?${params}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, if_match: ifMatch }),
+  });
+  if (!res.ok) throw await apiError(res, '写入失败');
+  return res.json();
+}
+
+/**
  * Replace a range of characters of a text file.
  *
  * The range is counted in characters, the same way the reading

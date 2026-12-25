@@ -1,5 +1,15 @@
 import type { FileNode } from '../../api';
 
+/**
+ * The inline row for something being named right now -- a new folder
+ * or a new text file.  It lives inside the listing, at whichever view
+ * is showing, so that "新建" does the same thing in every view.
+ */
+export interface CreatingItem {
+  kind: 'folder' | 'file';
+  name: string;
+}
+
 export function formatSize(bytes: number): string {
   if (bytes === 0) return '';
   const k = 1024;

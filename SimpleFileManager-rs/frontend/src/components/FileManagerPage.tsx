@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { collectDroppedFiles, isExternalFileDrag, relDirFromWebkitPath, type DroppedFile, type DropTarget } from '../dropFiles';
 import { useUploadQueue } from '../hooks/useUploadQueue';
-import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, fetchDirSizes, createFolder, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
-import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, formatSize } from './FileExplorer';
+import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, fetchDirSizes, createFolder, writeFileText, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
+import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, formatSize, type CreatingItem } from './FileExplorer';
 import { Sidebar } from './Sidebar';
 import { PathInfoPanel } from './PathInfoPanel';
 import { FilePreview } from './FilePreview';
@@ -99,8 +99,10 @@ export function FileManagerPage() {
   // one under the cursor should light up.
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 
-  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState('');
+  // The row being named right now: a new folder, or a new text file.
+  // It is one state rather than two flags so that starting one always
+  // replaces the other -- the listing only has one row to put it in.
+  const [creating, setCreating] = useState<CreatingItem | null>(null);
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null);
   const [previewNode, setPreviewNode] = useState<FileNode | null>(null);
@@ -544,13 +546,24 @@ export function FileManagerPage() {
     if (node) handleRename(node);
   };
 
-  const handleCreateFolder = async () => {
-    if (!newFolderName.trim()) return;
+  const handleCreateConfirm = async () => {
+    if (!creating) return;
+    const name = creating.name.trim();
+    if (!name) return;
     try {
-      await createFolder(currentPath, newFolderName.trim());
-      toast('文件夹已创建', 'success');
-      setIsCreatingFolder(false);
-      setNewFolderName('');
+      if (creating.kind === 'folder') {
+        await createFolder(currentPath, name);
+        toast('文件夹已创建', 'success');
+      } else {
+        // A name without an extension is a markdown note -- that is
+        // what the placeholder suggests, and a text file with no
+        // extension is an odd thing to find on a netdisk.
+        const fileName = /\.[^./\\]+$/.test(name) ? name : `${name}.md`;
+        const dir = currentPath === '/' ? '' : currentPath.replace(/\/+$/, '');
+        await writeFileText(`${dir}/${fileName}`, '');
+        toast('文本文件已创建', 'success');
+      }
+      setCreating(null);
       loadBrowse(currentPath);
       loadTree();
     } catch (err) {
@@ -740,7 +753,7 @@ export function FileManagerPage() {
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
       // ignore when a modal or context menu is open
-      if (confirmDialog || promptDialog || contextMenu || previewNode || isCreatingFolder) return;
+      if (confirmDialog || promptDialog || contextMenu || previewNode || creating) return;
 
       const sel = selectedPaths;
       const h = handlersRef.current;
@@ -771,7 +784,7 @@ export function FileManagerPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedPaths, confirmDialog, promptDialog, contextMenu, previewNode, isCreatingFolder]);
+  }, [selectedPaths, confirmDialog, promptDialog, contextMenu, previewNode, creating]);
 
   const renderFileList = () => {
     if (!browseResult) return null;
@@ -822,6 +835,10 @@ export function FileManagerPage() {
       setDropTarget,
       onBack: () => browseResult.parent_path && handleNavigate(browseResult.parent_path),
       parentPath: browseResult.parent_path,
+      creating,
+      onCreatingNameChange: (name: string) => setCreating(prev => (prev ? { ...prev, name } : prev)),
+      onCreateConfirm: handleCreateConfirm,
+      onCreateCancel: () => setCreating(null),
     };
 
     switch (viewMode) {
@@ -831,14 +848,6 @@ export function FileManagerPage() {
             <FileGrid
               {...props}
               thumbnailToken={browseResult?.thumbnail_token}
-              isCreatingFolder={isCreatingFolder}
-              newFolderName={newFolderName}
-              setNewFolderName={setNewFolderName}
-              onCreateFolder={handleCreateFolder}
-              onCancelCreateFolder={() => {
-                setIsCreatingFolder(false);
-                setNewFolderName('');
-              }}
             />
             <LoadMoreSentinel hasMore={hasMore} shown={visibleItems.length} total={allItems.length} onLoadMore={() => setVisibleCount(c => c + PAGE_SIZE)} />
           </>
@@ -878,7 +887,8 @@ export function FileManagerPage() {
         onSearchChange={setSearchQuery}
         onSearch={handleSearch}
         onRefresh={handleRefresh}
-        onNewFolder={() => setIsCreatingFolder(true)}
+        onNewFolder={() => setCreating({ kind: 'folder', name: '' })}
+        onNewFile={() => setCreating({ kind: 'file', name: '' })}
         onDelete={() => handleDelete()}
         onMove={handleMove}
         onUpload={handleUploadClick}
