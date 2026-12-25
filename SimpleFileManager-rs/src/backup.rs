@@ -334,10 +334,14 @@ impl<'a> Mirror<'a> {
                 let target = to_dir.join(&name);
                 let rel = rel_dir.join(&name);
                 if kind.is_dir() {
+                    // A folder that is skipped is still seen: it is
+                    // not in the source any more, it is just not this
+                    // run's business.  Without this the prune would
+                    // take it away.
+                    self.seen.insert(rel.clone());
                     if skip(&path) {
                         continue;
                     }
-                    self.seen.insert(rel.clone());
                     if let Err(e) = std::fs::create_dir_all(&target) {
                         self.note_error(format!("建不了 {}：{e}", target.display()));
                         self.complete = false;
@@ -346,6 +350,10 @@ impl<'a> Mirror<'a> {
                     stack.push((path, target, rel));
                 } else if kind.is_file() {
                     if skip(&path) {
+                        // The databases are written again by a
+                        // snapshot after the walk, so the prune must
+                        // leave them alone.
+                        self.seen.insert(rel);
                         continue;
                     }
                     if self.cancelled() {
@@ -738,9 +746,9 @@ pub fn run(
         settings.cold_backup_include_service_dirs,
     )?;
     // A run that covers only part of the netdisk does not say that the
-    // rest of it is safe, so it must not push the automatic backup a
-    // whole interval away.
-    let partial = scope != "full";
+    // rest of it is safe.  The list is the scope, though: a run that
+    // covered the list covered everything the standing backup covers.
+    let partial = scope == "manual";
 
     // The marker says that this directory belongs to the cold backup.
     // A target that has a marker of another version is not touched.
@@ -941,15 +949,15 @@ pub fn start(state: Arc<AppState>, selection: Option<Vec<String>>) -> Result<(),
                         report.errors,
                         report.message
                     )
-                } else if report.partial {
-                    let what = if report.scope == "manual" {
-                        format!("选中的 {} 个目录", selected_count)
-                    } else {
-                        format!("清单上的 {} 个目录", report.scope_dirs)
-                    };
+                } else if report.scope == "listed" {
                     format!(
-                        "只备了{}：复制了 {} 个文件，{} 个没动，删了 {} 个",
-                        what, report.copied, report.skipped, report.deleted
+                        "只备了清单上的 {} 个目录：复制了 {} 个文件，{} 个没动，删了 {} 个",
+                        report.scope_dirs, report.copied, report.skipped, report.deleted
+                    )
+                } else if report.scope == "manual" {
+                    format!(
+                        "只备了这次挑的 {} 个目录：复制了 {} 个文件，{} 个没动，删了 {} 个",
+                        selected_count, report.copied, report.skipped, report.deleted
                     )
                 } else {
                     format!(
@@ -1042,11 +1050,13 @@ impl BackupState {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.cancel.store(false, Ordering::Relaxed);
         let now = now_secs();
-        let partial = report.as_ref().is_some_and(|r| r.partial);
-        // A run that only copied a few chosen folders says nothing
-        // about the rest of the netdisk, so it must not push the
-        // automatic backup a whole interval away.
-        let full_success = ok && !partial;
+        // A run that covered the standing scope -- the whole netdisk,
+        // or exactly the directories on the list -- says the netdisk
+        // is safe as of now, so it pushes the automatic backup a whole
+        // interval away.  A run that picked a few folders for itself
+        // does not.
+        let full_success = ok
+            && report.as_ref().is_some_and(|r| r.scope != "manual");
         let mut status = self.status.lock();
         status.running = false;
         status.current = None;
@@ -1827,6 +1837,37 @@ mod tests {
         collect_files(&src, "", &mut map, 4, &mut truncated);
         assert_eq!(map.len(), 4);
         assert!(truncated, "the walk should say it did not see everything");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_skipped_is_still_seen() {
+        // The databases are written again by a snapshot after the
+        // walk.  If the prune did not see them, it would count them
+        // as deleted every time -- and the number would be a lie.
+        let dir = scratch("skipped");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        write(&src.join("app.db"), "db");
+        write(&dst.join("app.db"), "old db");
+
+        let cancel = AtomicBool::new(false);
+        let state = crate::backup::BackupState::load(&dir.join("state"));
+        let mut mirror = Mirror::new(&state, &cancel);
+        mirror.run(
+            &Source {
+                label: "管理数据",
+                from: src.clone(),
+                to: dst.clone(),
+            },
+            &|path: &Path| {
+                path.file_name().and_then(|n| n.to_str()) == Some("app.db")
+            },
+            true,
+        );
+
+        assert!(dst.join("app.db").exists(), "the database was taken away");
+        assert_eq!(mirror.report.deleted, 0, "it should not count as deleted");
         let _ = fs::remove_dir_all(&dir);
     }
 
