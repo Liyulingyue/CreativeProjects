@@ -38,6 +38,10 @@ const READ_OPS: [string, string][] = [
   ['在浏览器里显示一个文件（PDF 用它放进 iframe）', 'GET /api/fs/inline?path=/报告.pdf'],
   ['下载文件', 'GET /api/fs/download?path=/报告.pdf'],
   ['打包下载整个目录', 'GET /api/fs/download-zip?path=/文档'],
+  // The two ways back from a mistake.  Without them an agent that
+  // writes the wrong thing has no way out except asking the user.
+  ['看一个文件的历史版本', 'GET /api/fs/versions?path=/笔记.md'],
+  ['看回收站', 'GET /api/fs/trash'],
   ['按文件名找', 'GET /api/search/query?q=关键词'],
   // The hybrid endpoint takes its parameters in the query string, not in a
   // body -- a body is read as nothing at all and the search comes back
@@ -57,6 +61,8 @@ const WRITE_OPS: [string, string][] = [
   ['在文件末尾追加', 'POST /api/fs/content/append?path=/笔记.md {"text":"…"}'],
   ['改其中一块（markdown 的一节）', 'PUT /api/fs/unit?path=/笔记.md&id=2 {"text":"…"}'],
   ['在某一块末尾追加', 'POST /api/fs/unit?path=/笔记.md&id=2 {"text":"…"}'],
+  // Rolling back.  The path is a query parameter, not part of the body.
+  ['还原某个历史版本', 'POST /api/fs/versions/{id}/restore?path=/笔记.md'],
 ];
 
 const ADMIN_OPS: [string, string][] = [
@@ -164,12 +170,28 @@ function buildBlock(address: string, token: string, scope: Scope): string {
       -H 'Content-Type: application/json' \\
       -d '{"text":"新的正文"}'
 
-  改文本的时候带上读到的 hash（上面接口返回的 hash 字段），这样别人在你之前改过
-  同一个文件时会被拒绝，而不是把人家的修改盖掉：
+  改一节有两条硬规矩，弄错哪条都很难看出来：
+
+  1. **if_match 用这一节自己的 hash，不是整个文件的 hash**。上面 units 的返回里，
+     顶层有一个 hash（整个文件的），每块还有一个自己的 hash。改哪一节就用哪一块的。
+     用错文件级的 hash，服务器会一直回 409，而报错说"有人改过了" —— 其实是拿错了。
+  2. **text 只是那一节的正文，不含标题行**。写成 "## 二节\\n新正文" 会让标题出现两次。
+
+  改文本的时候带上读到的 hash，这样别人在你之前改过同一个文件时会被拒绝，
+  而不是把人家的修改盖掉：
 
     -d '{"text":"新的正文","if_match":"上一步读到的 hash"}'
 
   不带 hash 也可以写，只是那样就变成了"谁最后写谁赢"。
+
+改错了能退回去。每次覆盖写入都会留一个版本快照：
+
+    curl -H "Authorization: Bearer ${token}" "${address}/api/fs/versions?path=/笔记.md"
+    curl -X POST "${address}/api/fs/versions/{id}/restore?path=/笔记.md"
+
+同名文件怎么处理，copy 的 overwrite 有三种取值：never（默认，目标存在就失败）、
+replace（覆盖目标）、rename（目标改名，不覆盖）。move 没有 overwrite 参数，
+目标已经存在一律失败。
 `;
 
   const adminNote =
@@ -235,6 +257,10 @@ ${writeExample}
 - **写入的文件必须是 UTF-8**，不是的话服务器会拒绝（400）。
 - **改之前先读**，把读到的 hash 带上。有人在你之前改过同一个文件时，
   服务器会返回 409 并且不写任何东西 —— 这时候重新读一遍再来。
+- **改一节（/api/fs/unit）时，hash 用那一块自己的**，不是整个文件的；
+  **text 不含标题行**，带了标题会写成两个标题。
+- **改错了可以退**：/api/fs/versions 看历史版本，
+  POST /api/fs/versions/{id}/restore?path=… 还原。
 
 ## 这个密钥的权限
 
@@ -242,7 +268,36 @@ ${scopeLine}
 
 超出权限的请求会被拒绝（403）。遇到 403 说明这件事这个密钥做不了，不要反复重试，
 把它告诉用户就好。
+
+## 更省事的一条路：装成 skill
+
+上面这段就是完整的接入说明，照着做即可。如果对方的 Agent 能自己往工作区里写文件，
+跟它说一句话更省事，它会自己去取清单和安装指引：
+
+    安装 ${address}/api/connect/skill，密钥 ${token}
+
+它拿到 ${address}/api/connect/skill/list 就知道有哪些文件、怎么装，
+再按清单从 ${address}/api/connect/skill/file/<path> 把文件取下来，
+写一份 config.json（里面是上面那个地址和密钥）。两条路说的是同一件事。
 ${adminNote}`;
+}
+
+/**
+ * The one sentence a person says to their agent.
+ *
+ * The pasted block above is for an agent that can only be told things
+ * in prose. This one is for an agent that can fetch things: the URL
+ * points at the skill package, and the agent that fetches it gets
+ * both the file list and the instructions for installing it, so it
+ * needs nothing else from the person.
+ *
+ * The address and the key are here because the package deliberately
+ * does not carry them -- the package is a template, and the two
+ * things that belong to this particular instance and this particular
+ * user are written by the agent into its own config.json.
+ */
+function buildInstallLine(address: string, token: string): string {
+  return `安装 ${address}/api/connect/skill，密钥 ${token}`;
 }
 
 interface Secret {
@@ -252,7 +307,6 @@ interface Secret {
   name?: string;
   expiresDays?: number;
 }
-
 export function QuickConnectPage() {
   const { toast } = useToast();
   const [address, setAddress] = useState(loadAddress);
@@ -291,6 +345,12 @@ export function QuickConnectPage() {
     [cleanAddress, secret, scope],
   );
 
+  // The sentence, for an agent that can fetch the package itself.
+  const installLine = useMemo(
+    () => (cleanAddress ? buildInstallLine(cleanAddress, secret?.value ?? KEY_PLACEHOLDER) : ''),
+    [cleanAddress, secret],
+  );
+
   const handleIssue = async () => {
     setBusy(true);
     setTest(null);
@@ -327,6 +387,11 @@ export function QuickConnectPage() {
   const handleCopyBlock = async () => {
     const ok = await copyToClipboard(block);
     toast(ok ? '接入说明已复制' : '复制失败，请手动选中复制', ok ? 'success' : 'error');
+  };
+
+  const handleCopyInstall = async () => {
+    const ok = await copyToClipboard(installLine);
+    toast(ok ? '安装那句话已复制' : '复制失败，请手动选中复制', ok ? 'success' : 'error');
   };
 
   const scopeLabel = SCOPES.find(s => s.id === scope)?.label ?? scope;
@@ -504,9 +569,45 @@ export function QuickConnectPage() {
           </Card>
 
           <Card
+            icon="bot"
+            tone="text-indigo-500"
+            title="一句话安装"
+            action={
+              <button
+                onClick={handleCopyInstall}
+                disabled={!installLine}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 transition-colors"
+              >
+                复制这句话
+              </button>
+            }
+          >
+            {installLine ? (
+              <>
+                <p className="text-xs text-slate-400 mb-2">
+                  {secret
+                    ? '把这句话说给要接入的 Agent，它会自己去取 skill 包、装到自己的工作区里。'
+                    : '还没有密钥，句子里的密钥是占位符 —— 填了密钥就会换成真的。'}
+                </p>
+                <div className="text-[11px] leading-relaxed font-mono bg-slate-50 border border-slate-200 rounded-lg p-3 whitespace-pre-wrap break-all text-slate-700">
+                  {installLine}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
+                  它拿到 <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono">/api/connect/skill/list</code>
+                  就知道有哪些文件、怎么装；再按清单把文件取下来，写一份
+                  <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono">config.json</code>
+                  （地址和密钥）。skill 包里不含地址也不含密钥，所以这两样是现填的。
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-slate-400">先在上面填好地址，这里就会生成一句话。</p>
+            )}
+          </Card>
+
+          <Card
             icon="sparkles"
             tone="text-indigo-500"
-            title="接入说明"
+            title="整段说明（复制粘贴）"
             action={
               <button
                 onClick={handleCopyBlock}

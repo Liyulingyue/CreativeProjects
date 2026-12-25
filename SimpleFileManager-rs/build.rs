@@ -15,4 +15,10 @@ fn main() {
         .expect("write placeholder index.html");
     }
     println!("cargo:rerun-if-changed=frontend/dist");
+    // The skill is embedded too.  `rust-embed` watches the folder it
+    // is given, but the folder here is the whole `connect/` tree, and
+    // a change in it has to rebuild the binary -- otherwise the skill
+    // the service hands out is the one from the last build, and
+    // nothing says so.
+    println!("cargo:rerun-if-changed=connect");
 }

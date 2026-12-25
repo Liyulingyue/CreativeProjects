@@ -4,6 +4,7 @@ mod auth;
 mod backup;
 mod backupmigrate;
 mod config;
+mod connect;
 mod content;
 mod db;
 mod doc_extract;

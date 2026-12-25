@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod connect;
 pub mod core;
 
 use crate::auth::require_auth;
@@ -74,6 +75,15 @@ pub fn build(state: Arc<AppState>) -> Router {
         .route("/api/fs/download", get(core::fs_download))
         // The same file, but with the header that says "show it".
         .route("/api/fs/inline", get(core::fs_inline))
+        // The skill another agent installs to talk to this service.
+        // The short path is the one a person says out loud, so it has
+        // to work as it stands.
+        .route("/api/connect/skill", get(connect::connect_skill))
+        .route("/api/connect/skill/list", get(connect::connect_skill_list))
+        .route(
+            "/api/connect/skill/file/{*path}",
+            get(connect::connect_skill_file),
+        )
         .route("/api/fs/download-zip", get(core::fs_download_zip))
         .route("/api/fs/stream-token", post(core::fs_stream_token))
         .route("/api/fs/upload", post(core::fs_upload))

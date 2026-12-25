@@ -32,6 +32,10 @@ FROM rust:1.92-${DEBIAN_VERSION} AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+# The skill package is compiled into the binary, so the folder has to
+# be here at build time -- rust-embed reads it, it does not read it
+# at runtime.
+COPY connect ./connect
 COPY --from=web /web/dist ./frontend/dist
 # Two cache mounts, and they are the reason a rebuild is quick. The layer
 # that holds the sources changes whenever anything is edited, and a cache
