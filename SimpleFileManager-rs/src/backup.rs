@@ -743,10 +743,24 @@ pub fn run(
             .iter()
             .map(|p| p.display().to_string())
             .collect(),
-        parts: plan
-            .iter()
-            .map(|s| s.to.file_name().unwrap_or_default().to_string_lossy().to_string())
-            .collect(),
+        // What halves of the target this run covers, by their place
+        // in the target: "netdisk" and/or "manager".  A selected
+        // folder is still part of the netdisk half, not a half of its
+        // own -- the marker describes the layout, not the last run.
+        parts: {
+            let mut parts: Vec<String> = Vec::new();
+            for source in &plan {
+                if let Ok(rel) = source.to.strip_prefix(&target) {
+                    if let Some(first) = rel.components().next() {
+                        let name = first.as_os_str().to_string_lossy().to_string();
+                        if !name.is_empty() && !parts.contains(&name) {
+                            parts.push(name);
+                        }
+                    }
+                }
+            }
+            parts
+        },
     };
     let text = serde_json::to_string_pretty(&marker).unwrap_or_default();
     if let Err(e) = std::fs::write(&marker_path, text) {
