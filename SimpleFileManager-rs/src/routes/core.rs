@@ -438,11 +438,12 @@ pub async fn api_token_rename(
             return Err(AppError::Forbidden("这把 key 只能改自己的名字".into()));
         }
     }
-    if !state.auth.rename_api_token(&user.id, &id, &req.name)? {
-        return Err(AppError::NotFound("找不到这个 token".into()));
-    }
-    crate::audit::record(&state, &user, "token.renamed", &id, &req.name);
-    Ok(Json(json!({"success": true, "id": id})))
+    let (old, new) = state
+        .auth
+        .rename_api_token(&user.id, &id, &req.name)?
+        .ok_or_else(|| AppError::NotFound("找不到这个 token".into()))?;
+    crate::audit::record(&state, &user, "token.renamed", &id, &format!("{old} → {new}"));
+    Ok(Json(json!({"success": true, "id": id, "name": new})))
 }
 
 /// Call a key back.

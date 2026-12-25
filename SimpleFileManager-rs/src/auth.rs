@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
+use rusqlite::OptionalExtension;
 use sha2::Sha256;
 use std::sync::Arc;
 
@@ -582,16 +583,35 @@ impl AuthService {
     ///
     /// The rule is the one that holds for revoking as well: the key
     /// belongs to the account that issued it, and to nobody else.
-    pub fn rename_api_token(&self, user_id: &str, id: &str, name: &str) -> AppResult<bool> {
+    ///
+    /// Returns the name it had and the name it has now, so that the
+    /// caller can write down both.  `None` means there is no such key
+    /// on this account.
+    pub fn rename_api_token(
+        &self,
+        user_id: &str,
+        id: &str,
+        name: &str,
+    ) -> AppResult<Option<(String, String)>> {
         let user_id = user_id.to_string();
         let id = id.to_string();
         let name = normalize_token_name(name);
         self.db.call_sync(move |conn| {
-            let changed = conn.execute(
+            let old: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+                    rusqlite::params![id, user_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(old) = old else {
+                return Ok(None);
+            };
+            conn.execute(
                 "UPDATE api_tokens SET name = ?1 WHERE id = ?2 AND user_id = ?3",
                 rusqlite::params![name, id, user_id],
             )?;
-            Ok(changed > 0)
+            Ok(Some((old, name)))
         })
     }
 
@@ -1385,7 +1405,12 @@ mod tests {
             .create_api_token(&user, "agent", &["read".to_string()], 30, "all", "write", false)
             .unwrap();
 
-        assert!(auth.rename_api_token(&user.id, &info.id, "备份任务").unwrap());
+        let (old, new) = auth
+            .rename_api_token(&user.id, &info.id, "备份任务")
+            .unwrap()
+            .expect("这把 key 是这个账号的");
+        assert_eq!(old, "agent");
+        assert_eq!(new, "备份任务");
         let listed = auth.list_api_tokens(&user.id).unwrap();
         assert_eq!(listed[0].name, "备份任务");
         // The name is a label, not a rule: nothing else about the key
@@ -1406,7 +1431,10 @@ mod tests {
             .create_api_token(&owner, "agent", &["read".to_string()], 30, "all", "write", false)
             .unwrap();
 
-        assert!(!auth.rename_api_token(&stranger.id, &info.id, "偷来的").unwrap());
+        assert!(auth
+            .rename_api_token(&stranger.id, &info.id, "偷来的")
+            .unwrap()
+            .is_none());
         let listed = auth.list_api_tokens(&owner.id).unwrap();
         assert_eq!(listed[0].name, "agent");
     }
@@ -1421,7 +1449,11 @@ mod tests {
             .unwrap();
         assert_eq!(info.name, "api-token");
 
-        assert!(auth.rename_api_token(&user.id, &info.id, "   ").unwrap());
+        let (_, new) = auth
+            .rename_api_token(&user.id, &info.id, "   ")
+            .unwrap()
+            .expect("这把 key 是这个账号的");
+        assert_eq!(new, "api-token");
         let listed = auth.list_api_tokens(&user.id).unwrap();
         assert_eq!(listed[0].name, "api-token");
     }
