@@ -58,6 +58,7 @@ const LISTS = [
     allHint: '每把 key 都看得见、也改得动',
     example: '/合同',
     tone: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+    chip: 'bg-emerald-50 text-emerald-700',
   },
   {
     mode: 'read',
@@ -66,6 +67,7 @@ const LISTS = [
     allHint: '每把 key 都看得见，但不能改',
     example: '/合同/2026',
     tone: 'text-amber-700 bg-amber-50 border-amber-200',
+    chip: 'bg-amber-50 text-amber-700',
   },
   {
     mode: 'none',
@@ -74,6 +76,7 @@ const LISTS = [
     allHint: '每把 key 都看不见，连目录都列不出来',
     example: '/私密',
     tone: 'text-slate-600 bg-slate-100 border-slate-200',
+    chip: 'bg-slate-100 text-slate-600',
   },
 ] as const;
 
@@ -99,6 +102,7 @@ function PathList({
   hint,
   placeholder,
   tone,
+  chip,
   paths,
   onAdd,
   onRemove,
@@ -107,6 +111,8 @@ function PathList({
   hint: string;
   placeholder: string;
   tone: string;
+  /** The bubble the path sits in -- same shape as 不索引的目录的标签. */
+  chip: string;
   paths: TokenRule[];
   onAdd: (path: string) => void;
   onRemove: (rule: TokenRule) => void;
@@ -124,30 +130,33 @@ function PathList({
       </div>
 
       {paths.length > 0 && (
-        <div className="space-y-1">
+        <div className="flex flex-wrap gap-1.5">
           {paths.map(rule => (
-            <div
+            <span
               key={rule.id}
-              className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1.5"
+              className={`inline-flex items-center gap-1 pl-2 pr-1 py-1 rounded-full text-xs ${chip}`}
             >
-              <code className="font-mono text-slate-700 truncate flex-1 min-w-0">
+              <Icon name="folder" size={12} className="flex-shrink-0" />
+              <span className="max-w-[16rem] truncate font-mono" title={rule.path || '/'}>
                 {rule.path || '/'}
-              </code>
+              </span>
               {rule.exists === false && (
                 <span
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 flex-shrink-0"
                   title="这个位置已经不在了，所以这条规则什么也没说"
+                  className="text-amber-600 flex items-center flex-shrink-0"
                 >
-                  已经不在了
+                  <Icon name="alert" size={12} />
                 </span>
               )}
               <button
+                type="button"
                 onClick={() => onRemove(rule)}
-                className="flex-shrink-0 text-[11px] text-red-500 hover:text-red-700 transition-colors"
+                title="去掉这个目录"
+                className="p-0.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 transition-colors flex-shrink-0"
               >
-                删掉
+                <Icon name="x" size={12} />
               </button>
-            </div>
+            </span>
           ))}
         </div>
       )}
@@ -277,6 +286,7 @@ function GlobalRules({
               hint={list.allHint}
               placeholder={`所有 key 都算，如 ${list.example}`}
               tone={list.tone}
+              chip={list.chip}
               paths={rules.filter(rule => rule.mode === list.mode)}
               onAdd={path => add(list.mode, path)}
               onRemove={remove}
@@ -424,6 +434,7 @@ function AclEditor({
             hint={list.keyHint}
             placeholder={`这把 key 的${list.title}，如 ${list.example}`}
             tone={list.tone}
+            chip={list.chip}
             paths={rules.filter(rule => rule.mode === list.mode)}
             onAdd={path => add(list.mode, path)}
             onRemove={remove}
