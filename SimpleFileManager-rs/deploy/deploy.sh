@@ -34,7 +34,15 @@ log() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
 build() {
   log "拉代码"
-  git -C "$REPO" fetch -q origin
+  # Git needs the proxy too, not just the build: this machine often
+  # cannot reach github.com by itself, and the failure it produces is
+  # "TLS connection was non-properly terminated", which reads like a
+  # network outage rather than a missing proxy.
+  local fetch_env=()
+  if [ -n "$BUILD_PROXY" ]; then
+    fetch_env=(-c "http.proxy=$BUILD_PROXY")
+  fi
+  git -C "$REPO" ${fetch_env[@]+"${fetch_env[@]}"} fetch -q origin
   git -C "$REPO" merge -q --ff-only origin/main
   git -C "$REPO" log --oneline -1
 
