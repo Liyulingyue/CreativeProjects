@@ -396,6 +396,9 @@ pub struct SearchResult {
 pub struct Settings {
     pub index_interval: u64,
     pub auto_index_enabled: bool,
+    /// How many days a deleted file stays in the trash before it is
+    /// cleaned up.  Zero means it is never cleaned up on its own: the
+    /// trash only empties when somebody empties it by hand.
     pub trash_retention_days: i64,
     pub index_debounce_seconds: u64,
     pub index_active_hours: String,
@@ -460,7 +463,7 @@ impl Default for Settings {
         Self {
             index_interval: 300,
             auto_index_enabled: true,
-            trash_retention_days: 30,
+            trash_retention_days: 0,
             index_debounce_seconds: 10,
             index_active_hours: "all".into(),
             max_agent_steps: 8,

@@ -245,6 +245,36 @@ mod tests {
     }
 
     #[test]
+    fn the_trash_keeps_what_is_in_it_until_something_says_otherwise() {
+        let dir = scratch("trash-days");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let store = SettingsStore::load(
+            file.clone(),
+            &dir.join("netdisk"),
+            &dir.join("manager"),
+            None,
+        );
+        // Nothing is thrown away on its own: the trash only empties
+        // when somebody empties it by hand.
+        assert_eq!(store.get().trash_retention_days, 0);
+
+        // A number of days can be set, and it is kept.
+        let saved = store
+            .update(serde_json::json!({"trash_retention_days": 30}))
+            .unwrap();
+        assert_eq!(saved.trash_retention_days, 30);
+        assert_eq!(store.get().trash_retention_days, 30);
+
+        // And back to never.
+        let saved = store
+            .update(serde_json::json!({"trash_retention_days": 0}))
+            .unwrap();
+        assert_eq!(saved.trash_retention_days, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_cold_backup_directory_the_deployment_no_longer_allows_is_dropped() {
         let dir = scratch("stale");
         let file = dir.join("settings.json");

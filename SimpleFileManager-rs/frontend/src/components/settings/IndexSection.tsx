@@ -35,9 +35,31 @@ export function IndexSection({ settings, set }: Props) {
             关掉也可以用：在「索引管理」页点「立即扫描」手动跑一次。
             扫描件识别同样是手动触发，照片要不要一起认在那个弹层里设置。
           </p>
-          <Field label="回收站保留天数" hint="0 = 永久保留">
-            <input type="number" min={0} className={inputClass} value={settings.trash_retention_days ?? 0}
-              onChange={e => set({ trash_retention_days: Math.max(0, Number(e.target.value)) })} />
+          <Field label="回收站保留天数" hint="0 = 永不自动删除（默认）">
+            <div className="flex flex-wrap items-center gap-2">
+              <input type="number" min={0} className={`${inputClass} w-28`} value={settings.trash_retention_days ?? 0}
+                onChange={e => set({ trash_retention_days: Math.max(0, Number(e.target.value)) })} />
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { days: 0, label: '永不删除' },
+                  { days: 7, label: '7 天' },
+                  { days: 30, label: '30 天' },
+                  { days: 90, label: '90 天' },
+                ].map(option => (
+                  <button
+                    key={option.days}
+                    onClick={() => set({ trash_retention_days: option.days })}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                      (settings.trash_retention_days ?? 0) === option.days
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </Field>
           <Field label="不索引的目录" hint="存储根里的相对路径">
             <ExcludeDirsField
@@ -49,8 +71,9 @@ export function IndexSection({ settings, set }: Props) {
             只是不会被读进搜索索引——扫描时连目录都不进，省的是时间和盘上的 IO。
           </p>
           <p className="text-xs text-slate-400">
-            回收站保留天数为 0 时，删除的文件会一直留着，需要你在回收站手动清空；
-            设为 7 / 30 / 90 天后，超过期限的文件会被自动清理，清理记录写在回收站页面底部。
+            默认是<strong className="text-slate-600">永不删除</strong>：回收站里的东西一直留着，
+            要清空得自己去回收站点「清空回收站」。填了天数之后，超过期限的文件会被后台自动清理，
+            清理记录写在回收站页面底部。
           </p>
           <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
             <div className="text-xs text-slate-400">只删除索引，不删除文件；下次扫描会重新建立。</div>
