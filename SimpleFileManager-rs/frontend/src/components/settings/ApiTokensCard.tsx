@@ -17,6 +17,7 @@ import {
   type TokenRule,
 } from '../../api';
 import { copyToClipboard } from '../../clipboard';
+import { defaultTokenName } from '../../tokenNames';
 import { useToast } from '../ui/Toast';
 import { FolderPicker } from '../ui/FolderPicker';
 import { Card, inputClass } from './shared';
@@ -564,7 +565,10 @@ export function ApiTokensCard({
     setBusy(true);
     try {
       const created = await createApiToken({
-        name: name.trim(),
+        // A name nobody gave is a name nobody can tell apart.  When
+        // the field is left empty it gets the moment of signing
+        // instead, which is unique and sorts.
+        name: name.trim() || defaultTokenName(),
         scopes,
         expires_days: expiresDays,
         max_mode: maxMode,
@@ -777,7 +781,7 @@ export function ApiTokensCard({
               <label className="block text-[11px] font-medium text-slate-500 mb-1">名称</label>
               <input
                 className={inputClass}
-                placeholder="如 备份脚本"
+                placeholder={`如 备份脚本（留空则用 ${defaultTokenName()}）`}
                 value={name}
                 onChange={e => setName(e.target.value)}
                 autoFocus

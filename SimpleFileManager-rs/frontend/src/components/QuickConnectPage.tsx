@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createApiToken, fetchCurrentUser, testRemoteAccess } from '../api';
 import { copyToClipboard } from '../clipboard';
+import { defaultTokenName } from '../tokenNames';
 import { useToast } from './ui/Toast';
 import { Icon } from './ui/Icon';
 import { Card, inputClass } from './settings/shared';
@@ -312,7 +313,9 @@ export function QuickConnectPage() {
   const [address, setAddress] = useState(loadAddress);
   const [secret, setSecret] = useState<Secret | null>(null);
   const [scope, setScope] = useState<Scope>('write');
-  const [name, setName] = useState('agent-接入');
+  // The name carries the moment it was made, so that two keys signed
+  // an hour apart do not end up wearing the same label.
+  const [name, setName] = useState(() => defaultTokenName());
   const [expiresDays, setExpiresDays] = useState(90);
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
@@ -356,7 +359,7 @@ export function QuickConnectPage() {
     setTest(null);
     try {
       const created = await createApiToken({
-        name: name.trim() || 'agent-接入',
+        name: name.trim() || defaultTokenName(),
         scopes: [scope],
         expires_days: expiresDays,
       });
@@ -527,8 +530,11 @@ export function QuickConnectPage() {
                     className={inputClass + ' !py-1.5 text-xs'}
                     value={name}
                     onChange={e => setName(e.target.value)}
-                    placeholder="agent-接入"
+                    placeholder={defaultTokenName()}
                   />
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    默认按签发时刻命名，一眼能分清是哪一把
+                  </div>
                 </div>
               </div>
 
