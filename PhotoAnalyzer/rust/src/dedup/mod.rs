@@ -619,4 +619,18 @@ mod tests {
         let config = config_from_settings(&settings);
         assert_eq!(config.embedding_model, EmbeddingModel::MobileNet);
     }
+
+    #[test]
+    fn default_settings_threshold_matches_model_default() {
+        // 这两处一旦漂移，「没有 settings.json 时按什么跑」就会变 ——
+        // 曾经 AppSettings::default() 写 0.80、模型默认档是 0.90，
+        // 结果同一批照片聚出来的组数完全不同。
+        let settings = crate::models::AppSettings::default();
+        let config = config_from_settings(&settings);
+        assert_eq!(
+            config.embedding_threshold,
+            EmbeddingModel::MobileNet.default_threshold(),
+            "AppSettings 默认阈值必须和模型的默认档一致"
+        );
+    }
 }

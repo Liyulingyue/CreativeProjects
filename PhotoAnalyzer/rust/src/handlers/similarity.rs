@@ -9,7 +9,6 @@
 //! 搜索本身是纯查表：把索引里的特征全读出来算余弦相似度，
 //! 按相似度降序取前 N 个。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -113,41 +112,26 @@ fn run_index_job(
         }
     };
 
-    // 按目录分组，每组写自己的 .photoanalyzer/embeddings/
-    let mut by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-    for f in files {
-        let base = f
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
-        by_dir.entry(base).or_default().push(f);
-    }
+    // 缓存放在这批照片的公共祖先下 —— 和去重管线同一个位置，
+    // 两边共用一份索引。
+    let root = crate::dedup::common_ancestor(&files).unwrap_or_else(|| PathBuf::from("."));
 
-    let mut processed = 0usize;
-    let mut cached = 0usize;
-    let mut failed = 0usize;
+    let stats = embedding::build_index(&root, &files, model, &backend);
+    let processed = stats.total();
+    let cached = stats.cached;
+    let failed = stats.failed;
 
-    for (dir, group) in by_dir {
-        // 缓存放在这一组照片的公共祖先下 —— 和去重管线一致。
-        let root = crate::dedup::common_ancestor(&group).unwrap_or_else(|| dir.clone());
-        let stats = embedding::build_index(&root, &group, model, &backend);
-
-        processed += stats.total();
-        cached += stats.cached;
-        failed += stats.failed;
-
-        state.update_similarity_job(
-            &job_id,
-            SimilarityJobUpdate {
-                status: None,
-                stage: Some(format!("提取特征 {}/{}", processed, processed + failed)),
-                processed: Some(processed),
-                cached: Some(cached),
-                failed: Some(failed),
-                finished_at: None,
-            },
-        );
-    }
+    state.update_similarity_job(
+        &job_id,
+        SimilarityJobUpdate {
+            status: None,
+            stage: Some(format!("提取特征 {}/{}", processed, processed + failed)),
+            processed: Some(processed),
+            cached: Some(cached),
+            failed: Some(failed),
+            finished_at: None,
+        },
+    );
 
     state.update_similarity_job(
         &job_id,

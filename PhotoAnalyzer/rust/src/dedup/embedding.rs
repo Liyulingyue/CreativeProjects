@@ -566,7 +566,7 @@ pub fn search_similar(
     limit: usize,
 ) -> Result<SearchResult, String> {
     let query_mtime = super::cache::mtime_of(query_path);
-    let query_str = query_path.to_string_lossy().to_string();
+    let query_str = canonical(&query_path.to_string_lossy());
 
     // 先查查询图自己有没有缓存
     let mut query_vec: Option<Vec<f32>> = None;

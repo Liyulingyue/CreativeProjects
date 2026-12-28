@@ -342,12 +342,39 @@ G:\合肥 86 张，3655 个两两组合：
 4. 嵌入缓存的键没做路径归一化 —— `G:.JPG` 和 `G:/a.JPG` 是同一个文件
    却算出两个键，会存出两份缓存，还会让搜索把这张图跟自己配成 100% 相似。
 
+### 与 scipy 对拍（重要）
+
+Rust 的嵌入聚类用**余弦距离** + average linkage，和
+`scipy linkage(pdist(E, metric='cosine'), method="average")` +
+`fcluster(criterion="distance", t=1-thr)` 逐组一致（G:\合肥 实测：
+86 张 / 74 个落单项，两边组数、成员完全相同）。
+
+**但 Python 侧 `src/dedup/embedding.py` 用的是 `pdist(embeddings)`，
+即欧氏距离**，却拿 `1 - similarity_threshold`（余弦距离的阈值）去切。
+特征向量没归一化，欧氏距离的量级和余弦距离完全不是一回事 ——
+实测同一批照片，Python 那边是 **0 组**，这边是 **6 组**。
+换句话说 Python 的嵌入阶段从来没生效过（而且是静默失效，不报错）。
+
+Rust 这边按余弦距离实现（语义正确），因此**嵌入的分组结果与 Python 不互通**，
+以 Rust 为准。
+
+### 一个自己踩的坑
+
+调试时发现 Rust 和 scipy 的组数对不上，排查后是**阈值漂移**：
+`AppSettings::default()` 里写的是 0.80，而
+`EmbeddingModel::default_threshold()` 是 0.90。
+没有 settings.json 时（比如刚编译出来的 debug/release 构建）
+走的是默认值，聚类就比预期松一大截（0.80 → 7 组，0.90 → 3 组）。
+已把两处对齐，并加了单元测试 `default_settings_threshold_matches_model_default`
+防止再次漂移。
+
 ### 已知限制
 
 - **嵌入的预处理和 Python 侧不同**（mixpipe 是整张 squash 到 224×224，
   Python 的 CLIPProcessor 是短边缩放 + 中心裁剪），
   两边算出的嵌入值对不上，**嵌入缓存不能跨实现混用**。
   哈希和 EXIF 的缓存仍然互通。
+- **嵌入的分组结果和 Python 不互通**（Python 那边用的是欧氏距离，见上）。
 - 嵌入聚类在阈值切断处与 scipy 完全一致；但 UPGMA 允许逆序（后合并的高度反而更低），
   极少数情况下和 scipy 的「先建完整树再切」会有细微差异。
 - `ort` 版本锁是临时的，等 mixpipe 发兼容 rc.15 的版本后删掉。

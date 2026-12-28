@@ -227,7 +227,12 @@ impl Default for AppSettings {
                     enabled: false,
                     // 小模型默认档：MobileNetV3 的嵌入模型只有 3.7MB，
                     // CLIP 那个 351MB 留给需要更强语义判别时手动切。
-                    params: serde_json::json!({"model": "mobilenet", "threshold": 0.80}),
+                    //
+                    // 阈值必须和 `EmbeddingModel::default_threshold()` 一致 ——
+                    // 这里写死的是 MobileNet 的默认档 0.90。
+                    // （曾经两边不一致：这里是 0.80、那边是 0.90，
+                    //   没有 settings.json 时就按 0.80 跑，聚类会松一大截。）
+                    params: serde_json::json!({"model": "mobilenet", "threshold": 0.90}),
                 },
             ],
         }
