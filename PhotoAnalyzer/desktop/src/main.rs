@@ -15,8 +15,10 @@ use photo_analyzer::console::{self, Terminal};
 use std::sync::Mutex;
 use tauri::Manager;
 
+mod web_mode;
+
 struct ApiBaseState(Mutex<String>);
-struct InProcessApiState(Mutex<Option<photo_analyzer::InProcessApi>>);
+pub struct InProcessApiState(pub Mutex<Option<photo_analyzer::InProcessApi>>);
 
 #[tauri::command]
 fn get_api_base(state: tauri::State<ApiBaseState>) -> Result<String, String> {
@@ -219,7 +221,14 @@ fn run_gui() {
     tauri::Builder::default()
         .manage(ApiBaseState(Mutex::new("inproc".to_string())))
         .manage(InProcessApiState(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![get_api_base, api_request, get_thumbnail_data_url])
+        .manage(web_mode::WebServer::new())
+        .invoke_handler(tauri::generate_handler![
+            get_api_base,
+            api_request,
+            get_thumbnail_data_url,
+            web_mode::get_web_server_info,
+            web_mode::set_web_mode
+        ])
         .setup(|app| {
             if env_truthy("PHOTO_ANALYZER_EXPOSE_HTTP") {
                 let ready = photo_analyzer::spawn_server(None, false);

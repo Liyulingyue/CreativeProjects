@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { getStats } from "@/api/settings";
+import { AUTH_ERROR_PREFIX } from "@/api/client";
 import type { Stats } from "@/api/types";
 
 export function Dashboard() {
@@ -14,13 +15,22 @@ export function Dashboard() {
   }, []);
 
   if (error) {
+    // 令牌不对 ≠ 后端没起来 —— 提示得不一样，不然用户会一直去重启服务
+    const isAuthError = error.startsWith(AUTH_ERROR_PREFIX);
     return (
       <div className="page">
         <h1>概览</h1>
         <div className="error-card">
-          <p>无法连接后端服务</p>
+          <p>{isAuthError ? "访问令牌不正确" : "无法连接后端服务"}</p>
           <p className="error-card__detail">{error}</p>
-          <p>请确保后端服务已启动，且 <code>/api</code> 接口可用</p>
+          {isAuthError ? (
+            <p>
+              在网址末尾加上 <code>#token=&lt;令牌&gt;</code> 再打开 ——
+              令牌在启动服务的那个窗口里。
+            </p>
+          ) : (
+            <p>请确保后端服务已启动，且 <code>/api</code> 接口可用</p>
+          )}
         </div>
       </div>
     );

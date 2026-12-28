@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { getSettings, updateSettings } from "@/api/settings";
 import { downloadModel, getModelJob } from "@/api/similarity";
+import { WebModePanel } from "@/components/WebModePanel";
 import type { AppSettings, DedupStageConfig, ModelJob } from "@/api/types";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -351,6 +352,11 @@ export function Settings() {
             )}
           </div>
         ))}
+      </div>
+
+      <div className="card">
+        {renderSectionHeader("Web 模式")}
+        <WebModePanel />
       </div>
 
       <div className="settings-actions">

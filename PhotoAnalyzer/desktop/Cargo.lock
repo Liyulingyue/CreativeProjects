@@ -3515,6 +3515,7 @@ dependencies = [
  "chrono",
  "clap",
  "csv",
+ "getrandom 0.2.17",
  "image 0.24.9",
  "kamadak-exif",
  "mime_guess",

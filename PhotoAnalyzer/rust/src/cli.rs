@@ -96,6 +96,21 @@ pub struct ServeArgs {
     /// 不自动打开浏览器
     #[arg(long)]
     pub no_open: bool,
+
+    /// 局域网访问令牌。
+    ///
+    /// 不给就自动生成一个并在启动时打印出来。局域网里的设备（手机、平板）
+    /// 要用 `http://<局域网IP>:<端口>/#token=<令牌>` 打开。
+    /// 本机（回环）访问永远不需要令牌。
+    #[arg(long)]
+    pub token: Option<String>,
+
+    /// 关闭访问令牌 —— 局域网内任何设备都能直接访问。
+    ///
+    /// 注意：PhotoAnalyzer 的 API 里有删照片的接口，关掉令牌等于把删除权限
+    /// 也开放给同网段的任何人。只在完全信任的网络里用。
+    #[arg(long, conflicts_with = "token")]
+    pub no_token: bool,
 }
 
 #[derive(Args, Debug)]
@@ -310,7 +325,18 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Some(Command::Serve(args)) => {
             // `--no-open` 和环境变量都能关掉自动开浏览器
             let open_browser = !args.no_open && crate::should_open_browser();
-            block_on_serve(args.host, args.port, open_browser)
+            // 令牌：不给就自动生成；`--no-token` 才彻底关闭。
+            // 本机（回环）访问永远不需要令牌，所以这不会影响本机使用。
+            let token = if args.no_token {
+                None
+            } else {
+                Some(
+                    args.token
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(crate::web::random_token),
+                )
+            };
+            block_on_serve(args.host, args.port, open_browser, token)
         }
         Some(Command::Analyze(args)) => run_analyze(args),
         Some(Command::Dedup(args)) => run_dedup(args),
@@ -327,13 +353,23 @@ pub fn run_serve_default() -> Result<(), String> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(8001);
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
-    block_on_serve(host, port, crate::should_open_browser())
+    block_on_serve(
+        host,
+        port,
+        crate::should_open_browser(),
+        crate::resolve_token(),
+    )
 }
 
 /// 为 `serve` 单独建一个运行时并跑服务。
-fn block_on_serve(host: String, port: u16, open_browser: bool) -> Result<(), String> {
+fn block_on_serve(
+    host: String,
+    port: u16,
+    open_browser: bool,
+    token: Option<String>,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| format!("创建运行时失败: {e}"))?;
-    runtime.block_on(crate::run_server(&host, port, open_browser))
+    runtime.block_on(crate::run_server(&host, port, open_browser, token))
 }
 
 // ---------------------------------------------------------------- analyze

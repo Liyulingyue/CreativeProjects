@@ -1893,6 +1893,124 @@ select {
   .action-grid {
     grid-template-columns: repeat(2, 1fr);
   }
+
+  /* 侧边栏改成抽屉：默认收起，只在左上角留一个汉堡按钮 */
+  .sidebar--drawer {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 60;
+    width: var(--sidebar-w);
+    /* 收起时整体透明 —— 不然这一块会挡住下面的内容 */
+    background: transparent;
+    box-shadow: none;
+    /* 透明但仍会吃掉点击 —— 收起的抽屉不能挡内容 */
+    pointer-events: none;
+  }
+
+  .sidebar--drawer .sidebar__header,
+  .sidebar--drawer .sidebar__nav {
+    pointer-events: auto;
+  }
+
+  /* 收起来时只露出按钮那么宽 */
+  .sidebar--drawer .sidebar__header {
+    justify-content: flex-start;
+    width: 56px;
+    background: var(--c-bg-sidebar);
+    border-bottom: 1px solid var(--c-border);
+  }
+
+  .sidebar--drawer .sidebar__nav {
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    background: var(--c-bg-sidebar);
+  }
+
+  .sidebar--drawer-open {
+    background: var(--c-bg-sidebar);
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.28);
+  }
+
+  .sidebar--drawer-open .sidebar__header {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .sidebar--drawer-open .sidebar__nav {
+    transform: translateX(0);
+  }
+
+  .sidebar__backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 55;
+  }
+
+  /* 去重组里的条目在窄屏竖排 */
+  .dedup-item {
+    flex-wrap: wrap;
+  }
+}
+
+/* === Web 模式面板 === */
+.web-mode {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.web-mode__hint {
+  margin: 0;
+  color: var(--c-text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+.web-mode__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.web-mode__url {
+  flex: 1;
+  min-width: 220px;
+  padding: var(--space-2) var(--space-3);
+  background: var(--c-bg-subtle);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85rem;
+  word-break: break-all;
+}
+
+.web-mode__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--c-text-secondary);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.web-mode__port {
+  width: 96px;
+  padding: var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-input, var(--c-bg));
+  color: var(--c-text);
+}
+
+.web-mode__badge {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full, 999px);
+  background: var(--c-primary);
+  color: #fff;
+  font-size: 0.8rem;
 }
 
 /* === Folder Picker === */

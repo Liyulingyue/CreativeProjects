@@ -34,6 +34,8 @@ rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
 webbrowser = "1"
 clap = { version = "4", features = ["derive"] }
+# Web 模式的访问令牌用系统随机源生成（不用时间戳那种能猜出来的）
+getrandom = "0.2"
 # 去重第三阶段：语义嵌入（MobileNetV3 / CLIP）
 #
 # mixpipe 是本仓库里 MixPipeRust/ 那个 crate 的发布版，
