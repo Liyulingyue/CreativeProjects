@@ -78,6 +78,9 @@ pub enum Command {
 
     /// 找与某张照片相似的其它照片
     Similar(SimilarArgs),
+
+    /// 手动下载嵌入模型（CLIP 有 351MB，网络不通时可以先单独下）
+    DownloadModel(DownloadModelArgs),
 }
 
 #[derive(Args, Debug)]
@@ -174,6 +177,11 @@ pub struct DedupArgs {
     /// 嵌入阶段的相似度阈值（0~1）
     #[arg(long, value_name = "F32")]
     pub embedding_threshold: Option<f32>,
+
+    /// 嵌入模型文件的位置（.onnx 文件或存放模型的目录）。
+    /// 不填则用默认来源：mixpipe 的缓存目录，缺文件时自动下载。
+    #[arg(long, value_name = "PATH")]
+    pub embedding_model_path: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -204,6 +212,21 @@ pub struct SimilarArgs {
     /// 输出 JSON 文件路径
     #[arg(long, short)]
     pub output: Option<PathBuf>,
+
+    /// 嵌入模型文件的位置（.onnx 文件或存放模型的目录）。
+    /// 不填则用默认来源：mixpipe 的缓存目录，缺文件时自动下载。
+    #[arg(long, value_name = "PATH")]
+    pub model_path: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct DownloadModelArgs {
+    /// 要下哪个模型：mobilenet（小模型，3.7MB）或 clip（大模型，351MB）
+    pub model: String,
+
+    /// 顺便复制一份到这个目录（可以是模型目录，也可以是 .onnx 文件路径）
+    #[arg(long, value_name = "PATH")]
+    pub to: Option<PathBuf>,
 }
 
 impl Cli {
@@ -239,7 +262,7 @@ impl Cli {
 /// - 出现 `--serve` → 剥掉它，其余参数挪到 `serve` 后面
 /// - 只出现 `--port` / `--host` / `--no-open` → 同样挪到 `serve` 后面
 pub fn normalize_legacy_serve_args(args: &[OsString]) -> Option<Vec<OsString>> {
-    const SUBCOMMANDS: [&str; 4] = ["serve", "analyze", "dedup", "similar"];
+    const SUBCOMMANDS: [&str; 5] = ["serve", "analyze", "dedup", "similar", "download-model"];
 
     let mut has_serve_flag = false;
     let mut has_legacy_opt = false;
@@ -292,6 +315,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Some(Command::Analyze(args)) => run_analyze(args),
         Some(Command::Dedup(args)) => run_dedup(args),
         Some(Command::Similar(args)) => run_similar(args),
+        Some(Command::DownloadModel(args)) => run_download_model(args),
         Some(Command::Gui) | None => Err("没有指定子命令".to_string()),
     }
 }
@@ -530,6 +554,9 @@ fn run_dedup(args: DedupArgs) -> Result<(), String> {
     if let Some(t) = args.embedding_threshold {
         config.embedding_threshold = t.clamp(-1.0, 1.0);
     }
+    if let Some(p) = &args.embedding_model_path {
+        config.embedding_model_path = Some(p.to_string_lossy().to_string());
+    }
 
     out.write_line(&format!(
         "共扫描 {} 个文件（含 RAW），开始提取特征...",
@@ -594,6 +621,17 @@ fn run_similar(args: SimilarArgs) -> Result<(), String> {
         .threshold
         .unwrap_or_else(|| model.default_threshold())
         .clamp(-1.0, 1.0);
+    // 命令行指定的模型路径优先于设置里配的
+    let configured: Option<PathBuf> = args
+        .model_path
+        .clone()
+        .or_else(|| {
+            load_settings()
+                .embedding_model_paths
+                .get(model.id())
+                .filter(|p| !p.trim().is_empty())
+                .map(PathBuf::from)
+        });
 
     // 搜索范围：默认就是查询图所在的目录
     let root = match &args.dir {
@@ -615,7 +653,7 @@ fn run_similar(args: SimilarArgs) -> Result<(), String> {
         model.id(),
         files.len()
     ));
-    let backend = Backend::load(model)?;
+    let backend = Backend::load_with_path(model, configured.as_deref())?;
     let stats = crate::dedup::embedding::build_index(&root, &files, model, &backend);
     out.write_line(&format!(
         "索引完成：新增 {} 张，缓存命中 {} 张，失败 {} 张",
@@ -650,6 +688,47 @@ fn run_similar(args: SimilarArgs) -> Result<(), String> {
             .map_err(|e| format!("序列化失败: {}", e))?;
         fs::write(output, content).map_err(|e| format!("无法写入 {}: {}", output.display(), e))?;
         out.write_line(&format!("\n已导出: {}", output.display()));
+    }
+
+    Ok(())
+}
+
+// ------------------------------------------------------------------ download-model
+
+fn run_download_model(args: DownloadModelArgs) -> Result<(), String> {
+    let mut out = Output::detect();
+    let model = EmbeddingModel::from_id(&args.model)
+        .ok_or_else(|| format!("未知的模型: {}（可选 mobilenet / clip）", args.model))?;
+
+    out.write_line(&format!("下载 {} 模型…", model.display_name()));
+
+    // 走 mixpipe 的 model_hub，落到 %LOCALAPPDATA%\mixpipe\models
+    let path = mixpipe::model_hub::download_model_blocking(model.pretrained())
+        .map_err(|e| format!("下载失败: {}", e))?;
+
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    out.write_line(&format!(
+        "已完成：{} ({:.1} MB)",
+        path.display(),
+        size as f64 / 1_048_576.0
+    ));
+
+    // 用户指定了别的位置 → 复制一份过去
+    if let Some(to) = &args.to {
+        let dest = if to.is_dir() {
+            to.join(model.filename())
+        } else {
+            to.clone()
+        };
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::copy(&path, &dest).map_err(|e| format!("复制到 {} 失败: {}", dest.display(), e))?;
+        out.write_line(&format!("已复制到: {}", dest.display()));
+        out.write_line(&format!(
+            "在设置里把「{}」的模型路径指向它即可。",
+            model.id()
+        ));
     }
 
     Ok(())

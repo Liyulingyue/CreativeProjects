@@ -17,9 +17,9 @@ use axum::http::StatusCode;
 use axum::Json;
 
 use crate::dedup::embedding::{self, Backend, EmbeddingModel};
-use crate::models::{SimilarItem, SimilarSearchResponse, SimilarityJob};
+use crate::models::{ModelJob, SimilarItem, SimilarSearchResponse, SimilarityJob};
 use crate::paths::FOLDER_CACHE_DIR_NAME;
-use crate::services::{AppState, SimilarityJobUpdate};
+use crate::services::{AppState, ModelJobUpdate, SimilarityJobUpdate};
 
 /// 默认返回多少条。
 const DEFAULT_LIMIT: usize = 60;
@@ -67,8 +67,9 @@ pub async fn start_similarity_index(
 
     // 特征提取要解码大图 + 跑 ONNX 推理，是 CPU 密集型阻塞操作，
     // 绝不能直接跑在 tokio worker 上。
+    let configured = configured_model_path(&state, model);
     tokio::task::spawn_blocking(move || {
-        run_index_job(state_clone, job_id, files, model);
+        run_index_job(state_clone, job_id, files, model, configured);
     });
 
     Ok(Json(job))
@@ -79,6 +80,7 @@ fn run_index_job(
     job_id: String,
     files: Vec<PathBuf>,
     model: EmbeddingModel,
+    configured: Option<PathBuf>,
 ) {
     state.update_similarity_job(
         &job_id,
@@ -94,7 +96,7 @@ fn run_index_job(
 
     // 模型文件缺失时这里会下载。CLIP 那个 351MB 可能要几分钟，
     // 状态先摆出去，别让用户以为卡死了。
-    let backend = match Backend::load(model) {
+    let backend = match Backend::load_with_path(model, configured.as_deref()) {
         Ok(b) => b,
         Err(e) => {
             state.update_similarity_job(
@@ -267,6 +269,100 @@ fn encode_uri(input: &str) -> String {
         }
     }
     result
+}
+
+// ------------------------------------------------------------------ 模型下载
+
+#[derive(serde::Deserialize)]
+pub struct DownloadModelRequest {
+    /// 要下哪个模型
+    pub model: String,
+}
+
+/// 手动触发模型下载。
+///
+/// 模型几百 MB，有些网络环境下载不动 —— 让用户能在设置页/命令行
+/// 明确地触发一次，而不是被动等到跑去重时才阻塞。
+/// 下载走 mixpipe 的 `model_hub`（落到 `%LOCALAPPDATA%\mixpipe\models`）。
+pub async fn download_model(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<DownloadModelRequest>,
+) -> Result<Json<ModelJob>, (StatusCode, String)> {
+    let model = EmbeddingModel::from_id(&body.model)
+        .ok_or((StatusCode::BAD_REQUEST, format!("未知的模型: {}", body.model)))?;
+
+    let job = state.create_model_job(model.id());
+    let job_id = job.job_id.clone();
+    let state_clone = state.clone();
+
+    tokio::task::spawn_blocking(move || {
+        state_clone.update_model_job(
+            &job_id,
+            ModelJobUpdate {
+                status: Some("running".to_string()),
+                stage: Some(format!("下载 {} 模型…", model.display_name())),
+                path: None,
+                file_size: None,
+                error: None,
+                finished_at: None,
+            },
+        );
+
+        let result = mixpipe::model_hub::download_model_blocking(model.pretrained());
+        let (status, stage, path, size, error) = match result {
+            Ok(p) => {
+                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                (
+                    "completed",
+                    format!("已完成 · {:.1} MB", size as f64 / 1_048_576.0),
+                    Some(p.to_string_lossy().to_string()),
+                    Some(size),
+                    None,
+                )
+            }
+            Err(e) => (
+                "failed",
+                "下载失败".to_string(),
+                None,
+                None,
+                Some(e.to_string()),
+            ),
+        };
+
+        state_clone.update_model_job(
+            &job_id,
+            ModelJobUpdate {
+                status: Some(status.to_string()),
+                stage: Some(stage),
+                path,
+                file_size: size,
+                error,
+                finished_at: Some(chrono::Utc::now().to_rfc3339()),
+            },
+        );
+    });
+
+    Ok(Json(job))
+}
+
+pub async fn get_model_job(
+    State(state): State<Arc<AppState>>,
+    AxumPath(job_id): AxumPath<String>,
+) -> Result<Json<ModelJob>, (StatusCode, String)> {
+    state
+        .get_model_job(&job_id)
+        .map(Json)
+        .ok_or((StatusCode::NOT_FOUND, "任务不存在".to_string()))
+}
+
+/// 设置里给这个模型配的路径（文件或目录）。
+fn configured_model_path(state: &AppState, model: EmbeddingModel) -> Option<PathBuf> {
+    state
+        .get_settings()
+        .embedding_model_paths
+        .get(model.id())
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from)
 }
 
 // ------------------------------------------------------------------ 工具

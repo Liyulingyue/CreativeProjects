@@ -87,6 +87,12 @@ export interface AppSettings {
   dedup_stages: DedupStageConfig[];
   /** 上传前把长边压到这个像素上限；不填表示不限制，直接发原图 */
   max_image_dim?: number;
+  /**
+   * 嵌入模型文件的位置，键是模型 id（mobilenet / clip）。
+   * 值可以是 .onnx 文件，也可以是存放模型的目录。
+   * 不填则用默认缓存目录，缺文件时自动下载。
+   */
+  embedding_model_paths?: Record<string, string>;
 }
 
 export interface DedupStageConfig {
@@ -161,6 +167,19 @@ export interface SimilarSearchResponse {
   threshold: number;
   scanned: number;
   results: SimilarItem[];
+}
+
+/** 下载嵌入模型的任务 */
+export interface ModelJob {
+  job_id: string;
+  status: "pending" | "running" | "completed" | "failed";
+  model: string;
+  stage: string | null;
+  path: string | null;
+  file_size: number | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 export interface SimilarityJob {

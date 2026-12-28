@@ -1,5 +1,5 @@
 import { request } from "./client";
-import type { SimilarSearchResponse, SimilarityJob } from "./types";
+import type { ModelJob, SimilarSearchResponse, SimilarityJob } from "./types";
 
 /**
  * 建立嵌入索引。
@@ -41,4 +41,21 @@ export async function searchSimilar(options: {
       dir_id: options.dirId ?? null,
     }),
   });
+}
+
+/**
+ * 手动触发模型下载。
+ *
+ * 模型几百 MB，有些网络环境下载不动 —— 让用户能明确地触发一次，
+ * 而不是被动等到跑去重时才阻塞。
+ */
+export async function downloadModel(model: string): Promise<ModelJob> {
+  return request<ModelJob>("/similarity/models/download", {
+    method: "POST",
+    body: JSON.stringify({ model }),
+  });
+}
+
+export async function getModelJob(jobId: string): Promise<ModelJob> {
+  return request<ModelJob>(`/similarity/models/download/${jobId}`);
 }

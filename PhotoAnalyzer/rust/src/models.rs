@@ -146,6 +146,29 @@ pub struct SimilarSearchResponse {
     pub results: Vec<SimilarItem>,
 }
 
+/// 下载嵌入模型的任务。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelJob {
+    #[serde(rename = "job_id")]
+    pub job_id: String,
+    pub status: String,
+    /// 模型 id
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// 模型文件最终位置
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(rename = "file_size", skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(rename = "created_at")]
+    pub created_at: String,
+    #[serde(rename = "finished_at", skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
 /// 建立嵌入索引的任务。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimilarityJob {
@@ -200,6 +223,23 @@ pub struct AppSettings {
     /// 这时把它设成 1536 之类的值即可。
     #[serde(rename = "max_image_dim", default, skip_serializing_if = "Option::is_none")]
     pub max_image_dim: Option<u32>,
+    /// 嵌入模型文件的位置，键是模型 id（`mobilenet` / `clip`）。
+    ///
+    /// 值可以是**文件**也可以是**目录**：
+    /// - 目录 → 取 `<目录>/<模型标准文件名>`
+    /// - 文件 → 直接用它
+    ///
+    /// 配了就会优先用配的那个；配的文件不存在就退回默认行为
+    /// （mixpipe 的缓存目录 `%LOCALAPPDATA%\mixpipe\models`，缺文件时自动下载）。
+    ///
+    /// 用途：模型几百 MB，有些网络环境下载不动或者不想让程序自己下，
+    /// 可以自己先放到任意位置再指过来。
+    #[serde(
+        rename = "embedding_model_paths",
+        default,
+        skip_serializing_if = "HashMap::is_empty"
+    )]
+    pub embedding_model_paths: HashMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -211,6 +251,7 @@ impl Default for AppSettings {
             delay: 1000,
             storage_mode: "folder".to_string(),
             max_image_dim: None,
+            embedding_model_paths: HashMap::new(),
             dedup_stages: vec![
                 DedupStageConfig {
                     type_field: "exif".to_string(),

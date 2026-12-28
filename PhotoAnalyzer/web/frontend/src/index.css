@@ -2525,6 +2525,8 @@ select {
 
 .similar-page__select,
 .stage-config__select {
+  /* select 在 flex 容器里默认会被拉满，限一下宽度 */
+  max-width: 340px;
   padding: 5px 8px;
   border: 1px solid var(--c-border);
   border-radius: var(--radius-sm);
@@ -2778,4 +2780,21 @@ select {
 .stage-config__hint {
   color: var(--c-text-3);
   font-size: 12px;
+}
+
+.stage-config__path {
+  flex: 1;
+  min-width: 220px;
+  padding: 4px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-card);
+  color: var(--c-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.stage-config__path:focus {
+  outline: none;
+  border-color: var(--c-border-focus);
 }

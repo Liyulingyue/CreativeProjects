@@ -108,6 +108,7 @@ pub struct AppState {
     pub analysis_jobs: RwLock<HashMap<String, AnalysisJob>>,
     pub dedup_jobs: RwLock<HashMap<String, DedupJob>>,
     pub similarity_jobs: RwLock<HashMap<String, SimilarityJob>>,
+    pub model_jobs: RwLock<HashMap<String, ModelJob>>,
     pub settings: RwLock<AppSettings>,
 }
 
@@ -144,6 +145,7 @@ impl AppState {
             analysis_jobs: RwLock::new(HashMap::new()),
             dedup_jobs: RwLock::new(HashMap::new()),
             similarity_jobs: RwLock::new(HashMap::new()),
+            model_jobs: RwLock::new(HashMap::new()),
             settings: RwLock::new(settings),
         };
 
@@ -460,6 +462,51 @@ impl AppState {
         job
     }
 
+    pub fn create_model_job(&self, model: &str) -> ModelJob {
+        let job_id = Uuid::new_v4().to_string()[..12].to_string();
+        let now = chrono::Utc::now().to_rfc3339();
+        let job = ModelJob {
+            job_id: job_id.clone(),
+            status: "pending".to_string(),
+            model: model.to_string(),
+            stage: Some("准备下载…".to_string()),
+            path: None,
+            file_size: None,
+            error: None,
+            created_at: now,
+            finished_at: None,
+        };
+        self.model_jobs.write().insert(job_id, job.clone());
+        job
+    }
+
+    pub fn get_model_job(&self, job_id: &str) -> Option<ModelJob> {
+        self.model_jobs.read().get(job_id).cloned()
+    }
+
+    pub fn update_model_job(&self, job_id: &str, updates: ModelJobUpdate) {
+        if let Some(job) = self.model_jobs.write().get_mut(job_id) {
+            if let Some(status) = updates.status {
+                job.status = status;
+            }
+            if let Some(stage) = updates.stage {
+                job.stage = Some(stage);
+            }
+            if let Some(path) = updates.path {
+                job.path = Some(path);
+            }
+            if let Some(file_size) = updates.file_size {
+                job.file_size = Some(file_size);
+            }
+            if let Some(error) = updates.error {
+                job.error = Some(error);
+            }
+            if let Some(finished_at) = updates.finished_at {
+                job.finished_at = Some(finished_at);
+            }
+        }
+    }
+
     pub fn get_similarity_job(&self, job_id: &str) -> Option<SimilarityJob> {
         self.similarity_jobs.read().get(job_id).cloned()
     }
@@ -500,6 +547,15 @@ pub struct AnalysisJobUpdate {
     pub progress: Option<usize>,
     pub current_file: Option<String>,
     pub results: Option<Vec<AnalysisResult>>,
+    pub finished_at: Option<String>,
+}
+
+pub struct ModelJobUpdate {
+    pub status: Option<String>,
+    pub stage: Option<String>,
+    pub path: Option<String>,
+    pub file_size: Option<u64>,
+    pub error: Option<String>,
     pub finished_at: Option<String>,
 }
 

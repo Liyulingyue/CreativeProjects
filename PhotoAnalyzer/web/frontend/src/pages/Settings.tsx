@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { getSettings, updateSettings } from "@/api/settings";
-import type { AppSettings, DedupStageConfig } from "@/api/types";
+import { downloadModel, getModelJob } from "@/api/similarity";
+import type { AppSettings, DedupStageConfig, ModelJob } from "@/api/types";
 
 const DEFAULT_SETTINGS: AppSettings = {
   api_key: "",
@@ -33,6 +34,9 @@ export function Settings() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
+  // 模型下载任务
+  const [modelJob, setModelJob] = useState<ModelJob | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -103,6 +107,46 @@ export function Settings() {
       return { ...prev, dedup_stages: stages };
     });
     setSaved(false);
+  };
+
+  /** 改某个模型的路径（文件或目录）。 */
+  const setModelPath = (model: string, path: string) => {
+    setSettings((prev) => {
+      const paths = { ...(prev.embedding_model_paths ?? {}) };
+      if (path.trim()) {
+        paths[model] = path;
+      } else {
+        delete paths[model];
+      }
+      return { ...prev, embedding_model_paths: paths };
+    });
+    setSaved(false);
+  };
+
+  /** 手动触发模型下载。 */
+  const handleDownloadModel = async (model: string) => {
+    setDownloading(true);
+    setModelJob(null);
+    try {
+      const job = await downloadModel(model);
+      setModelJob(job);
+      const poll = async (jobId: string) => {
+        try {
+          const current = await getModelJob(jobId);
+          setModelJob(current);
+          if (current.status === "running" || current.status === "pending") {
+            window.setTimeout(() => void poll(jobId), 1000);
+          } else {
+            setDownloading(false);
+          }
+        } catch {
+          setDownloading(false);
+        }
+      };
+      window.setTimeout(() => void poll(job.job_id), 800);
+    } catch {
+      setDownloading(false);
+    }
   };
 
   const renderSectionHeader = (title: string) => (
@@ -248,6 +292,7 @@ export function Settings() {
                   : "基于深度特征聚类，抓「同一场景但像素不同」的近似重复"}
             </span>
             {stage.type === "embedding" && (
+              <>
               <div className="stage-config__options">
                 <select
                   className="stage-config__select"
@@ -273,6 +318,36 @@ export function Settings() {
                   调低 → 捞出更多相似（宁可多列）；调高 → 只留几乎一样的
                 </span>
               </div>
+              <div className="stage-config__options">
+                  <input
+                    className="stage-config__path"
+                    type="text"
+                    placeholder="模型文件路径（.onnx 文件或模型目录，可留空）"
+                    value={settings.embedding_model_paths?.[String(stage.params.model ?? "mobilenet")] ?? ""}
+                    onChange={(e) =>
+                      setModelPath(String(stage.params.model ?? "mobilenet"), e.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <button
+                    className="btn btn--sm"
+                    onClick={() => handleDownloadModel(String(stage.params.model ?? "mobilenet"))}
+                    disabled={downloading}
+                    title="手动下载模型到默认缓存目录"
+                  >
+                    {downloading ? "下载中…" : "下载模型"}
+                  </button>
+                  {modelJob && (
+                    <span className="stage-config__hint">
+                      {modelJob.stage || modelJob.status}
+                      {modelJob.file_size
+                        ? ` · ${(modelJob.file_size / 1024 / 1024).toFixed(1)} MB`
+                        : ""}
+                      {modelJob.error ? ` · ${modelJob.error}` : ""}
+                    </span>
+                  )}
+              </div>
+              </>
             )}
           </div>
         ))}

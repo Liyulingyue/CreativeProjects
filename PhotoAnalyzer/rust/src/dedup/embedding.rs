@@ -115,6 +115,45 @@ impl EmbeddingModel {
             EmbeddingModel::Clip => "CLIP ViT-B/32（大模型，351MB）",
         }
     }
+
+    /// 模型文件的标准文件名（和 mixpipe 的 `PretrainedModel::filename()` 一致）。
+    pub fn filename(&self) -> &'static str {
+        match self {
+            EmbeddingModel::MobileNet => "mobilenetv3_embed.onnx",
+            EmbeddingModel::Clip => "clip_vit_b32_embed.onnx",
+        }
+    }
+
+    /// 对应的 mixpipe 预训练模型（下载、加载都用它）。
+    pub fn pretrained(&self) -> mixpipe::PretrainedModel {
+        match self {
+            EmbeddingModel::MobileNet => mixpipe::PretrainedModel::MobileNetV3Embed,
+            EmbeddingModel::Clip => mixpipe::PretrainedModel::ClipViTB32Embed,
+        }
+    }
+
+    /// 把用户配的路径解析成实际要加载的模型文件。
+    ///
+    /// 配的是**目录** → 取 `<目录>/<标准文件名>`；
+    /// 配的是**文件** → 直接用它。
+    ///
+    /// 解析不出来（路径不存在、或者目录里没有那个文件）返回 `None`，
+    /// 调用方退回默认行为（mixpipe 缓存目录 / 自动下载）。
+    pub fn resolve_file(&self, configured: Option<&Path>) -> Option<PathBuf> {
+        let configured = configured?;
+        if configured.is_dir() {
+            let file = configured.join(self.filename());
+            if file.is_file() {
+                Some(file)
+            } else {
+                None
+            }
+        } else if configured.is_file() {
+            Some(configured.to_path_buf())
+        } else {
+            None
+        }
+    }
 }
 
 /// 推理后端。
@@ -144,6 +183,32 @@ impl Backend {
             .map(Backend::Clip)
             .map_err(|e| format!("加载 CLIP 嵌入模型失败: {}", e)),
         }
+    }
+
+    /// 优先用用户指定的模型文件，没有才走默认（缓存目录 / 自动下载）。
+    ///
+    /// `configured` 是设置里配的路径，可以是文件也可以是目录。
+    pub fn load_with_path(
+        model: EmbeddingModel,
+        configured: Option<&Path>,
+    ) -> Result<Self, String> {
+        if let Some(file) = model.resolve_file(configured) {
+            let loaded = match model {
+                EmbeddingModel::MobileNet => mixpipe::Embedder::from_file(&file)
+                    .map(Backend::MobileNet)
+                    .map_err(|e| format!("加载 MobileNetV3 嵌入模型失败 ({}): {}", file.display(), e)),
+                EmbeddingModel::Clip => mixpipe::ClipEmbedder::from_file(&file)
+                    .map(Backend::Clip)
+                    .map_err(|e| format!("加载 CLIP 嵌入模型失败 ({}): {}", file.display(), e)),
+            };
+            if loaded.is_ok() {
+                return loaded;
+            }
+            // 配的文件加载不了（比如不是 onnx、或者损坏）——
+            // 记一笔再退回默认，免得直接失败让人一头雾水。
+            tracing::warn!("指定的模型文件加载失败，改用默认来源: {}", file.display());
+        }
+        Self::load(model)
     }
 
     /// 跑一次推理。
@@ -987,6 +1052,46 @@ mod tests {
         assert!(find_embedding_dirs(&[base.clone()]).is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_file_finds_model_in_directory() {
+        let dir = std::env::temp_dir().join("photoanalyzer_resolve_dir_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(EmbeddingModel::MobileNet.filename());
+        std::fs::write(&file, b"x").unwrap();
+
+        let got = EmbeddingModel::MobileNet.resolve_file(Some(&dir));
+        assert_eq!(got, Some(file));
+        // 目录里没有这个模型的文件 → 解析不出来（调用方退回默认来源）
+        assert_eq!(EmbeddingModel::Clip.resolve_file(Some(&dir)), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_file_accepts_direct_file() {
+        let dir = std::env::temp_dir().join("photoanalyzer_resolve_file_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("随便起的名字.onnx");
+        std::fs::write(&file, b"x").unwrap();
+
+        // 直接给文件就用它，文件名不必和标准名一致
+        assert_eq!(
+            EmbeddingModel::Clip.resolve_file(Some(&file)),
+            Some(file)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_file_returns_none_for_missing_path() {
+        let missing = std::env::temp_dir().join("photoanalyzer_不存在的路径");
+        assert_eq!(EmbeddingModel::MobileNet.resolve_file(Some(&missing)), None);
+        assert_eq!(EmbeddingModel::MobileNet.resolve_file(None), None);
     }
 
     #[test]

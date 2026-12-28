@@ -48,6 +48,9 @@ photoanalyzer dedup "D:\photos" --embedding --embedding-model mobilenet
 
 # similar 子命令 → 以图搜图
 photoanalyzer similar "D:\photos\IMG_001.JPG" --limit 20
+
+# 手动下载嵌入模型（CLIP 有 351MB，网络不通时先单独下）
+photoanalyzer download-model clip --to "D:\models"
 ```
 
 命令行下 Ctrl+C 能正常停掉服务（早期版本用 GUI subsystem 编译，Ctrl+C 无效，
@@ -292,6 +295,47 @@ photoanalyzer similar "D:\photos\IMG_001.JPG" --model mobilenet --limit 20
 模型文件在**首次使用时自动下载**，缓存在 `%LOCALAPPDATA%\mixpipe\models\`。
 CLIP 那个 351 MB 可能要等一会儿 —— 去重任务和建索引任务的状态里会显示
 「加载模型…」，不会看起来像卡死。
+
+##### 指定模型位置 / 手动下载
+
+模型几百 MB，有些网络环境下载不动。两种办法：
+
+**手动下载**（设置页有「下载模型」按钮，命令行也行）：
+
+```bash
+# 下到默认缓存目录
+photoanalyzer download-model clip
+
+# 下完顺便复制一份到自己指定的位置
+photoanalyzer download-model clip --to "D:\models"
+```
+
+**指定模型位置**（设置页 → 去重阶段配置 → 嵌入特征去重 → 模型文件路径）：
+
+- 填**目录** → 取 `<目录>/mobilenetv3_embed.onnx`（或 `clip_vit_b32_embed.onnx`）
+- 填**文件** → 直接用它，文件名不必和标准名一致
+- 留空 → 用默认缓存目录，缺文件时自动下载
+
+配置存在 `settings.json` 的 `embedding_model_paths` 里，按模型 id 分开配：
+
+```json
+{
+  "embedding_model_paths": {
+    "mobilenet": "D:\models\mobilenetv3_embed.onnx",
+    "clip": "D:\models"
+  }
+}
+```
+
+命令行临时指定：
+
+```bash
+photoanalyzer dedup "D:\photos" --embedding --embedding-model-path "D:\models"
+photoanalyzer similar "D:\photos.jpg" --model-path "D:\models"
+```
+
+配了的路径**优先**于默认来源；配的文件不在了就退回默认（并记一条警告日志），
+不会因为路径写错就让整个功能罢工。
 
 **阈值是实测定的**（G:\合肥 86 张，3655 个两两组合）：
 

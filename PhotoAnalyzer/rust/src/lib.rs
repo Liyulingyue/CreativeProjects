@@ -152,6 +152,8 @@ pub fn build_app() -> Router {
         .route("/api/similarity/index", post(handlers::start_similarity_index))
         .route("/api/similarity/index/:job_id", get(handlers::get_similarity_job))
         .route("/api/similarity/search", post(handlers::search_similar))
+        .route("/api/similarity/models/download", post(handlers::download_model))
+        .route("/api/similarity/models/download/:job_id", get(handlers::get_model_job))
         .route("/api/settings", get(handlers::get_settings))
         .route("/api/settings", axum::routing::put(handlers::update_settings))
         .route("/api/stats", get(handlers::get_stats));

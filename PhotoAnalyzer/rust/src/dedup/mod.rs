@@ -55,6 +55,8 @@ pub struct DedupConfig {
     pub embedding_model: EmbeddingModel,
     /// 嵌入阶段的相似度阈值
     pub embedding_threshold: f32,
+    /// 指定的模型文件位置（文件或目录）。没有则用默认来源。
+    pub embedding_model_path: Option<String>,
     /// EXIF 时间窗口（秒）
     pub exif_time_window: i64,
     /// 感知哈希的 Hamming 距离阈值
@@ -71,6 +73,7 @@ impl Default for DedupConfig {
             use_embedding: false,
             embedding_model: EmbeddingModel::MobileNet,
             embedding_threshold: EmbeddingModel::MobileNet.default_threshold(),
+            embedding_model_path: None,
             exif_time_window: 5,
             phash_threshold: 5,
             use_cache: true,
@@ -115,6 +118,15 @@ pub fn config_from_settings(settings: &crate::models::AppSettings) -> DedupConfi
             _ => {}
         }
     }
+
+    // 模型路径要在模型确定之后再取 —— 设置里是按模型 id 存的
+    // （`embedding_model_paths`），而模型可能被上一轮循环改过。
+    config.embedding_model_path = settings
+        .embedding_model_paths
+        .get(config.embedding_model.id())
+        .filter(|p| !p.trim().is_empty())
+        .cloned();
+
     config
 }
 
@@ -319,7 +331,8 @@ pub fn run_pipeline(paths: &[PathBuf], config: &DedupConfig) -> Vec<DedupGroup> 
 
         // 少于两张聚不出组，不必加载模型（CLIP 那个 351MB 别白下）
         if remaining.len() > 1 {
-            let backend = match embedding::Backend::load(config.embedding_model) {
+            let configured = config.embedding_model_path.as_deref().map(Path::new);
+            let backend = match embedding::Backend::load_with_path(config.embedding_model, configured) {
                 Ok(b) => Some(b),
                 Err(e) => {
                     // 模型加载不了不该让整次去重失败 —— 前两个阶段的结果照常返回。
@@ -618,6 +631,48 @@ mod tests {
         // 认不出来的模型 id 不该悄悄换成别的模型，保留默认档
         let config = config_from_settings(&settings);
         assert_eq!(config.embedding_model, EmbeddingModel::MobileNet);
+    }
+
+    #[test]
+    fn config_reads_model_path_for_selected_model() {
+        let mut settings = crate::models::AppSettings::default();
+        settings.embedding_model_paths.insert(
+            "mobilenet".to_string(),
+            "D:/models/mobilenetv3_embed.onnx".to_string(),
+        );
+        settings.embedding_model_paths.insert(
+            "clip".to_string(),
+            "D:/models/clip.onnx".to_string(),
+        );
+
+        // 默认档是 mobilenet → 取 mobilenet 的那条
+        let config = config_from_settings(&settings);
+        assert_eq!(
+            config.embedding_model_path.as_deref(),
+            Some("D:/models/mobilenetv3_embed.onnx")
+        );
+
+        // 换成 clip → 取 clip 的那条
+        for stage in settings.dedup_stages.iter_mut() {
+            if stage.type_field == "embedding" {
+                stage.params = serde_json::json!({"model": "clip"});
+            }
+        }
+        let config = config_from_settings(&settings);
+        assert_eq!(
+            config.embedding_model_path.as_deref(),
+            Some("D:/models/clip.onnx")
+        );
+    }
+
+    #[test]
+    fn config_ignores_blank_model_path() {
+        let mut settings = crate::models::AppSettings::default();
+        settings
+            .embedding_model_paths
+            .insert("mobilenet".to_string(), "   ".to_string());
+        let config = config_from_settings(&settings);
+        assert_eq!(config.embedding_model_path, None);
     }
 
     #[test]
