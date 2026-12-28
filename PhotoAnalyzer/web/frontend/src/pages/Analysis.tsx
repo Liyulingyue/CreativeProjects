@@ -32,6 +32,8 @@ export function Analysis() {
   const [showPicker, setShowPicker] = useState(false);
   const [previewItem, setPreviewItem] = useState<FileNode | null>(null);
   const [showLog, setShowLog] = useState(true);
+  // 照片长列表是否折叠（折叠状态提到页面里，由页面自己控制）
+  const [browserCollapsed, setBrowserCollapsed] = useState(false);
 
   const hasAutoStarted = useRef(false);
 
@@ -293,6 +295,8 @@ export function Analysis() {
           loading={loading}
           actionLabel="分析选中 ({n})"
           actionAllLabel="分析全部"
+          collapsed={browserCollapsed}
+          onToggleCollapsed={() => setBrowserCollapsed((v) => !v)}
         />
       )}
 

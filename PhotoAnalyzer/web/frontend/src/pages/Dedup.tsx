@@ -36,6 +36,9 @@ export function Dedup() {
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [job, setJob] = useState<DedupJob | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  // 照片长列表是否折叠。去重跑完要看的是下面的重复组，
+  // 列表留着会把结果挤到屏幕外 —— 所以启动任务时自动收起。
+  const [browserCollapsed, setBrowserCollapsed] = useState(false);
   const [selectedForDeletion, setSelectedForDeletion] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
@@ -66,6 +69,10 @@ export function Dedup() {
       setJob(result);
       if (result.status === "running" || result.status === "pending") {
         setTimeout(() => pollJob(jobId), 2000);
+      } else if (result.status === "completed") {
+        // 跑完了就把所有组展开 —— 用户点「去重」就是想看重复了哪些，
+        // 折叠着的组等于让他自己一条条点开。
+        setExpandedGroups(new Set(result.groups.map((g) => g.group_id)));
       }
     } catch {
       setTimeout(() => pollJob(jobId), 3000);
@@ -87,6 +94,8 @@ export function Dedup() {
     }
     setCurrentDir(dir);
     setSelectedPaths(new Set());
+    // 换目录了就把列表展开 —— 用户要重新挑照片
+    setBrowserCollapsed(false);
     try {
       const result = await browseFiles(dir!.id);
       setBrowse(result);
@@ -147,6 +156,7 @@ export function Dedup() {
   const handleStartAll = async () => {
     if (!currentDir) return;
     setLoading(true);
+    setBrowserCollapsed(true);
     try {
       const result = await startDedupFolder(currentDir.id);
       setJob(result);
@@ -161,6 +171,7 @@ export function Dedup() {
   const handleStartSelected = async () => {
     if (selectedPaths.size === 0) return;
     setLoading(true);
+    setBrowserCollapsed(true);
     try {
       const result = await startDedupPaths(Array.from(selectedPaths));
       setJob(result);
@@ -362,6 +373,8 @@ export function Dedup() {
           loading={loading}
           actionLabel="去重选中 ({n})"
           actionAllLabel="去重全部"
+          collapsed={browserCollapsed}
+          onToggleCollapsed={() => setBrowserCollapsed((v) => !v)}
         />
       )}
 

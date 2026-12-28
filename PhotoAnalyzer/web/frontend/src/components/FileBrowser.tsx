@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { BrowseResult, FileNode } from "@/api/types";
 import { PhotoGrid } from "@/components/PhotoGrid";
 
@@ -15,6 +14,14 @@ interface FileBrowserProps {
   loading: boolean;
   actionLabel: string;
   actionAllLabel: string;
+  /**
+   * 是否折叠。
+   *
+   * 折叠状态由父组件持有 —— 去重页需要在任务启动时自动收起这张长列表，
+   * 把注意力让给下面的结果区；组件自己管状态的话父组件就够不着了。
+   */
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
 }
 
 export function FileBrowser({
@@ -30,8 +37,10 @@ export function FileBrowser({
   loading,
   actionLabel,
   actionAllLabel,
+  collapsed,
+  onToggleCollapsed,
 }: FileBrowserProps) {
-  const [show, setShow] = useState(true);
+  const show = !collapsed;
 
   const handleNavigate = (item: FileNode) => {
     onSelect(item);
@@ -39,7 +48,7 @@ export function FileBrowser({
 
   return (
     <div className="card card--collapsible">
-      <div className="card__header" onClick={() => setShow((v) => !v)}>
+      <div className="card__header" onClick={onToggleCollapsed}>
         <div className="file-browser__info">
           <span>{show ? "▼" : "▶"}</span>
           <span className="file-browser__count">{imageCount} 张图片</span>
