@@ -517,7 +517,8 @@ async def synth_chapter(
             tmp_dir.rmdir()
         except OSError:
             pass
-    return out_path.stat().st_size / 16_000, info  # rough seconds at 128 kbps
+    # 实际输出是 48 kbps 单声道，即每秒 6000 字节
+    return out_path.stat().st_size / 6_000, info  # rough seconds
 
 
 # ---------------------------------------------------------------------------
@@ -568,7 +569,7 @@ async def process_one(
             "first_chunk": chunks[0][:120] if chunks else "",
         }
     if skip_existing and out_path.exists() and out_path.stat().st_size > 0:
-        size = out_path.stat().st_size / 16_000
+        size = out_path.stat().st_size / 6_000  # 48 kbps 单声道
         return {
             "file": md_path.name,
             "title": title,
