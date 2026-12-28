@@ -263,6 +263,27 @@ mixpipe = "0.1"
 image = "0.25"  # 用于图片加载
 ```
 
+## GPU 加速（可选）
+
+默认纯 CPU 推理，零配置开箱即用。如需 GPU 加速，按硬件平台启用对应 feature，**单一构建产物可适配多硬件**，无需运行时配置——启用后若硬件/运行时不可用，自动回退 CPU：
+
+| 硬件 | feature | 说明 |
+|------|---------|------|
+| Intel 核显 / CPU | `gpu-linux-openvino` | OpenVINO EP，Intel 核显/CPU 友好 |
+| NVIDIA 独显 | `gpu-linux-cuda` | CUDA EP |
+| Apple 芯片 | `gpu-macos-coreml` | CoreML EP，Apple 神经引擎 |
+
+```bash
+# Intel 核显
+cargo build --features gpu-linux-openvino
+# NVIDIA 独显
+cargo build --features gpu-linux-cuda
+# Apple 芯片
+cargo build --features gpu-macos-coreml
+```
+
+> **原理**：按平台拆 feature（编译期链接对应 EP 后端）+ `ep_select` 模块运行时按编译 feature 返回 EP 列表，由统一 Session 工厂挂载。未启用任何 GPU feature 时等价于默认 CPU 后端。ort 无 Vulkan 绑定、官方无稳定 Vulkan EP，故不走 Vulkan。
+
 ## 示例
 
 ```bash

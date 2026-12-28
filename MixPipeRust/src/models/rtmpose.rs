@@ -14,10 +14,7 @@ pub struct RtmPose {
 impl RtmPose {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let session = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
-            .commit_from_file(path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
+        let session = crate::models::onnx_model::create_session(&path)?;
 
         let path_str = path.as_ref().to_string_lossy().to_lowercase();
         let (input_h, input_w) = if path_str.contains("face") || path_str.contains("hand") {

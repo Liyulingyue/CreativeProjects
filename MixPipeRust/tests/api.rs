@@ -114,3 +114,19 @@ fn entity_serde_roundtrip() {
     assert_eq!(back.start, 0);
     assert_eq!(back.end, 12);
 }
+
+/// EP 选择为公开 API，可从 crate 外部调用。
+///
+/// 默认（无 GPU feature）时返回空列表，即使用 CPU 后端；
+/// 启用 GPU feature 时返回非空。这里只验证可调用性与返回类型，
+/// 不依赖真实 GPU 运行时。
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn resolve_ep_via_public_api() {
+    let eps = mixpipe::resolve_ep();
+    // 无 GPU feature 时为空（CPU 默认）；启用后非空。两种情况都不应 panic。
+    // 仅断言其返回 Vec 且可遍历，不假设具体长度。
+    for _ in eps.iter() {
+        // 占位：验证可迭代
+    }
+}

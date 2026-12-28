@@ -1,3 +1,6 @@
+/// 统一 Session 工厂（含 EP 挂载），原生专用；wasm 用 alternative-backend 无 EP 概念。
+#[cfg(not(target_arch = "wasm32"))]
+pub mod onnx_model;
 pub mod animal_landmark;
 pub mod audio;
 pub mod classifier;

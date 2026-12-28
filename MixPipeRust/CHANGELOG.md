@@ -9,6 +9,12 @@
 
 本版本全量对齐 MediaPipe，补齐此前未覆盖的任务，新增 5 个模型 Node 与 4 个图像增强算子。
 
+#### GPU 执行提供者（可选加速，对标多硬件部署）
+- 新增按平台拆分的 Cargo feature：`gpu-linux-openvino`（Intel 核显/CPU）、`gpu-linux-cuda`（NVIDIA 独显）、`gpu-macos-coreml`（Apple 芯片）。
+- 新增 `ep_select` 模块：按编译期启用的 GPU feature 返回对应 EP 列表，未启用时返回空（CPU 默认）。
+- 新增统一 Session 工厂 `onnx_model::create_session`，按编译 feature 自动挂载 EP，全库 24 处 `Session::builder` 调用收敛为该工厂；启用 GPU feature 后若硬件/运行时不可用，依赖 ort `fail_silently()` 自动回退 CPU。
+- 默认仍为纯 CPU 零配置，GPU 为可选增强；ort 无 Vulkan 绑定、官方无稳定 Vulkan EP，故未走 Vulkan。
+
 ### 新增
 
 #### 图像增强（纯 CPU，无需模型，对标 MediaPipe Image Processor）

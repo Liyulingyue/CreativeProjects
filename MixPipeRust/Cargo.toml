@@ -25,6 +25,16 @@ default = ["onnx"]
 onnx = ["ort"]
 camera = ["dep:xcap"]
 
+# GPU 执行提供者（EP）：按平台/硬件拆分，编译期选后端，运行时自动回退 CPU。
+# 默认不启用，保持纯 CPU 零配置；按需启用对应平台的 feature，例如：
+#   Intel 核显/CPU  -> --features gpu-linux-openvino
+#   NVIDIA 独显     -> --features gpu-linux-cuda
+#   Apple 芯片      -> --features gpu-macos-coreml
+# 启用后，统一 Session 工厂会自动挂载对应 EP；若硬件/运行时不可用，自动回退 CPU。
+gpu-linux-openvino = ["ort", "ort/openvino"]
+gpu-linux-cuda     = ["ort", "ort/cuda"]
+gpu-macos-coreml   = ["ort", "ort/coreml"]
+
 [dependencies]
 anyhow = "1"
 thiserror = "2"

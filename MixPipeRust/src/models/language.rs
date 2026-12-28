@@ -32,10 +32,7 @@ pub struct LanguageIdentifier {
 impl LanguageIdentifier {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(onnx_path: P, tokenizer_path: P) -> Result<Self> {
-        let session = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
-            .commit_from_file(onnx_path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
+        let session = crate::models::onnx_model::create_session(onnx_path)?;
         let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path.as_ref())
             .map_err(|e| NodeError::Model(format!("load tokenizer: {}", e)))?;
         Ok(Self {

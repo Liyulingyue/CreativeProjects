@@ -27,10 +27,7 @@ pub struct Classifier {
 impl Classifier {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P, labels_path: P) -> Result<Self> {
-        let session = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
-            .commit_from_file(path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
+        let session = crate::models::onnx_model::create_session(path)?;
 
         let labels = std::fs::read_to_string(labels_path.as_ref())
             .map_err(|e| NodeError::Model(format!("load labels: {}", e)))?

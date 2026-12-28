@@ -48,10 +48,7 @@ pub struct FaceBlendshapes {
 impl FaceBlendshapes {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let session = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
-            .commit_from_file(path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
+        let session = crate::models::onnx_model::create_session(path)?;
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             input_size: 224,

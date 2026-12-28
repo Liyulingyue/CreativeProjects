@@ -29,14 +29,8 @@ impl TextSummarizer {
         dec_path: P,
         tokenizer_path: P,
     ) -> Result<Self> {
-        let encoder = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build encoder session: {}", e)))?
-            .commit_from_file(enc_path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load encoder: {}", e)))?;
-        let decoder = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build decoder session: {}", e)))?
-            .commit_from_file(dec_path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load decoder: {}", e)))?;
+        let encoder = crate::models::onnx_model::create_session(enc_path)?;
+        let decoder = crate::models::onnx_model::create_session(dec_path)?;
         let tokenizer = tokenizers::Tokenizer::from_file(tokenizer_path.as_ref())
             .map_err(|e| NodeError::Model(format!("load tokenizer: {}", e)))?;
         Ok(Self {

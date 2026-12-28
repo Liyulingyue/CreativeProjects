@@ -55,6 +55,7 @@
 - 数据源：摄像头（`xcap`）、图片
 - 可视化：边界框、关键点、骨架（COCO-17 / WholeBody-133 / Face-68 / Hand-21）
 - 部署：原生 exe（`cargo build --release`）
+- **GPU EP 支持**：按平台拆 feature（`gpu-linux-openvino`/`gpu-linux-cuda`/`gpu-macos-coreml`）+ `ep_select` 模块 + 统一 Session 工厂挂载执行提供者，默认 CPU 零配置，启用后无运行时自动回退 CPU
 
 ### 已知问题
 
@@ -63,6 +64,7 @@
 - **物体关键点（Object Landmarker）**：需按物体类型专用模型，HF/ModelScope 暂无现成 ONNX 版本；框架 Node 抽象已支持（`AnimalLandmarker` 已示范关键点模式），待模型就位即可接入
 - Node/Frame 多模态抽象（音频/文本/视频）已搭骨架，但尚未落地实际任务
 - Web/WASM 部署尚未适配（见 §5）
+- **GPU 执行提供者（EP）**：✅ 已支持。按平台拆 Cargo feature（`gpu-linux-openvino` / `gpu-linux-cuda` / `gpu-macos-coreml`）+ `ep_select` 模块运行时按编译 feature 返回 EP，统一 Session 工厂挂载；默认 CPU 零配置，启用 GPU feature 后无运行时自动回退 CPU。ort 无 Vulkan 绑定、官方无稳定 Vulkan EP，故未走 Vulkan
 - WholeBody 手部关键点索引（91-111 / 112-132）采用 mmpose 标准布局，待清晰人像实测复验左右手归属（不影响功能正确性）
 
 ---

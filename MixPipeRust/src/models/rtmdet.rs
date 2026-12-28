@@ -32,10 +32,7 @@ impl RtmDet {
     /// 原生：从本地模型文件加载（Web/WASM 无文件系统，由浏览器 fetch 加载）。
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let session = ort::session::Session::builder()
-            .map_err(|e| NodeError::Model(format!("build session: {}", e)))?
-            .commit_from_file(path.as_ref())
-            .map_err(|e| NodeError::Model(format!("load model: {}", e)))?;
+        let session = crate::models::onnx_model::create_session(path)?;
         Ok(Self {
             session: Arc::new(Mutex::new(session)),
             score_thresh: Self::DEFAULT_SCORE_THRESH,
