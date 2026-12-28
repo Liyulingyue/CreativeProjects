@@ -86,6 +86,12 @@ fn get_thumbnail_data_url(
         None,
         None,
     )?;
+    // 204 = 还没生成过（前端会先显示占位符，等批量任务跑完再刷新）。
+    // 别把它当成正常响应 —— 空 body 会变成一个坏掉的 data URL，
+    // 界面上表现为「图片裂了」而不是干净的占位符。
+    if status == 204 {
+        return Err("缩略图尚未生成".to_string());
+    }
     if !(200..300).contains(&status) {
         return Err(format!("读取缩略图失败: HTTP {status}"));
     }

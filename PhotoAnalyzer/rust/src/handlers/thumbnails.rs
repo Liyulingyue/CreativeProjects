@@ -30,6 +30,60 @@ const THUMBNAIL_SIZE: u32 = 200;
 /// 标签页必崩。所以给一个「够看清又不炸」的中间尺寸。
 const MAX_THUMBNAIL_SIZE: u32 = 2400;
 
+/// 缩略图缓存文件名。
+///
+/// **必须带尺寸后缀** —— 同一个文件可能要缓存 200px（列表）和 1600px
+/// （对比视图）两种尺寸，不带后缀会互相覆盖。
+///
+/// 写入端（批量任务）和读取端（`get_thumbnail`）必须用同一个函数，
+/// 否则两边名字对不上，生成的缩略图永远读不出来。
+fn thumb_file_name(stem: &str, file_size: u64, target_size: u32) -> String {
+    format!("{}_{}_{}.jpg", stem, file_size, target_size)
+}
+
+/// 旧版缩略图文件名（没有尺寸后缀）。
+///
+/// 只在只缓存 200px 的老版本里出现过，读取端做兼容回退用。
+fn legacy_thumb_file_name(stem: &str, file_size: u64) -> String {
+    format!("{}_{}.jpg", stem, file_size)
+}
+
+/// 在缓存目录里找某个尺寸的缩略图文件。
+///
+/// 写入端和读取端**必须**共用这个查找逻辑 —— 之前写入端写
+/// `{stem}_{size}.jpg`、读取端找 `{stem}_{size}_{target}.jpg`，
+/// 两边对不上，缩略图生成了也读不出来，界面上只剩占位符。
+///
+/// 找不到时返回新命名（批量任务该写到这个名字）。
+fn resolve_thumbnail_file(
+    thumb_dir: &Path,
+    path: &Path,
+    target_size: u32,
+) -> (PathBuf, Option<PathBuf>) {
+    let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("thumb")
+        .to_string();
+
+    let current = thumb_dir.join(thumb_file_name(&stem, file_size, target_size));
+    if current.exists() {
+        return (current.clone(), Some(current));
+    }
+
+    // 回退到旧版命名的缓存文件。老版本只缓存 200px 一种尺寸，
+    // 所以只对默认尺寸回退 —— 拿 200px 的图冒充 1600px 会糊得没法看。
+    if target_size == THUMBNAIL_SIZE {
+        let legacy = thumb_dir.join(legacy_thumb_file_name(&stem, file_size));
+        if legacy.exists() {
+            return (legacy.clone(), Some(legacy));
+        }
+    }
+
+    (current, None)
+}
+
 pub async fn get_thumbnail(
     Query(params): Query<ThumbnailQuery>,
 ) -> Result<impl IntoResponse, impl IntoResponse> {
@@ -74,18 +128,13 @@ pub async fn get_thumbnail(
     let thumb_dir = thumbs_dir();
     let _ = std::fs::create_dir_all(&thumb_dir);
 
-    let file_size = path.metadata().map(|m| m.len()).unwrap_or(0);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("thumb");
-    let thumb_path = thumb_dir.join(format!("{}_{}_{}.jpg", stem, file_size, target_size));
-
-    if thumb_path.exists() {
+    // 找已缓存的缩略图（找不到就返回该写到的路径）
+    let (thumb_path, cached) = resolve_thumbnail_file(&thumb_dir, path, target_size);
+    if let Some(cached) = cached {
         THUMB_CACHE
             .write()
-            .insert(cache_key, thumb_path.to_string_lossy().to_string());
-        return read_file_response(&thumb_path, "image/jpeg")
+            .insert(cache_key, cached.to_string_lossy().to_string());
+        return read_file_response(&cached, "image/jpeg")
             .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "读取缓存缩略图失败"));
     }
 
@@ -205,12 +254,23 @@ async fn run_thumbnail_batch(job_id: String, paths: Vec<String>) {
         }
 
         let img_path = Path::new(p);
-        let cache_key = format!("thumb_{}", p);
-        let size = img_path.metadata().map(|m| m.len()).unwrap_or(0);
-        let stem = img_path.file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let thumb_path = thumb_dir.join(format!("{}_{}.jpg", stem, size));
+        // 用读取端那套查找逻辑取路径，保证「写出来的名字」和
+        // 「读的时候找的名字」永远是同一个 —— 这俩对不上过一次，
+        // 缩略图全部生成了也读不出来。
+        let (thumb_path, cached) = resolve_thumbnail_file(&thumb_dir, img_path, THUMBNAIL_SIZE);
+        let thumb_path = match cached {
+            Some(existing) => {
+                // 已经有缓存了（可能还是旧命名的），直接用
+                THUMB_CACHE.write().insert(
+                    format!("thumb_{}_{}", p, THUMBNAIL_SIZE),
+                    existing.to_string_lossy().to_string(),
+                );
+                existing
+            }
+            None => thumb_path,
+        };
+        // 内存缓存的键也要和读取端一致（读取端是 `thumb_{path}_{size}`）
+        let cache_key = format!("thumb_{}_{}", p, THUMBNAIL_SIZE);
 
         match generate_thumbnail_sync(img_path, &thumb_path, THUMBNAIL_SIZE) {
             Ok(_) => {
@@ -276,6 +336,65 @@ pub async fn cancel_thumbnail_job(
         Ok(Json(job.clone()))
     } else {
         Err((StatusCode::NOT_FOUND, "任务不存在"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumb_file_name_includes_size() {
+        let a = thumb_file_name("IMG_1234", 999, THUMBNAIL_SIZE);
+        let b = thumb_file_name("IMG_1234", 999, 1600);
+        assert_ne!(a, b, "不同尺寸必须是不同的文件，否则会互相覆盖");
+        assert!(a.ends_with("_200.jpg"));
+    }
+
+    #[test]
+    fn resolve_finds_new_and_legacy_names() {
+        let base = std::env::temp_dir().join("photoanalyzer_thumb_resolve_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let thumb_dir = base.join("thumbs");
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+
+        let src_dir = base.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src = src_dir.join("IMG_1.JPG");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let size = src.metadata().unwrap().len();
+
+        // 1) 新命名的文件能找到
+        let new_name = thumb_dir.join(thumb_file_name("IMG_1", size, THUMBNAIL_SIZE));
+        std::fs::write(&new_name, b"x").unwrap();
+        let (_, found) = resolve_thumbnail_file(&thumb_dir, &src, THUMBNAIL_SIZE);
+        assert_eq!(found, Some(new_name.clone()));
+
+        // 2) 旧命名的文件也能找到（兼容老缓存）
+        std::fs::remove_file(&new_name).unwrap();
+        let legacy = thumb_dir.join(legacy_thumb_file_name("IMG_1", size));
+        std::fs::write(&legacy, b"x").unwrap();
+        let (_, found) = resolve_thumbnail_file(&thumb_dir, &src, THUMBNAIL_SIZE);
+        assert_eq!(found, Some(legacy.clone()));
+
+        // 3) 旧文件不能冒充大尺寸
+        assert!(resolve_thumbnail_file(&thumb_dir, &src, 1600).1.is_none());
+
+        // 4) 没有缓存时，返回的应该是该写到的路径（新命名）
+        std::fs::remove_file(&legacy).unwrap();
+        let (target, found) = resolve_thumbnail_file(&thumb_dir, &src, THUMBNAIL_SIZE);
+        assert!(found.is_none());
+        assert_eq!(target, thumb_dir.join(thumb_file_name("IMG_1", size, THUMBNAIL_SIZE)));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_truthy_flag_parsing() {
+        assert!(is_truthy_flag("1"));
+        assert!(is_truthy_flag("TRUE"));
+        assert!(!is_truthy_flag("0"));
+        assert!(!is_truthy_flag(""));
     }
 }
 
