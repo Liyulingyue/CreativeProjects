@@ -1,7 +1,5 @@
 use axum::{extract::{Path as AxumPath, Query, State}, Json};
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::fs;
 use std::path::Path as StdPath;
 use std::path::PathBuf;
@@ -734,7 +732,7 @@ fn delete_cache_entry_folder(state: &AppState, cache_key: &str) -> bool {
     false
 }
 
-fn export_project_cache_to_folder(state: &AppState, dir_paths: Option<&[String]>) -> ExportImportResponse {
+fn export_project_cache_to_folder(_state: &AppState, dir_paths: Option<&[String]>) -> ExportImportResponse {
     let entries = list_entries_project_mode(None);
     let mut groups: HashMap<String, Vec<CacheEntry>> = HashMap::new();
 
@@ -814,13 +812,17 @@ fn export_project_cache_to_folder(state: &AppState, dir_paths: Option<&[String]>
                 let _ = fs::create_dir_all(&emb_dir);
                 let model = entry.feature_type.trim_start_matches("emb_");
                 let out = emb_dir.join(format!("{}_{}.json", key, model));
+                // 特征本身要搬过去 —— 只搬个空数组的话，
+                // 导入后的缓存条目维度对不上，等于全白搬。
+                let embedding =
+                    read_embedding_array(&project_cache_dir().join("embeddings"), &entry.cache_key);
                 save_json(
                     &out,
                     &serde_json::json!({
                         "model": model,
                         "file_path": rel,
                         "mtime": entry.mtime,
-                        "embedding": [],
+                        "embedding": embedding,
                     }),
                 );
             }
@@ -926,7 +928,18 @@ fn scan_folder_cache_dirs(state: &AppState, dir_paths: Option<&[String]>) -> Vec
 }
 
 fn path_key(path: &str, mtime: f64) -> String {
-    let mut hasher = DefaultHasher::new();
-    format!("{}:{}", path, mtime).hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    crate::dedup::cache::path_key(path, mtime)
+}
+
+/// 从源缓存目录里读出某个嵌入条目的特征数组。
+///
+/// 读不到就返回空数组 —— 导入后的条目维度对不上，
+/// `EmbeddingStore::get` 会当成缓存未命中，重新算一遍就是了。
+fn read_embedding_array(src_dir: &StdPath, cache_key: &str) -> serde_json::Value {
+    let path = src_dir.join(format!("{}.json", cache_key));
+    let value = load_json(&path);
+    value
+        .get("embedding")
+        .cloned()
+        .unwrap_or(serde_json::json!([]))
 }

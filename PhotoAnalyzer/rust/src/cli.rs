@@ -19,6 +19,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::analysis::{analyze_one, canonical_path, is_image_file};
 use crate::console::Output;
+use crate::dedup::embedding::{Backend, EmbeddingModel};
 
 use crate::models::AnalysisResult;
 use crate::services::{load_settings, AppState};
@@ -74,6 +75,9 @@ pub enum Command {
 
     /// 找出同名疑似重复文件
     Dedup(DedupArgs),
+
+    /// 找与某张照片相似的其它照片
+    Similar(SimilarArgs),
 }
 
 #[derive(Args, Debug)]
@@ -158,6 +162,48 @@ pub struct DedupArgs {
     /// 不递归子目录
     #[arg(long)]
     pub no_recursive: bool,
+
+    /// 启用语义嵌入阶段（MobileNetV3 / CLIP），抓「同一场景但像素不同」的相似图
+    #[arg(long)]
+    pub embedding: bool,
+
+    /// 嵌入模型：mobilenet（小模型，3.7MB，默认）或 clip（大模型，351MB）
+    #[arg(long, value_name = "MODEL")]
+    pub embedding_model: Option<String>,
+
+    /// 嵌入阶段的相似度阈值（0~1）
+    #[arg(long, value_name = "F32")]
+    pub embedding_threshold: Option<f32>,
+}
+
+#[derive(Args, Debug)]
+pub struct SimilarArgs {
+    /// 查询用的图片
+    pub path: PathBuf,
+
+    /// 在哪个目录里找相似照片。默认用查询图所在的目录。
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+
+    /// 用哪个模型：mobilenet（小模型，3.7MB，默认）或 clip（大模型，351MB）
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// 相似度阈值（0~1），不填用模型默认档
+    #[arg(long, value_name = "F32")]
+    pub threshold: Option<f32>,
+
+    /// 最多显示几条
+    #[arg(long, default_value = "20")]
+    pub limit: usize,
+
+    /// 不递归子目录
+    #[arg(long)]
+    pub no_recursive: bool,
+
+    /// 输出 JSON 文件路径
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 impl Cli {
@@ -193,7 +239,7 @@ impl Cli {
 /// - 出现 `--serve` → 剥掉它，其余参数挪到 `serve` 后面
 /// - 只出现 `--port` / `--host` / `--no-open` → 同样挪到 `serve` 后面
 pub fn normalize_legacy_serve_args(args: &[OsString]) -> Option<Vec<OsString>> {
-    const SUBCOMMANDS: [&str; 3] = ["serve", "analyze", "dedup"];
+    const SUBCOMMANDS: [&str; 4] = ["serve", "analyze", "dedup", "similar"];
 
     let mut has_serve_flag = false;
     let mut has_legacy_opt = false;
@@ -245,6 +291,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         }
         Some(Command::Analyze(args)) => run_analyze(args),
         Some(Command::Dedup(args)) => run_dedup(args),
+        Some(Command::Similar(args)) => run_similar(args),
         Some(Command::Gui) | None => Err("没有指定子命令".to_string()),
     }
 }
@@ -469,12 +516,32 @@ fn run_dedup(args: DedupArgs) -> Result<(), String> {
     }
 
     let settings = load_settings();
-    let config = crate::dedup::config_from_settings(&settings);
+    let mut config = crate::dedup::config_from_settings(&settings);
+
+    // 命令行参数覆盖设置页里的值
+    if args.embedding {
+        config.use_embedding = true;
+    }
+    if let Some(id) = args.embedding_model.as_deref() {
+        let m = EmbeddingModel::from_id(id)
+            .ok_or_else(|| format!("未知的嵌入模型: {}（可选 mobilenet / clip）", id))?;
+        config.embedding_model = m;
+    }
+    if let Some(t) = args.embedding_threshold {
+        config.embedding_threshold = t.clamp(-1.0, 1.0);
+    }
 
     out.write_line(&format!(
         "共扫描 {} 个文件（含 RAW），开始提取特征...",
         files.len()
     ));
+    if config.use_embedding {
+        out.write_line(&format!(
+            "启用语义嵌入阶段：{}（阈值 {:.2}）",
+            config.embedding_model.id(),
+            config.embedding_threshold
+        ));
+    }
 
     let groups = crate::dedup::run_pipeline(&files, &config);
 
@@ -501,6 +568,85 @@ fn run_dedup(args: DedupArgs) -> Result<(), String> {
 
     if let Some(output) = &args.output {
         let content = serde_json::to_string_pretty(&groups)
+            .map_err(|e| format!("序列化失败: {}", e))?;
+        fs::write(output, content).map_err(|e| format!("无法写入 {}: {}", output.display(), e))?;
+        out.write_line(&format!("\n已导出: {}", output.display()));
+    }
+
+    Ok(())
+}
+
+// ------------------------------------------------------------------ similar
+
+fn run_similar(args: SimilarArgs) -> Result<(), String> {
+    let mut out = Output::detect();
+
+    if !args.path.is_file() {
+        return Err(format!("查询图不存在: {}", args.path.display()));
+    }
+
+    let model = match args.model.as_deref() {
+        Some(id) => EmbeddingModel::from_id(id)
+            .ok_or_else(|| format!("未知的嵌入模型: {}（可选 mobilenet / clip）", id))?,
+        None => EmbeddingModel::MobileNet,
+    };
+    let threshold = args
+        .threshold
+        .unwrap_or_else(|| model.default_threshold())
+        .clamp(-1.0, 1.0);
+
+    // 搜索范围：默认就是查询图所在的目录
+    let root = match &args.dir {
+        Some(d) => d.clone(),
+        None => args
+            .path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(".")),
+    };
+    if !root.is_dir() {
+        return Err(format!("目录不存在: {}", root.display()));
+    }
+
+    // 先把索引建起来（缓存命中就很快，只第一次慢）
+    let files = collect_image_files(&root, !args.no_recursive)?;
+    out.write_line(&format!(
+        "正在建立 {} 索引（{} 张图片）...",
+        model.id(),
+        files.len()
+    ));
+    let backend = Backend::load(model)?;
+    let stats = crate::dedup::embedding::build_index(&root, &files, model, &backend);
+    out.write_line(&format!(
+        "索引完成：新增 {} 张，缓存命中 {} 张，失败 {} 张",
+        stats.computed, stats.cached, stats.failed
+    ));
+
+    // 再搜
+    let index_dirs = crate::dedup::embedding::find_embedding_dirs(&[root.clone()]);
+    let found = crate::dedup::embedding::search_similar(
+        &index_dirs,
+        &args.path,
+        model,
+        threshold,
+        args.limit,
+    )?;
+
+    out.write_line(&format!(
+        "\n与 {} 相似的照片（阈值 {:.2}，比较了 {} 张）：",
+        args.path.display(),
+        threshold,
+        found.scanned
+    ));
+    if found.hits.is_empty() {
+        out.write_line("  （没有超过阈值的结果 —— 可以把 --threshold 调低一些）");
+    }
+    for (path, sim) in &found.hits {
+        out.write_line(&format!("  {:>5.1}%  {}", sim * 100.0, path));
+    }
+
+    if let Some(output) = &args.output {
+        let content = serde_json::to_string_pretty(&found.hits)
             .map_err(|e| format!("序列化失败: {}", e))?;
         fs::write(output, content).map_err(|e| format!("无法写入 {}: {}", output.display(), e))?;
         out.write_line(&format!("\n已导出: {}", output.display()));

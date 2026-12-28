@@ -34,3 +34,16 @@ rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
 webbrowser = "1"
 clap = { version = "4", features = ["derive"] }
+# 去重第三阶段：语义嵌入（MobileNetV3 / CLIP）
+#
+# mixpipe 是本仓库里 MixPipeRust/ 那个 crate 的发布版，
+# `ClipEmbedder`（CLIP ViT-B/32，512 维）和 `Embedder`（MobileNetV3，576 维）
+# 都能直接出特征向量，配余弦相似度就是现成的语义相似度。
+# 只开 onnx feature，不要 camera（xcap）。
+mixpipe = { version = "0.1.3", default-features = false, features = ["onnx"] }
+# 版本锁：mixpipe 0.1.3 是照着 ort 2.0.0-rc.13 的 API 写的，
+# 而 ort 2.0.0-rc.15 改了 `Session::builder()` 的签名（要传 `&Environment`），
+# mixpipe 自己没跟着改 —— 不锁住就会解析到 rc.15 然后编译失败：
+#   error[E0061]: this function takes 1 argument but 0 arguments were supplied
+# 这行是纯版本约束，不直接使用 ort。等 mixpipe 发布兼容 rc.15 的版本后删掉。
+ort = "=2.0.0-rc.13"

@@ -7,16 +7,17 @@
 //! ```text
 //! 1. EXIF 时间聚类（同相机 + Δt <= 窗口）→ 只留 >1 张的组
 //! 2. 剩下的（不在任何 EXIF 组里）→ 感知哈希聚类 → 只留 >1 张的组
-//! 3. embedding —— 未移植
+//! 3. 再剩下的 → 语义嵌入聚类（MobileNetV3 / CLIP）→ 只留 >1 张的组
 //! ```
 //!
 //! 只有长度 > 1 的组才会被标记为「已处理」，所以 EXIF 阶段的落单项
-//! 会流转到哈希阶段；哈希阶段的落单项直接丢弃。
+//! 会流转到哈希阶段；哈希阶段的落单项再流转到嵌入阶段。
 //!
 //! ## 与 Python 的差异
 //!
-//! - **embedding 未移植**：需要 ONNX 运行时 + 约 350MB 的 CLIP 权重。
-//!   前端已标注「暂未实现」。
+//! - **嵌入的预处理不同**：Python 用 torch `CLIPProcessor`
+//!   （短边缩放 + 中心裁剪），这里用 mixpipe（整张 squash 到 224×224）。
+//!   两边算出的嵌入值对不上，**缓存不能混用**，跨实现只能比分组结构。
 //! - **文件族按目录作用域**：Python 的 `_get_stem` 只取文件名主干，
 //!   跨目录同名会串成一族；这里用 `(父目录, 主干)`。
 //! - **siblings 不含自身**：Python 的 `_get_all_siblings` 包含自身，
@@ -26,17 +27,19 @@
 //!   灰度转换和 DCT 是严格对齐的。
 
 pub mod cache;
+pub mod embedding;
 pub mod exif;
 pub mod family;
 pub mod hash;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
 use crate::models::{DedupGroup, DedupItem};
 use cache::{mtime_of, FeatureCache};
+use embedding::EmbeddingModel;
 use exif::ExifFeature;
 use family::{build_families, representative_paths, siblings_of, FamilyKey};
 use hash::MultiHash;
@@ -46,6 +49,12 @@ use hash::MultiHash;
 pub struct DedupConfig {
     pub use_exif: bool,
     pub use_phash: bool,
+    /// 是否启用语义嵌入阶段
+    pub use_embedding: bool,
+    /// 嵌入模型（MobileNetV3 小模型 / CLIP 大模型）
+    pub embedding_model: EmbeddingModel,
+    /// 嵌入阶段的相似度阈值
+    pub embedding_threshold: f32,
     /// EXIF 时间窗口（秒）
     pub exif_time_window: i64,
     /// 感知哈希的 Hamming 距离阈值
@@ -59,6 +68,9 @@ impl Default for DedupConfig {
         Self {
             use_exif: true,
             use_phash: true,
+            use_embedding: false,
+            embedding_model: EmbeddingModel::MobileNet,
+            embedding_threshold: EmbeddingModel::MobileNet.default_threshold(),
             exif_time_window: 5,
             phash_threshold: 5,
             use_cache: true,
@@ -83,11 +95,65 @@ pub fn config_from_settings(settings: &crate::models::AppSettings) -> DedupConfi
                     config.phash_threshold = t as u32;
                 }
             }
-            // embedding 未移植，忽略
+            "embedding" => {
+                config.use_embedding = stage.enabled;
+                if let Some(m) = stage.params.get("model").and_then(|v| v.as_str()) {
+                    // 认不出来的模型 id 不改配置，保留默认值 ——
+                    // 悄悄换成别的模型比报错更难排查。
+                    if let Some(model) = EmbeddingModel::from_id(m) {
+                        config.embedding_model = model;
+                        // 阈值没单独配的话，用该模型的默认档。
+                        if stage.params.get("threshold").is_none() {
+                            config.embedding_threshold = model.default_threshold();
+                        }
+                    }
+                }
+                if let Some(t) = stage.params.get("threshold").and_then(|v| v.as_f64()) {
+                    config.embedding_threshold = t as f32;
+                }
+            }
             _ => {}
         }
     }
     config
+}
+
+/// 一组路径的公共祖先目录。
+///
+/// 去重的特征缓存要放在「这批照片的根目录」下。早先用的是
+/// 「第一张照片的父目录」，照片分散在 `102EOSR7/`、`103EOSR7/` 这类
+/// 子目录里时，缓存会落到 `102EOSR7\.photoanalyzer\` ——
+/// 和 Python 侧（找最近的 `.photoanalyzer`）、以及评分结果落点
+/// （`services.rs` 的 `add_results`）都对不上。
+///
+/// 路径跨盘（`C:` 和 `D:`）时没有公共祖先，退回第一个路径的父目录。
+pub fn common_ancestor(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut iter = paths.iter().filter_map(|p| p.parent());
+    let first = iter.next()?;
+    let mut base = first.to_path_buf();
+    for other in iter {
+        base = common_prefix(&base, other);
+        // 公共前缀退到只剩盘符（没有 RootDir）就没意义了，
+        // 说明这批路径跨盘，用第一个路径的父目录兜底。
+        if base.components().count() < 2 {
+            return Some(first.to_path_buf());
+        }
+    }
+    Some(base)
+}
+
+/// 两个路径的最长公共前缀目录。
+fn common_prefix(a: &Path, b: &Path) -> PathBuf {
+    let ac: Vec<_> = a.components().collect();
+    let bc: Vec<_> = b.components().collect();
+    let mut out = PathBuf::new();
+    for (x, y) in ac.iter().zip(bc.iter()) {
+        if x != y {
+            break;
+        }
+        out.push(x.as_os_str());
+    }
+    out
 }
 
 /// 跑完整条管线。
@@ -124,9 +190,9 @@ pub fn run_pipeline(paths: &[PathBuf], config: &DedupConfig) -> Vec<DedupGroup> 
         return Vec::new();
     }
 
-    let cache_dir = cache::cache_dir(true, candidates[0].parent());
+    let cache_dir = cache::cache_dir(true, common_ancestor(&candidates).as_deref());
     let mut cache = if config.use_cache {
-        Some(FeatureCache::open(cache_dir))
+        Some(FeatureCache::open(cache_dir.clone()))
     } else {
         None
     };
@@ -236,6 +302,82 @@ pub fn run_pipeline(paths: &[PathBuf], config: &DedupConfig) -> Vec<DedupGroup> 
                     &families,
                     &similarities,
                 ));
+            }
+        }
+    }
+
+    // ---- 阶段三：语义嵌入 ----
+    //
+    // 只处理前两阶段都没归组的落单项 —— 顺序瀑布，和 Python 的
+    // `CompositeDeduplicator.group_all` 一致。已经成组的照片不必再算嵌入。
+    if config.use_embedding {
+        let remaining: Vec<PathBuf> = candidates
+            .iter()
+            .filter(|p| !consumed.contains(&p.to_string_lossy().to_string()))
+            .cloned()
+            .collect();
+
+        // 少于两张聚不出组，不必加载模型（CLIP 那个 351MB 别白下）
+        if remaining.len() > 1 {
+            let backend = match embedding::Backend::load(config.embedding_model) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    // 模型加载不了不该让整次去重失败 —— 前两个阶段的结果照常返回。
+                    tracing::warn!("嵌入模型加载失败，跳过嵌入阶段: {}", e);
+                    None
+                }
+            };
+
+            if let Some(backend) = backend {
+                let store = embedding::EmbeddingStore::under(&cache_dir, config.embedding_model);
+
+                // 特征提取要解码大图 + 跑 ONNX 推理，是整条管线最慢的一步。
+                // 解码能并行（rayon），推理本身被 mixpipe 内部的锁串行化了，
+                // 但那部分只占小头。
+                let embeddings: Vec<Option<Vec<f32>>> = remaining
+                    .par_iter()
+                    .map(|p| {
+                        let path_str = p.to_string_lossy().to_string();
+                        let mtime = mtime_of(p);
+                        if config.use_cache {
+                            if let Some(e) = store.get(&path_str, mtime) {
+                                return Some(e);
+                            }
+                        }
+                        let e = embedding::extract_image(p, &backend).ok();
+                        if let (Some(e), true) = (&e, config.use_cache) {
+                            let _ = store.set(&path_str, mtime, e);
+                        }
+                        e
+                    })
+                    .collect();
+
+                // 解码失败 / 推理失败的直接剔除，剩下的才参与聚类
+                let valid: Vec<usize> = embeddings
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| e.as_ref().map(|_| i))
+                    .collect();
+                let vecs: Vec<Vec<f32>> = valid.iter().map(|&i| embeddings[i].clone().unwrap()).collect();
+
+                for group in embedding::cluster_by_embedding(&vecs, config.embedding_threshold) {
+                    let items: Vec<PathBuf> = group
+                        .iter()
+                        .map(|&i| remaining[valid[i]].clone())
+                        .collect();
+                    let sims: Vec<Option<f64>> = embedding::similarities_to_anchor(&vecs, &group)
+                        .into_iter()
+                        .map(|s| Some(s as f64))
+                        .collect();
+                    let group_id = format!("embedding_{}", groups.len());
+                    groups.push(build_group_with_similarity(
+                        &items,
+                        &group_id,
+                        "embedding",
+                        &families,
+                        &sims,
+                    ));
+                }
             }
         }
     }
@@ -406,5 +548,75 @@ mod tests {
         // 只有 RAW 的目录：建族没问题，但没有可解码的图片 → 无组
         let paths = vec![PathBuf::from("D:/photos/a.CR3")];
         assert!(run_pipeline(&paths, &DedupConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn common_ancestor_of_siblings_is_parent() {
+        let paths = vec![
+            PathBuf::from("G:/合肥/102EOSR7/a.JPG"),
+            PathBuf::from("G:/合肥/103EOSR7/b.JPG"),
+        ];
+        let base = common_ancestor(&paths).expect("应有公共祖先");
+        assert_eq!(base, PathBuf::from("G:/合肥"));
+    }
+
+    #[test]
+    fn common_ancestor_of_same_dir_is_that_dir() {
+        let paths = vec![
+            PathBuf::from("G:/合肥/a.JPG"),
+            PathBuf::from("G:/合肥/b.JPG"),
+        ];
+        let base = common_ancestor(&paths).expect("应有公共祖先");
+        assert_eq!(base, PathBuf::from("G:/合肥"));
+    }
+
+    #[test]
+    fn common_ancestor_of_empty_is_none() {
+        assert!(common_ancestor(&[]).is_none());
+    }
+
+    #[test]
+    fn common_ancestor_across_drives_falls_back() {
+        let paths = vec![
+            PathBuf::from("C:/a/x.JPG"),
+            PathBuf::from("D:/b/y.JPG"),
+        ];
+        // 跨盘没有公共祖先，退回第一个路径的父目录（不能是 "C:" 这种盘符相对路径）
+        let base = common_ancestor(&paths).expect("应退回第一个路径的父目录");
+        assert_eq!(base, PathBuf::from("C:/a"));
+    }
+
+    #[test]
+    fn config_reads_embedding_stage() {
+        let mut settings = crate::models::AppSettings::default();
+        // 默认是关的
+        let config = config_from_settings(&settings);
+        assert!(!config.use_embedding);
+        assert_eq!(config.embedding_model, EmbeddingModel::MobileNet);
+
+        for stage in settings.dedup_stages.iter_mut() {
+            if stage.type_field == "embedding" {
+                stage.enabled = true;
+                stage.params = serde_json::json!({"model": "clip", "threshold": 0.91});
+            }
+        }
+        let config = config_from_settings(&settings);
+        assert!(config.use_embedding);
+        assert_eq!(config.embedding_model, EmbeddingModel::Clip);
+        assert!((config.embedding_threshold - 0.91).abs() < 1e-6);
+    }
+
+    #[test]
+    fn config_ignores_unknown_embedding_model() {
+        let mut settings = crate::models::AppSettings::default();
+        for stage in settings.dedup_stages.iter_mut() {
+            if stage.type_field == "embedding" {
+                stage.enabled = true;
+                stage.params = serde_json::json!({"model": "resnet50"});
+            }
+        }
+        // 认不出来的模型 id 不该悄悄换成别的模型，保留默认档
+        let config = config_from_settings(&settings);
+        assert_eq!(config.embedding_model, EmbeddingModel::MobileNet);
     }
 }

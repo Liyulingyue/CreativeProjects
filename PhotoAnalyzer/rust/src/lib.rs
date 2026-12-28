@@ -149,6 +149,9 @@ pub fn build_app() -> Router {
         .route("/api/dedup/cache/entries/:cache_key", delete(handlers::delete_cache_entry))
         .route("/api/dedup/cache/export-to-folder", post(handlers::export_cache_to_folder))
         .route("/api/dedup/cache/import-from-folder", post(handlers::import_cache_from_folder))
+        .route("/api/similarity/index", post(handlers::start_similarity_index))
+        .route("/api/similarity/index/:job_id", get(handlers::get_similarity_job))
+        .route("/api/similarity/search", post(handlers::search_similar))
         .route("/api/settings", get(handlers::get_settings))
         .route("/api/settings", axum::routing::put(handlers::update_settings))
         .route("/api/stats", get(handlers::get_stats));

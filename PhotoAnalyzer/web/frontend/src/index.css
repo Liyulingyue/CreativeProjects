@@ -2482,3 +2482,300 @@ select {
   color: #fff;
   border-color: var(--c-primary);
 }
+
+/* ---------------------------------------------------------------
+   相似照片（以图搜图）
+   --------------------------------------------------------------- */
+
+.similar-page {
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.similar-page__header {
+  background: var(--c-bg-card);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.similar-page__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.similar-page__field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.similar-page__label {
+  color: var(--c-text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.similar-page__select,
+.stage-config__select {
+  padding: 5px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-card);
+  color: var(--c-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.similar-page__select:focus,
+.stage-config__select:focus {
+  outline: none;
+  border-color: var(--c-border-focus);
+}
+
+.similar-page__threshold {
+  width: 80px;
+  padding: 5px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-card);
+  color: var(--c-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.similar-page__job {
+  color: var(--c-text-2);
+  font-size: 13px;
+}
+
+.similar-page__query .path-input__field {
+  width: 100%;
+}
+
+.similar-page__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.similar-page__query-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  background: var(--c-bg-card);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+}
+
+.similar-page__query-card img,
+.similar-page__query-card .photo-card__placeholder {
+  width: 120px;
+  height: 90px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-hover);
+}
+
+.similar-page__query-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.similar-page__query-info span {
+  color: var(--c-text-2);
+  font-size: 12px;
+}
+
+.similar-page__count {
+  color: var(--c-text-2);
+  font-size: 13px;
+}
+
+.similar-page__scanned {
+  color: var(--c-text-3);
+  margin-left: var(--space-1);
+}
+
+.similar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4);
+}
+
+.similar-card {
+  background: var(--c-bg-card);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--c-shadow-sm);
+}
+
+.similar-card:hover {
+  border-color: var(--c-border-focus);
+  box-shadow: var(--c-shadow-md);
+}
+
+.similar-card__image {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  background: var(--c-bg-hover);
+}
+
+.similar-card__image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.similar-card__image .photo-card__placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+}
+
+.similar-card__score {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.similar-card__info {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.similar-card__name {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.similar-card__size {
+  color: var(--c-text-3);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+/* ---- 选查询图的弹窗 ---- */
+
+.similar-picker {
+  background: var(--c-bg-card);
+  border-radius: var(--radius-lg);
+  width: min(900px, 90vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--c-shadow-lg);
+}
+
+.similar-picker__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--c-border);
+}
+
+.similar-picker__body {
+  padding: var(--space-4);
+  overflow: auto;
+}
+
+.similar-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: var(--space-3);
+}
+
+.similar-picker__item {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--c-border);
+}
+
+.similar-picker__item:hover {
+  border-color: var(--c-primary);
+}
+
+.similar-picker__item img,
+.similar-picker__item .photo-card__placeholder {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+  display: block;
+  background: var(--c-bg-hover);
+}
+
+.similar-picker__item span {
+  display: block;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--c-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 设置页里嵌入阶段的参数 ---- */
+
+.stage-config__options {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.stage-config__threshold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--c-text-2);
+  font-size: 13px;
+}
+
+.stage-config__threshold input {
+  width: 76px;
+  padding: 4px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-sm);
+  background: var(--c-bg-card);
+  color: var(--c-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.stage-config__hint {
+  color: var(--c-text-3);
+  font-size: 12px;
+}

@@ -117,6 +117,59 @@ pub struct DedupJob {
     pub finished_at: Option<String>,
 }
 
+/// 一条「相似照片」搜索结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarItem {
+    pub path: String,
+    #[serde(rename = "file_name")]
+    pub file_name: String,
+    #[serde(rename = "thumbnail_url", skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    #[serde(rename = "file_size")]
+    pub file_size: u64,
+    /// 与查询图的余弦相似度，0~1
+    pub similarity: f64,
+}
+
+/// 「找相似照片」的搜索结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarSearchResponse {
+    /// 查询图自身
+    pub query: SimilarItem,
+    /// 用的哪个模型
+    pub model: String,
+    /// 生效的相似度阈值
+    pub threshold: f64,
+    /// 参与比较的特征总数（索引里有的）
+    pub scanned: usize,
+    /// 按相似度降序
+    pub results: Vec<SimilarItem>,
+}
+
+/// 建立嵌入索引的任务。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarityJob {
+    #[serde(rename = "job_id")]
+    pub job_id: String,
+    pub status: String,
+    #[serde(rename = "total_files")]
+    pub total_files: usize,
+    /// 已处理（含缓存命中）
+    pub processed: usize,
+    /// 缓存命中、没重新算的数量
+    pub cached: usize,
+    /// 解码或推理失败的数量
+    pub failed: usize,
+    /// 用的哪个模型
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(rename = "created_at")]
+    pub created_at: String,
+    #[serde(rename = "finished_at", skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DedupStageConfig {
     #[serde(rename = "type")]
@@ -172,7 +225,9 @@ impl Default for AppSettings {
                 DedupStageConfig {
                     type_field: "embedding".to_string(),
                     enabled: false,
-                    params: serde_json::json!({"model": "clip", "threshold": 0.85}),
+                    // 小模型默认档：MobileNetV3 的嵌入模型只有 3.7MB，
+                    // CLIP 那个 351MB 留给需要更强语义判别时手动切。
+                    params: serde_json::json!({"model": "mobilenet", "threshold": 0.80}),
                 },
             ],
         }

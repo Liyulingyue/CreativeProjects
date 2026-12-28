@@ -11,8 +11,20 @@ const DEFAULT_SETTINGS: AppSettings = {
   dedup_stages: [
     { type: "exif", enabled: true, params: { time_window: 5 } },
     { type: "phash", enabled: true, params: { threshold: 8 } },
-    { type: "embedding", enabled: false, params: { model: "clip", threshold: 0.9 } },
+    { type: "embedding", enabled: false, params: { model: "mobilenet", threshold: 0.9 } },
   ],
+};
+
+/** 嵌入模型选项。id 和后端 `EmbeddingModel::id()` 一致。 */
+const EMBEDDING_MODELS = [
+  { id: "mobilenet", label: "MobileNetV3（小模型，3.7MB）" },
+  { id: "clip", label: "CLIP ViT-B/32（大模型，351MB）" },
+];
+
+/** 每个模型的默认阈值，和后端 `EmbeddingModel::default_threshold()` 一致。 */
+const EMBEDDING_DEFAULT_THRESHOLD: Record<string, number> = {
+  mobilenet: 0.9,
+  clip: 0.93,
 };
 
 export function Settings() {
@@ -58,6 +70,36 @@ export function Settings() {
     setSettings((prev) => {
       const stages = [...prev.dedup_stages];
       stages[index] = { ...stages[index], enabled: !stages[index].enabled };
+      return { ...prev, dedup_stages: stages };
+    });
+    setSaved(false);
+  };
+
+  /** 改嵌入阶段的参数（模型 / 阈值）。 */
+  const setStageParam = (index: number, key: string, value: unknown) => {
+    setSettings((prev) => {
+      const stages = [...prev.dedup_stages];
+      stages[index] = {
+        ...stages[index],
+        params: { ...stages[index].params, [key]: value },
+      };
+      return { ...prev, dedup_stages: stages };
+    });
+    setSaved(false);
+  };
+
+  /** 切换模型时把阈值也带到该模型的默认档。 */
+  const setEmbeddingModel = (index: number, model: string) => {
+    setSettings((prev) => {
+      const stages = [...prev.dedup_stages];
+      stages[index] = {
+        ...stages[index],
+        params: {
+          ...stages[index].params,
+          model,
+          threshold: EMBEDDING_DEFAULT_THRESHOLD[model] ?? stages[index].params.threshold,
+        },
+      };
       return { ...prev, dedup_stages: stages };
     });
     setSaved(false);
@@ -196,15 +238,42 @@ export function Settings() {
                 checked={stage.enabled}
                 onChange={() => toggleStage(i)}
               />
-              <span>{stage.type === "exif" ? "EXIF 时间分组" : stage.type === "phash" ? "感知哈希去重" : "嵌入特征去重【暂未实现】"}</span>
+              <span>{stage.type === "exif" ? "EXIF 时间分组" : stage.type === "phash" ? "感知哈希去重" : "嵌入特征去重"}</span>
             </label>
             <span className="stage-config__desc">
               {stage.type === "exif"
                 ? "按拍摄时间和相机型号分组"
                 : stage.type === "phash"
                   ? "基于感知哈希检测相似图片"
-                  : "基于 CLIP/ResNet 深度特征聚类"}
+                  : "基于深度特征聚类，抓「同一场景但像素不同」的近似重复"}
             </span>
+            {stage.type === "embedding" && (
+              <div className="stage-config__options">
+                <select
+                  className="stage-config__select"
+                  value={String(stage.params.model ?? "mobilenet")}
+                  onChange={(e) => setEmbeddingModel(i, e.target.value)}
+                >
+                  {EMBEDDING_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </select>
+                <label className="stage-config__threshold">
+                  阈值
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={Number(stage.params.threshold ?? 0.9)}
+                    onChange={(e) => setStageParam(i, "threshold", Number(e.target.value))}
+                  />
+                </label>
+                <span className="stage-config__hint">
+                  调低 → 捞出更多相似（宁可多列）；调高 → 只留几乎一样的
+                </span>
+              </div>
+            )}
           </div>
         ))}
       </div>

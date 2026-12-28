@@ -107,6 +107,7 @@ pub struct AppState {
     pub results: RwLock<HashMap<String, AnalysisResult>>,
     pub analysis_jobs: RwLock<HashMap<String, AnalysisJob>>,
     pub dedup_jobs: RwLock<HashMap<String, DedupJob>>,
+    pub similarity_jobs: RwLock<HashMap<String, SimilarityJob>>,
     pub settings: RwLock<AppSettings>,
 }
 
@@ -142,6 +143,7 @@ impl AppState {
             results: RwLock::new(results_map),
             analysis_jobs: RwLock::new(HashMap::new()),
             dedup_jobs: RwLock::new(HashMap::new()),
+            similarity_jobs: RwLock::new(HashMap::new()),
             settings: RwLock::new(settings),
         };
 
@@ -438,6 +440,52 @@ impl AppState {
             .collect();
         jobs.into_iter().max_by_key(|j| j.created_at.clone())
     }
+
+    pub fn create_similarity_job(&self, total_files: usize, model: &str) -> SimilarityJob {
+        let job_id = Uuid::new_v4().to_string()[..12].to_string();
+        let now = chrono::Utc::now().to_rfc3339();
+        let job = SimilarityJob {
+            job_id: job_id.clone(),
+            status: "pending".to_string(),
+            total_files,
+            processed: 0,
+            cached: 0,
+            failed: 0,
+            model: model.to_string(),
+            stage: Some("初始化".to_string()),
+            created_at: now,
+            finished_at: None,
+        };
+        self.similarity_jobs.write().insert(job_id, job.clone());
+        job
+    }
+
+    pub fn get_similarity_job(&self, job_id: &str) -> Option<SimilarityJob> {
+        self.similarity_jobs.read().get(job_id).cloned()
+    }
+
+    pub fn update_similarity_job(&self, job_id: &str, updates: SimilarityJobUpdate) {
+        if let Some(job) = self.similarity_jobs.write().get_mut(job_id) {
+            if let Some(status) = updates.status {
+                job.status = status;
+            }
+            if let Some(processed) = updates.processed {
+                job.processed = processed;
+            }
+            if let Some(cached) = updates.cached {
+                job.cached = cached;
+            }
+            if let Some(failed) = updates.failed {
+                job.failed = failed;
+            }
+            if let Some(stage) = updates.stage {
+                job.stage = Some(stage);
+            }
+            if let Some(finished_at) = updates.finished_at {
+                job.finished_at = Some(finished_at);
+            }
+        }
+    }
 }
 
 pub struct DedupJobUpdate {
@@ -452,5 +500,14 @@ pub struct AnalysisJobUpdate {
     pub progress: Option<usize>,
     pub current_file: Option<String>,
     pub results: Option<Vec<AnalysisResult>>,
+    pub finished_at: Option<String>,
+}
+
+pub struct SimilarityJobUpdate {
+    pub status: Option<String>,
+    pub processed: Option<usize>,
+    pub cached: Option<usize>,
+    pub failed: Option<usize>,
+    pub stage: Option<String>,
     pub finished_at: Option<String>,
 }

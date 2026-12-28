@@ -8,9 +8,11 @@ interface PathInputProps {
   onSelect: (path: string) => void;
   onBrowse?: () => void;
   placeholder?: string;
+  /** 确认按钮上的文字，默认「分析」 */
+  actionLabel?: string;
 }
 
-export function PathInput({ value, onChange, onSelect, onBrowse, placeholder }: PathInputProps) {
+export function PathInput({ value, onChange, onSelect, onBrowse, placeholder, actionLabel = "分析" }: PathInputProps) {
   const [suggestions, setSuggestions] = useState<FsEntry[]>([]);
   const [open, setOpen] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(-1);
@@ -100,7 +102,7 @@ export function PathInput({ value, onChange, onSelect, onBrowse, placeholder }: 
           spellCheck={false}
         />
         <button className="btn btn--sm btn--primary" onClick={handleConfirm} disabled={!value.trim()}>
-          分析
+          {actionLabel}
         </button>
         {onBrowse && (
           <button className="btn btn--sm" onClick={onBrowse}>

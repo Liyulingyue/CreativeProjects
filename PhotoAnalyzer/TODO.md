@@ -261,8 +261,96 @@ GUI 的「重复组」显示 1517 组，全部是误报。根因是 `group_by_st
 
 ### 已知限制
 
-- embedding 阶段未移植（需 ONNX 运行时 + 约 350MB CLIP 权重），前端已标注「暂未实现」。
 - 缩放器不逐位对齐 Pillow，Rust 与 Python 的哈希可能有细微差异。
+- embedding 阶段已于 2026-12-28 补上（见下一节）。
+
+## 语义嵌入 + 找相似照片（2026-12-28）
+
+### 问题
+
+去重管线只有 EXIF 时间聚类 + 感知哈希两层，都只能抓「像素级近似」。
+同一张图重新编码、轻微裁剪、调色之后，Hamming 距离就超阈值了；
+反过来，同一场景的不同构图又完全抓不到。
+
+设置页里那个 `embedding` 阶段（`{"model":"clip","threshold":0.85}`）从项目建立起
+就躺在那儿，前端标着「暂未实现」，缓存页也早就写好了读 `embeddings/{key}_{model}.json`
+的代码 —— 但从来没人往那个目录写过东西。
+
+### 引入 mixpipe
+
+用户自己的 crate [mixpipe](https://crates.io/crates/mixpipe) 0.1.3 正好补这块：
+`ClipEmbedder`（CLIP ViT-B/32，512 维）和 `Embedder`（MobileNetV3，576 维）。
+
+**踩到的坑**：crates.io 上的 mixpipe 0.1.3 **编译不过**。
+它声明 `ort = "^2.0.0-rc.13"`，cargo 会解析到 `2.0.0-rc.15`，
+而 rc.15 改了 `Session::builder()` 的签名（要传 `&Environment`）。
+解法是在 `rust/Cargo.toml` 里加一条精确版本锁 `ort = "=2.0.0-rc.13"`。
+mixpipe 自己没发 `Cargo.lock`（库的惯例），所以它**目前也编不过** rc.15 ——
+等它发新版后删掉这行即可。
+
+### 实现内容
+
+- `rust/src/dedup/embedding.rs`
+  - `EmbeddingModel`（MobileNet / Clip）+ `Backend`（包住 mixpipe 的两个类型）
+  - `EmbeddingStore` —— 逐文件 JSON 缓存，格式对齐 Python 的 `set_embedding`
+  - `cluster_by_embedding` —— average linkage（UPGMA）+ Lance-Williams 更新，
+    对齐 scipy `linkage(method="average")` + `fcluster(criterion="distance")`
+  - `build_index` / `search_similar` —— 建索引与搜索，CLI 和 GUI 共用
+- `rust/src/handlers/similarity.rs` —— 三个接口：建索引 / 查进度 / 搜索
+- `rust/src/services.rs` —— `SimilarityJob` 任务（仿 `DedupJob`）
+- 前端新页 `pages/Similar.tsx`「相似照片」+ 路由 + 侧栏入口
+- 设置页：embedding 阶段去掉「暂未实现」，加模型下拉 + 阈值输入
+- CLI：`dedup` 加 `--embedding` / `--embedding-model` / `--embedding-threshold`；
+  新增 `similar` 子命令
+
+### 阈值定标（实测，不是拍的）
+
+G:\合肥 86 张，3655 个两两组合：
+
+| 模型 | 无关照片均值 | 中位 | p90 | p99 | 默认阈值 | 过线比例 |
+|---|---|---|---|---|---|---|
+| MobileNetV3 | 0.455 | 0.428 | 0.677 | 0.858 | **0.90** | 0.33% |
+| CLIP ViT-B/32 | 0.602 | 0.573 | 0.795 | 0.920 | **0.93** | 0.68% |
+
+两个模型的相似度基线差很多，**阈值不能共用**。MobileNetV3 用 0.80 会有
+3.34% 的照片对被判成「相似」—— 基本等于没筛。
+
+人工核验了四对（看图确认是真的近似重复）：
+
+| 照片对 | MobileNet | CLIP |
+|---|---|---|
+| 635A0019 ~ 635A9997（同一只喜鹊，取景略移） | 0.933 | 0.958 |
+| 635A0040 ~ 635A0047（同一只鸟，几秒后） | 0.960 | 0.932 |
+| 635A9094 ~ 635A9130（同场景不同取景） | 0.903 | 0.958 |
+| 635A9616 ~ 635A9679（同一棵树，构图差很多） | 0.928 | 0.919 |
+
+两个模型在真重复上完全一致；CLIP 把「同场景不同取景」那对排得更高
+（0.958 vs 0.903）—— 这正是它的价值。
+而「同一棵树构图差很多」那对 CLIP 只给 0.919，落在 0.93 阈值之下 ——
+删掉一张会丢信息，不该算重复。
+
+### 顺带修掉的 bug
+
+1. `handlers/dedup.rs` 里的 `path_key` 用 `DefaultHasher`（SipHash），
+   和 `dedup/cache.rs` 的 sha256 不是一回事 → 缓存页「删除条目」找不到文件。
+   统一成 sha256。
+2. 导出缓存时嵌入特征被写成空数组（`"embedding": []`），
+   导入后维度对不上等于白搬。改成把特征本身搬过去。
+3. 去重特征缓存的位置从「第一张照片的父目录」改成「这批照片的公共祖先目录」。
+   照片分散在 `102EOSR7/`、`103EOSR7/` 子目录时，缓存会落到
+   `102EOSR7\.photoanalyzer\`，和 Python 侧、以及评分结果的落点都对不上。
+4. 嵌入缓存的键没做路径归一化 —— `G:.JPG` 和 `G:/a.JPG` 是同一个文件
+   却算出两个键，会存出两份缓存，还会让搜索把这张图跟自己配成 100% 相似。
+
+### 已知限制
+
+- **嵌入的预处理和 Python 侧不同**（mixpipe 是整张 squash 到 224×224，
+  Python 的 CLIPProcessor 是短边缩放 + 中心裁剪），
+  两边算出的嵌入值对不上，**嵌入缓存不能跨实现混用**。
+  哈希和 EXIF 的缓存仍然互通。
+- 嵌入聚类在阈值切断处与 scipy 完全一致；但 UPGMA 允许逆序（后合并的高度反而更低），
+  极少数情况下和 scipy 的「先建完整树再切」会有细微差异。
+- `ort` 版本锁是临时的，等 mixpipe 发兼容 rc.15 的版本后删掉。
 
 ### 删除安全
 

@@ -144,3 +144,34 @@ export interface ThumbnailJob {
   created_at: string;
   finished_at: string | null;
 }
+
+/** 「找相似照片」的结果条目 */
+export interface SimilarItem {
+  path: string;
+  file_name: string;
+  thumbnail_url: string | null;
+  file_size: number;
+  /** 与查询图的余弦相似度，0~1 */
+  similarity: number;
+}
+
+export interface SimilarSearchResponse {
+  query: SimilarItem;
+  model: string;
+  threshold: number;
+  scanned: number;
+  results: SimilarItem[];
+}
+
+export interface SimilarityJob {
+  job_id: string;
+  status: "pending" | "running" | "completed" | "failed";
+  total_files: number;
+  processed: number;
+  cached: number;
+  failed: number;
+  model: string;
+  stage: string | null;
+  created_at: string;
+  finished_at: string | null;
+}

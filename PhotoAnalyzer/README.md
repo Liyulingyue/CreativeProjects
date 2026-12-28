@@ -42,8 +42,12 @@ photoanalyzer analyze "D:\photos" --csv
 photoanalyzer analyze "D:\photos\a.jpg" --json --output my_report
 photoanalyzer analyze "D:\photos" --dry-run          # 只列出将要分析的图片
 
-# dedup 子命令 → 找出同名疑似重复文件
+# dedup 子命令 → 找出疑似重复文件
 photoanalyzer dedup "D:\photos" --output dup.json
+photoanalyzer dedup "D:\photos" --embedding --embedding-model mobilenet
+
+# similar 子命令 → 以图搜图
+photoanalyzer similar "D:\photos\IMG_001.JPG" --limit 20
 ```
 
 命令行下 Ctrl+C 能正常停掉服务（早期版本用 GUI subsystem 编译，Ctrl+C 无效，
@@ -208,7 +212,7 @@ PhotoAnalyzer/
 │   ├── src/
 │   │   ├── lib.rs       # axum 路由、服务启动
 │   │   ├── main.rs      # 独立 CLI 入口
-│   │   ├── cli.rs       # 子命令：serve / analyze / dedup
+│   │   ├── cli.rs       # 子命令：serve / analyze / dedup / similar
 │   │   ├── analysis.rs  # 分析核心逻辑（HTTP 与 CLI 共用）
 │   │   ├── models.rs    # 数据结构
 │   │   ├── services.rs  # 状态与持久化
@@ -247,32 +251,96 @@ PhotoAnalyzer/
 
 ```bash
 photoanalyzer dedup "D:\photos" --output dup.json
+
+# 启用语义嵌入阶段（抓「同一场景但像素不同」的近似重复）
+photoanalyzer dedup "D:\photos" --embedding --embedding-model mobilenet
+
+# 以图搜图
+photoanalyzer similar "D:\photos\IMG_001.JPG" --model mobilenet --limit 20
 ```
 
-两个阶段按**顺序瀑布**执行（不是求交集）：
+三个阶段按**顺序瀑布**执行（不是求交集）：
 
 | 阶段 | 条件 | 说明 |
 |---|---|---|
 | 1. EXIF 时间聚类 | 同相机品牌 + 同型号 + 拍摄时间差 `<= 5s` | 连拍检测，**不比较相似度** |
 | 2. 感知哈希 | pHash / aHash / dHash 中至少 2/3 的 Hamming 距离 `<= 5` | 只处理上一阶段漏掉的 |
+| 3. 语义嵌入 | 余弦相似度 `>= 阈值`（默认 MobileNet 0.90 / CLIP 0.93） | 抓同一场景但构图/光线不同的近似重复 |
 
-只有长度 > 1 的组才算「已处理」，所以 EXIF 阶段的落单项会流转到哈希阶段。
+只有长度 > 1 的组才算「已处理」，所以 EXIF 阶段的落单项会流转到哈希阶段，
+再流转到嵌入阶段。
 
-- **分组是贪心锚点**：以输入顺序里第一个未访问的项为锚，只跟**锚点**比，
+- **前两个阶段是贪心锚点**：以输入顺序里第一个未访问的项为锚，只跟**锚点**比，
   没有传递性。结果依赖输入顺序。
+- **嵌入阶段是 average linkage**（凝聚式聚类，Lance-Williams 更新），
+  对齐 Python 的 `scipy linkage(method="average")` +
+  `fcluster(criterion="distance")`；阈值切断时与 scipy 完全一致。
 - **失败的项直接丢弃**（读不到 EXIF / 解码失败），不会作为单元素组返回。
 - 同一张照片的不同格式（JPG + RAW）会归入同一个文件族，界面上显示
   「同照片 N 个格式」；RAW 不参与哈希计算。
 - 特征会缓存到 `<目录>/.photoanalyzer/`，重跑很快。
 
+##### 语义嵌入（第三阶段）
+
+嵌入由 [mixpipe](https://crates.io/crates/mixpipe) 提供，两个模型可选：
+
+| 模型 id | 底层模型 | 维度 | 模型文件 | 特点 |
+|---|---|---|---|---|
+| `mobilenet`（默认档） | MobileNetV3 倒数第二层特征 | 576 | **3.7 MB** | 快，特征偏全局色彩/纹理 |
+| `clip`（大模型档） | CLIP ViT-B/32 视觉编码器 + 投影 | 512 | 351 MB | 语义判别力强，能认「同一场景不同取景」 |
+
+模型文件在**首次使用时自动下载**，缓存在 `%LOCALAPPDATA%\mixpipe\models\`。
+CLIP 那个 351 MB 可能要等一会儿 —— 去重任务和建索引任务的状态里会显示
+「加载模型…」，不会看起来像卡死。
+
+**阈值是实测定的**（G:\合肥 86 张，3655 个两两组合）：
+
+| 模型 | 无关照片均值 | 中位 | p90 | p99 | 默认阈值 | 过线比例 |
+|---|---|---|---|---|---|---|
+| MobileNetV3 | 0.455 | 0.428 | 0.677 | 0.858 | **0.90** | 0.33% |
+| CLIP ViT-B/32 | 0.602 | 0.573 | 0.795 | 0.920 | **0.93** | 0.68% |
+
+两个模型的相似度基线不一样，所以阈值不能共用。MobileNetV3 用 0.80 的话
+会有 3.34% 的照片对被判成「相似」—— 那基本等于没筛（这批照片是同一次拍摄，
+色彩/构图本来就接近）。
+
+在设置页可以随时改模型和阈值：调低 → 捞出更多相似（宁可多列给人看）；
+调高 → 只留几乎一样的。
+
+##### 「找相似照片」
+
+侧栏多了一个「相似照片」页：选一张图，列出库里所有相似照片（按相似度降序）。
+
+- 「建立索引」给已添加的目录算一遍特征，缓存到
+  `<目录>/.photoanalyzer/embeddings/`；缓存命中会跳过，所以重复点很快。
+- 搜索时查询图自己不在索引里会现算一份。
+- 和去重第三阶段**共用同一份索引** —— 建过一次两边都能用。
+- CLI 等价写法：`photoanalyzer similar <图片> --model mobilenet --limit 20`
+
 ##### 与 Python 版的差异
 
-- **embedding 阶段未移植**（需要 ONNX 运行时 + 约 350MB 的 CLIP 权重），
-  设置页已标注「暂未实现」。
+- **嵌入的预处理不同**：Python 用 torch `CLIPProcessor`（短边缩放 + 中心裁剪），
+  这里用 mixpipe（整张 squash 到 224×224，最近邻）。两边算出的嵌入值**对不上**，
+  所以**嵌入缓存不能跨实现混用**（混了会算出错的相似度）；跨实现只能比分组结构，
+  不能比数值。哈希和 EXIF 的缓存是互通的。
 - 缩放器不逐位对齐 Pillow：`image` crate 的 Lanczos3 与 Pillow 接近但不完全相同，
   灰度转换和 DCT 是严格对齐的。实测 9 个哈希里 8 个逐位相同，
   唯一差异是 1 位（远低于阈值 5，不影响分组）。
 - 缓存键统一成 `sha256`，与 Python 互通（原来 Rust 用 SipHash，两边缓存互不相通）。
+
+##### 依赖版本的一个坑
+
+`rust/Cargo.toml` 里有一行 `ort = "=2.0.0-rc.13"`：
+
+```toml
+# 版本锁：mixpipe 0.1.3 是照着 ort 2.0.0-rc.13 的 API 写的，
+# 而 ort 2.0.0-rc.15 改了 `Session::builder()` 的签名（要传 `&Environment`），
+# mixpipe 自己没跟着改 —— 不锁住就会解析到 rc.15 然后编译失败。
+ort = "=2.0.0-rc.13"
+```
+
+mixpipe 自己没发 `Cargo.lock`（库的惯例），所以它**目前也编不过** rc.15。
+等 mixpipe 发布兼容 rc.15 的版本后，删掉这行、把 `mixpipe` 换成新版本号即可。
 
 ## License
 

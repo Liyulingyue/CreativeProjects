@@ -15,6 +15,13 @@ function getFileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/** 去重阶段的中文名。后端返回的是 exif / phash / embedding。 */
+const STAGE_LABELS: Record<string, string> = {
+  exif: "EXIF 时间",
+  phash: "感知哈希",
+  embedding: "嵌入特征",
+};
+
 function getFileStem(path: string): string {
   const name = getFileName(path);
   const dotIndex = name.lastIndexOf(".");
@@ -406,7 +413,7 @@ export function Dedup() {
                     <span className="dedup-group__header-meta">
                       {group.items.length} 张 · 可节省 {(sizeSaving / 1024 / 1024).toFixed(0)} MB
                     </span>
-                    {group.stage && <span className="dedup-group__header-stage">{group.stage}</span>}
+                    {group.stage && <span className="dedup-group__header-stage">{STAGE_LABELS[group.stage] ?? group.stage}</span>}
                   </div>
                   <div className="dedup-group__header-actions" onClick={(e) => e.stopPropagation()}>
                     <button
