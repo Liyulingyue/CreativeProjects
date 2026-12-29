@@ -2519,8 +2519,12 @@ export async function fetchStreamUrl(path: string, ttl = 4 * 3600, archive = fal
  * A PDF put in an iframe is saved to disk when the server says
  * "attachment", and the page comes up blank.  This URL says "inline"
  * instead, so the browser shows it.
+ *
+ * The hours matter for a picture too: a big photo comes over the
+ * network slowly, and the browser asks for the rest of it by range --
+ * with an address that had run out, the picture would stop halfway.
  */
-export async function fetchInlineUrl(path: string, ttl = 600): Promise<string> {
+export async function fetchInlineUrl(path: string, ttl = 4 * 3600): Promise<string> {
   const res = await authFetch(`${API_BASE}/fs/stream-token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

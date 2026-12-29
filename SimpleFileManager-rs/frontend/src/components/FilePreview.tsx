@@ -6,7 +6,6 @@ import {
 import {
   isImageFile, isTextFile, isDocumentFile, isVideoFile, isAudioFile, formatSize,
 } from './FileExplorer/utils';
-import { authFetch } from '../auth';
 import { Icon } from './ui/Icon';
 import { MarkdownText } from './ui/MarkdownText';
 
@@ -41,8 +40,9 @@ function formatChars(n: number): string {
 
 export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePreviewProps) {
   const [content, setContent] = useState<string | null>(null);
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const blobUrlRef = useRef<string | null>(null);
+  // The address of the picture on screen: one the browser can open
+  // without an Authorization header.
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -179,29 +179,23 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   // A picture is fetched on its own, and not with the rest of the
   // file: in an album the gallery moves from one picture to the next,
   // and each one has to be fetched afresh.
+  //
+  // It is fetched by the browser rather than by the page, and it is
+  // asked for with "inline" so the browser shows it instead of saving
+  // it.  The address also carries Range, so a big photo starts
+  // showing while the rest of it is still on the way -- which matters
+  // when the whole thing has to come over a slow line.
   useEffect(() => {
     if (!isImg) return;
     let alive = true;
-    setBlobUrl(null);
+    setImageUrl(null);
     setError(null);
     setLoading(true);
-    authFetch(`/api/fs/download?path=${encodeURIComponent(track.path)}`)
-      .then(res => res.blob())
-      .then(blob => {
-        if (!alive) return;
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = URL.createObjectURL(blob);
-        setBlobUrl(blobUrlRef.current);
-      })
+    fetchInlineUrl(track.path)
+      .then(url => { if (alive) setImageUrl(url); })
       .catch(e => { if (alive) setError(e instanceof Error ? e.message : '读不出来'); })
       .finally(() => { if (alive) setLoading(false); });
-    return () => {
-      alive = false;
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = null;
-      }
-    };
+    return () => { alive = false; };
   }, [track.path, isImg]);
 
   // The player fetches the file itself, so it needs a URL it can open
@@ -488,9 +482,9 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
                 </div>
               )}
               {error && <div className="text-red-500 text-sm">{error}</div>}
-              {blobUrl && (
+              {imageUrl && (
                 <img
-                  src={blobUrl}
+                  src={imageUrl}
                   alt={track.name}
                   className="max-w-full max-h-[58vh] rounded-lg shadow-lg"
                 />
