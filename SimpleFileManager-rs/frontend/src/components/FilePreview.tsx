@@ -191,10 +191,13 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
   // its own.  The browser allows it because the person already pressed
   // play once on this page.
   useEffect(() => {
+    // The address is empty while the next one is being fetched, and
+    // the player is taken down then.  The wish to carry on has to
+    // survive that: it is spent only when there is something to play.
+    if (!mediaUrl) return;
     const el = mediaRef.current;
-    const resume = resumeRef.current;
+    if (!el || !resumeRef.current) return;
     resumeRef.current = false;
-    if (!el || !mediaUrl || !resume) return;
     el.play().catch(() => { /* the browser may still refuse; the control bar is there */ });
   }, [mediaUrl]);
 
