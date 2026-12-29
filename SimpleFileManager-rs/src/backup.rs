@@ -1686,7 +1686,7 @@ mod tests {
         assert_eq!(covered, vec!["个人档案".to_string()]);
         assert!(holds.is_empty());
 
-        let (inside, _, covered, holds) = scope_of(&settings, "个人档案/照片");
+        let (inside, _, covered, _holds) = scope_of(&settings, "个人档案/照片");
         assert!(inside);
         assert_eq!(covered, vec!["个人档案".to_string()]);
 

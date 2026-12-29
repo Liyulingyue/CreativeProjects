@@ -176,13 +176,7 @@ pub fn list(state: &AppState, user: &AuthUser, retention_days: i64) -> Vec<Trash
         // And a file the caller may not read is not listed either, even
         // when the caller deleted it: the name of a file in a folder
         // they cannot see is still the name of a file they cannot see.
-        let entry_path = if !rel_path.is_empty() {
-            Some(crate::util::key_to_path(&state.cfg.storage_root, &rel_path))
-        } else if !original_path.is_empty() {
-            crate::util::resolve_under_root(&state.cfg.storage_root, &original_path).ok()
-        } else {
-            None
-        };
+        let entry_path = entry_original_path(state, &meta);
         // An entry whose place in the netdisk cannot be worked out is
         // not listed: it might be a name from anywhere, and a name is
         // what is being kept out.
@@ -247,17 +241,72 @@ fn owns_entry(user: &AuthUser, owner: Option<&str>) -> bool {
     matches!(owner, Some(owner) if owner == user.username)
 }
 
+/// Where the file of a bin entry came from.
+///
+/// The bin remembers the place as a key, so it means the same place on
+/// another machine.  An entry whose place cannot be worked out says
+/// nothing about where it was -- and a place that cannot be worked out
+/// is also a place nobody may be checked against, so such an entry is
+/// the administrator's to deal with.
+fn entry_original_path(state: &AppState, meta: &Value) -> Option<PathBuf> {
+    let root = &state.cfg.storage_root;
+    let rel = meta
+        .get("rel_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim();
+    if !rel.is_empty() {
+        // A key with a `..` in it names somewhere else, and the root is
+        // readable by everybody -- so such a key is not trusted and the
+        // entry is left to the administrator.
+        if rel.split('/').any(|part| part == "..") {
+            return None;
+        }
+        return Some(crate::util::key_to_path(root, rel));
+    }
+    // An entry written before the move still carries a host path.
+    let original = meta
+        .get("original_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim();
+    if original.is_empty() {
+        return None;
+    }
+    crate::util::resolve_under_root(root, original).ok()
+}
+
 /// Whether `user` may restore or purge the entry `entry_id`.
-fn may_touch(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<bool> {
+///
+/// Two things have to line up.  The entry has to be theirs (or the
+/// administrator's to tend).  And they have to be allowed at the place
+/// the file came from: a key that may only see one folder must not be
+/// able to put back -- or destroy -- something from a folder it may
+/// not see, even when it deleted the thing itself.  The trash is one
+/// bin for everybody, so "I deleted it" is not on its own a licence.
+fn may_touch(
+    state: &AppState,
+    user: &AuthUser,
+    entry_id: &str,
+    mode: crate::permissions::AccessMode,
+) -> AppResult<bool> {
     let dir = entry_dir(state, entry_id)?;
     // A folder without a readable meta.json is from the earliest days;
     // like an entry with no owner, it is the administrator's.
-    let owner = read_meta(&dir).and_then(|meta| {
-        meta.get("owner")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    });
-    Ok(owns_entry(user, owner.as_deref()))
+    let meta = read_meta(&dir).unwrap_or(Value::Null);
+    let owner = meta
+        .get("owner")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if !owns_entry(user, owner.as_deref()) {
+        return Ok(false);
+    }
+    match entry_original_path(state, &meta) {
+        Some(path) => Ok(crate::permissions::can_access(state, user, &path, mode)),
+        // A place that is not known is the administrator's: there is
+        // nothing to check the caller against.
+        None => Ok(user.is_admin_session()),
+    }
 }
 
 /// Where one trash entry lives, for an id that came in from a request.
@@ -296,7 +345,9 @@ fn safe_entry_dir(root: &Path, entry_id: &str) -> AppResult<PathBuf> {
 }
 
 pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<Value> {
-    if !may_touch(state, user, entry_id)? {
+    // Putting a file back is writing to the place it came from, so it
+    // takes the right to write there.
+    if !may_touch(state, user, entry_id, crate::permissions::AccessMode::Write)? {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
     }
     let entry_dir = entry_dir(state, entry_id)?;
@@ -314,17 +365,19 @@ pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<V
         .path();
 
     let root = &state.cfg.storage_root;
-    let original = meta
-        .get("original_path")
-        .and_then(|v| v.as_str())
-        .filter(|p| !p.is_empty())
-        .map(str::to_string);
-    let mut dest = match original {
-        Some(key) => {
-            // The key is resolved against the root this installation
-            // runs on, so a bin that was copied to another machine
-            // still puts the file back where it came from.
-            let path = crate::util::key_to_path(root, &key);
+    // Where it goes back to: the place it came from.  It is the same
+    // place the caller was checked against a moment ago, so a file can
+    // never be put back somewhere the check did not cover.
+    let recorded = ["rel_path", "original_path"].iter().any(|field| {
+        !meta
+            .get(*field)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+    });
+    let mut dest = match entry_original_path(state, &meta) {
+        Some(path) => {
             // Both sides canonicalised, or the comparison is between
             // two spellings of one directory: on Windows a canonical
             // path carries the `\\?\` prefix and never starts with the
@@ -336,6 +389,16 @@ pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<V
             }
             path
         }
+        // A place was written down but cannot be made sense of: the
+        // file is not put back at the root, where nobody would find
+        // it and where it does not belong.
+        None if recorded => {
+            return Err(AppError::BadRequest(
+                "这个条目的原路径认不出来，还原不了".into(),
+            ))
+        }
+        // Nothing was ever written down: it goes back to the root, under
+        // the name it has in the bin.
         None => root.join(source.file_name().unwrap_or_default()),
     };
     if dest.exists() {
@@ -373,7 +436,10 @@ pub fn restore(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<V
     Ok(json!({
         "success": true,
         "id": entry_id,
-        "path": dest.to_string_lossy(),
+        // The place as the netdisk knows it, not as the server does: a
+        // host path says where the files live on this machine, and
+        // that is nobody else's business.
+        "path": crate::util::virtual_path(root, &dest),
         "renamed": meta.get("name").and_then(|v| v.as_str())
             != dest.file_name().and_then(|n| n.to_str()),
     }))
@@ -385,7 +451,9 @@ pub fn purge(state: &AppState, user: &AuthUser, entry_id: &str) -> AppResult<Val
             "这把 key 不允许永久删除，回收站里的东西要管理员来清".into(),
         ));
     }
-    if !may_touch(state, user, entry_id)? {
+    // Destroying the copy in the bin does not touch the netdisk, but
+    // the caller still has to be allowed to see what it is destroying.
+    if !may_touch(state, user, entry_id, crate::permissions::AccessMode::Read)? {
         return Err(AppError::NotFound("回收站里没有这一项".into()));
     }
     let entry_dir = entry_dir(state, entry_id)?;
@@ -531,6 +599,146 @@ pub fn log(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use std::sync::Arc;
+
+    /// A state of its own in a fresh directory.
+    fn state_at(root: PathBuf) -> Arc<AppState> {
+        let cfg = Config {
+            storage_root: root.clone(),
+            data_dir: root.join(".simplefilemanager"),
+            backup_root: None,
+            bind: String::new(),
+            init_password: String::new(),
+            allow_insecure_no_auth: true,
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            llm_api_key: String::new(),
+            embedding_base_url: String::new(),
+            embedding_model: String::new(),
+            embedding_api_key: String::new(),
+            ocr_base_url: String::new(),
+            ocr_api_key: String::new(),
+            image_embedding_base_url: String::new(),
+            max_chunk_bytes: 0,
+        };
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        AppState::new(cfg).unwrap()
+    }
+
+    /// The administrator, and a key that may only write in one folder.
+    ///
+    /// This is the shape of the question "I gave somebody the key to
+    /// one folder -- may they touch the rest?": the key belongs to the
+    /// same account that deleted the files, so ownership alone would
+    /// let it through, and only the path rules say otherwise.
+    fn admin_and_key(state: &AppState, folder: &str) -> (AuthUser, AuthUser) {
+        let created = state
+            .auth
+            .create_user("admin", "password123", "admin")
+            .unwrap();
+        let admin = AuthUser {
+            id: created.id.clone(),
+            username: created.username.clone(),
+            role: created.role.clone(),
+            scopes: None,
+            token_id: None,
+            default_mode: None,
+            max_mode: None,
+            sandbox: None,
+        };
+        let (info, token) = state
+            .auth
+            .create_api_token(
+                &admin,
+                "只看一个文件夹",
+                &["write".to_string()],
+                0,
+                "none",
+                "write",
+                false,
+                true,
+            )
+            .unwrap();
+        state
+            .auth
+            .set_token_rule(&info.id, folder, "write")
+            .unwrap();
+        let key = state.auth.user_for_api_token(&token).unwrap().unwrap();
+        (admin, key)
+    }
+
+    #[test]
+    fn a_key_only_sees_the_folders_it_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        // A canonical root: the paths the permissions are worked out
+        // from are canonical, and a temp directory that is not one
+        // would make every check fail.
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("健康档案")).unwrap();
+        std::fs::create_dir_all(root.join("隐私信息")).unwrap();
+        std::fs::write(root.join("健康档案/笔记.txt"), b"a").unwrap();
+        std::fs::write(root.join("隐私信息/证书.txt"), b"b").unwrap();
+        let state = state_at(root.clone());
+        let (admin, key) = admin_and_key(&state, "健康档案");
+
+        trash(&state, &admin, &root.join("健康档案/笔记.txt")).unwrap();
+        trash(&state, &admin, &root.join("隐私信息/证书.txt")).unwrap();
+
+        let seen = list(&state, &key, 0);
+        let names: Vec<&str> = seen.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["笔记.txt"], "the key saw {names:?}");
+    }
+
+    #[test]
+    fn a_key_cannot_put_back_what_it_may_not_see() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("健康档案")).unwrap();
+        std::fs::create_dir_all(root.join("隐私信息")).unwrap();
+        std::fs::write(root.join("健康档案/笔记.txt"), b"a").unwrap();
+        std::fs::write(root.join("隐私信息/证书.txt"), b"b").unwrap();
+        let state = state_at(root.clone());
+        let (admin, key) = admin_and_key(&state, "健康档案");
+
+        let mine = trash(&state, &admin, &root.join("健康档案/笔记.txt")).unwrap();
+        let theirs = trash(&state, &admin, &root.join("隐私信息/证书.txt")).unwrap();
+        let mine_id = mine["id"].as_str().unwrap().to_string();
+        let theirs_id = theirs["id"].as_str().unwrap().to_string();
+
+        // The key deleted neither, but it belongs to the same account
+        // that did -- so ownership alone would let it through.  Only
+        // the path rules say otherwise.
+        let err = restore(&state, &key, &theirs_id).unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "got {err:?}");
+        // And nothing came back.
+        assert!(!root.join("隐私信息/证书.txt").exists());
+
+        // The folder it may write in, it may put back.
+        restore(&state, &key, &mine_id).unwrap();
+        assert!(root.join("健康档案/笔记.txt").exists());
+    }
+
+    #[test]
+    fn a_key_cannot_destroy_what_it_may_not_see() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("健康档案")).unwrap();
+        std::fs::create_dir_all(root.join("隐私信息")).unwrap();
+        std::fs::write(root.join("健康档案/笔记.txt"), b"a").unwrap();
+        std::fs::write(root.join("隐私信息/证书.txt"), b"b").unwrap();
+        let state = state_at(root.clone());
+        let (admin, key) = admin_and_key(&state, "健康档案");
+
+        let theirs = trash(&state, &admin, &root.join("隐私信息/证书.txt")).unwrap();
+        let theirs_id = theirs["id"].as_str().unwrap().to_string();
+
+        // Destroying for good is the administrator's, and a key that
+        // may not see the thing may not destroy it either.
+        let err = purge(&state, &key, &theirs_id).unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(_)), "got {err:?}");
+        assert!(trash_root(&state).join(&theirs_id).exists());
+    }
 
     #[test]
     fn a_trash_id_cannot_name_anything_but_an_entry() {
