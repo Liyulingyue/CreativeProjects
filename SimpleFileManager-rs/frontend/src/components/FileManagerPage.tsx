@@ -279,6 +279,12 @@ export function FileManagerPage() {
       handleNavigate(node.path);
     } else if (isPreviewable(node)) {
       setPreviewNode(node);
+    } else {
+      // Nothing happening is the worst answer: the person cannot tell
+      // whether the file is broken or the page is.  Say what is the
+      // case -- the browser cannot show this kind of file, and it can
+      // be saved and opened elsewhere.
+      toast('这个文件浏览器放不了，下载下来用本地的程序打开吧', 'info');
     }
   };
 

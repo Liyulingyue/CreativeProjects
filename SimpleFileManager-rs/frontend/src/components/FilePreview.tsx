@@ -309,8 +309,10 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
     setMediaError('浏览器放不了这个格式，或者播放地址已经过期了。下载到本地用播放器听吧。');
   }, []);
 
-  // A song is counted in 首, a picture in 张.
-  const unit = isImg ? '张' : '首';
+  // What is being counted: a song is counted in 首, a picture in 张, a
+  // video in 段.  Calling a video a 首 is the kind of small wrongness
+  // that makes a thing feel not quite finished.
+  const unit = isImg ? '张' : isVideo ? '段' : '首';
 
   const navBar = tracks.length > 1 ? (
     <div className="flex items-center gap-2">
@@ -319,14 +321,14 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
         disabled={trackNo <= 1}
         className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
       >
-        <Icon name="arrowLeft" size={14} />{isImg ? '上一张' : '上一首'}
+        <Icon name="arrowLeft" size={14} />{isImg ? '上一张' : isVideo ? '上一段' : '上一首'}
       </button>
       <button
         onClick={() => goTo(trackNo)}
         disabled={trackNo >= tracks.length}
         className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
       >
-        {isImg ? '下一张' : '下一首'}<Icon name="chevronRight" size={14} />
+        {isImg ? '下一张' : isVideo ? '下一段' : '下一首'}<Icon name="chevronRight" size={14} />
       </button>
       <span className="text-xs text-slate-400">第 {trackNo} / {tracks.length} {unit}</span>
       {isImg && <span className="text-xs text-slate-300">（← → 也能翻）</span>}
