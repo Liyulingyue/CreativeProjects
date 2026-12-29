@@ -42,6 +42,7 @@ pub fn build(state: Arc<AppState>) -> Router {
             post(core::api_token_acl_permission),
         )
         .route("/api/auth/tokens/acl/{rule_id}", delete(core::api_token_acl_delete))
+        .route("/api/auth/tokens/{id}/scopes", post(core::api_token_scopes))
         .route("/api/auth/acl/global", get(core::api_global_acl))
         .route("/api/auth/acl/global", post(core::api_global_acl_set))
         .route("/api/auth/tokens/{id}/sandbox", post(core::api_token_sandbox))

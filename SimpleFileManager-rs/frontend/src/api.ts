@@ -1081,6 +1081,25 @@ export async function setTokenAclDefault(tokenId: string, mode: string): Promise
 }
 
 /**
+ * The scopes of a key: whether it may read, and whether it may write.
+ *
+ * These used to be fixed when the key was issued, so a key handed out
+ * read-only could never be widened -- the only way was a new key and
+ * a new secret everywhere.  They are read from the row on every
+ * request, so a change takes hold at once and the secret stays the
+ * same.
+ */
+export async function setTokenScopes(tokenId: string, scopes: string[]): Promise<{ scopes: string[] }> {
+  const res = await authFetch(`${API_BASE}/auth/tokens/${encodeURIComponent(tokenId)}/scopes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scopes }),
+  });
+  if (!res.ok) throw await apiError(res, '保存读/写失败');
+  return res.json();
+}
+
+/**
  * The ceiling of a key: how much it may ever do.
  *
  * "read" means the key may never change anything, whatever the rules

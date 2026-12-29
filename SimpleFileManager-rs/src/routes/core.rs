@@ -412,6 +412,38 @@ pub async fn api_token_acl_default(
     Ok(Json(json!({"default_mode": mode})))
 }
 
+/// The scopes of a key: whether it may read, and whether it may write.
+///
+/// These were fixed when the key was issued, which meant a key handed
+/// out read-only could never be widened -- the only way was a new key
+/// and a new secret everywhere.  They are read from the row on every
+/// request, so changing them takes hold at once.
+#[derive(Deserialize)]
+pub struct TokenScopesRequest {
+    pub scopes: Vec<String>,
+}
+
+pub async fn api_token_scopes(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(req): Json<TokenScopesRequest>,
+) -> AppResult<Json<Value>> {
+    ensure_admin(&user)?;
+    if !state.auth.token_exists(&id)? {
+        return Err(AppError::NotFound("没有这个密钥".into()));
+    }
+    let scopes = state.auth.set_token_scopes(&user, &id, &req.scopes)?;
+    crate::audit::record(
+        &state,
+        &user,
+        "token.scopes_set",
+        &id,
+        &format!("读/写：{}", scopes.join("、")),
+    );
+    Ok(Json(json!({"scopes": scopes})))
+}
+
 /// The ceiling of a key: how much it may ever do.
 pub async fn api_token_acl_permission(
     State(state): State<Arc<AppState>>,

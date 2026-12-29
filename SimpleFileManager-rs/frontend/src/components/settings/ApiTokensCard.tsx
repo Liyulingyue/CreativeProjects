@@ -15,6 +15,7 @@ import {
   setTokenAclPermission,
   setTokenAclRule,
   setTokenPermanentDelete,
+  setTokenScopes,
   setTokenSandbox,
   type ApiTokenInfo,
   type TokenAcl,
@@ -90,6 +91,26 @@ function formatDate(seconds: number): string {
 
 function scopeLabel(scope: string): string {
   return SCOPES.find(s => s.id === scope)?.label ?? scope;
+}
+
+/**
+ * What a key can actually do.
+ *
+ * There are two switches, and both have to be open for the key to
+ * write: the scope (does it have the write capability at all) and the
+ * ceiling (密钥权限, may it ever do that much).  A key with the write
+ * scope but a read-only ceiling cannot write anything -- so saying
+ * only "写" on the card would be a lie, and saying only "可读" would
+ * leave out half of it.
+ */
+function effectiveScopes(scopes: string[], maxMode: string): { read: boolean; write: boolean } {
+  const has = (scope: string) =>
+    scopes.includes(scope) || scopes.includes('admin') || (scope === 'read' && scopes.includes('write'));
+  const read = has('read');
+  // The ceiling is the last word: a key that may only read stays that
+  // way whatever its scope says.
+  const write = has('write') && maxMode !== 'read';
+  return { read, write };
 }
 
 /**
@@ -358,6 +379,20 @@ function AclEditor({
     }
   };
 
+  // The scopes used to be fixed when the key was issued, so a key
+  // handed out read-only could never be widened without issuing a new
+  // one.  They can be changed here now, and the change takes hold at
+  // once -- the secret stays the same.
+  const setScopes = async (next: string[]) => {
+    try {
+      await setTokenScopes(token.id, next);
+      toast('读/写已改', 'success');
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '保存失败', 'error');
+    }
+  };
+
   const setDefault = async (value: string) => {
     try {
       await setTokenAclDefault(token.id, value);
@@ -370,12 +405,40 @@ function AclEditor({
 
   const maxMode = acl?.max_mode ?? token.max_mode ?? 'write';
   const defaultMode = acl?.default_mode ?? token.default_mode ?? 'all';
+  const scopes = token.scopes;
+  const canWrite = scopes.includes('write') || scopes.includes('admin');
 
   return (
     <div className="mt-3 pt-3 border-t border-slate-100 space-y-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-slate-500">密钥权限</span>
+          <span className="text-[11px] text-slate-500">这把 key 能写吗</span>
+          {[
+            { id: 'read', label: '只读' },
+            { id: 'write', label: '可读写' },
+          ].map(option => (
+            <button
+              key={option.id}
+              onClick={() => setScopes([option.id === 'write' ? 'read' : 'read', ...(option.id === 'write' ? ['write'] : [])])}
+              disabled={(option.id === 'write') === canWrite || busy}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                (option.id === 'write') === canWrite
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-slate-400">
+          （有没有写的能力。能写的 key 一定能读——读是最低的。）
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-slate-500">密钥权限（上限）</span>
           {[
             { id: 'read', label: '可读' },
             { id: 'write', label: '可读写' },
@@ -396,7 +459,7 @@ function AclEditor({
         </div>
         <span className="text-[11px] text-slate-400">
           {maxMode === 'read'
-            ? '（这把 key 只能看，改不了任何东西）'
+            ? '（就算上面说它能写，这里是「可读」，它也改不了任何东西）'
             : '（在可见目录里可以改）'}
         </span>
       </div>
@@ -864,25 +927,45 @@ export function ApiTokensCard({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <TokenName token={token} onRenamed={refresh} />
-                        {token.scopes.map(scope => (
-                          <span
-                            key={scope}
-                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                              scope === 'admin'
-                                ? 'bg-red-100 text-red-700'
-                                : scope === 'write'
-                                  ? 'bg-amber-100 text-amber-700'
-                                  : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {scopeLabel(scope)}
-                          </span>
-                        ))}
-                        {token.max_mode === 'read' && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                            密钥权限：可读
-                          </span>
-                        )}
+                        {/* What the key can actually do -- not what it
+                            was handed.  A key with the write scope but
+                            a read-only ceiling cannot write, and
+                            saying "写" there would be a lie. */}
+                        {(() => {
+                          const effective = effectiveScopes(token.scopes, token.max_mode);
+                          const blockedWrite =
+                            token.scopes.includes('write') && !effective.write;
+                          return (
+                            <>
+                              {effective.read && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                                  读
+                                </span>
+                              )}
+                              {effective.write && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-medium">
+                                  写
+                                </span>
+                              )}
+                              {token.scopes.includes('admin') && (
+                                <span
+                                  title="管理员 scope 对一把 key 没有意义：它拿不到管理员身份"
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-medium"
+                                >
+                                  {scopeLabel('admin')}
+                                </span>
+                              )}
+                              {blockedWrite && (
+                                <span
+                                  title="这把 key 有写的权限，但密钥权限是「可读」，所以它现在改不了任何东西"
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 font-medium"
+                                >
+                                  写（已被密钥权限挡住）
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         {expired && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 font-medium">已过期</span>
                         )}

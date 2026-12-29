@@ -1254,6 +1254,43 @@ impl AuthService {
         })
     }
 
+    /// Set the scopes of a key, after the fact.
+    ///
+    /// The scopes are what the key may do at all; the ceiling (密钥权限)
+    /// is the most it may ever do.  Both are needed, and neither
+    /// replaces the other: a key with the write scope but a read-only
+    /// ceiling may not write, and a key with a write ceiling but no
+    /// write scope may not either.
+    ///
+    /// Until now the scopes were fixed when the key was issued, so a
+    /// key handed out read-only could never become read-write -- the
+    /// only way was to issue a new one and change every place that
+    /// used the old secret.  The scopes are read from the row on every
+    /// request, so a change takes hold at once and the secret does not
+    /// have to be issued again.
+    pub fn set_token_scopes(
+        &self,
+        user: &AuthUser,
+        token_id: &str,
+        scopes: &[String],
+    ) -> AppResult<Vec<String>> {
+        // The same rules as when the key was issued: a caller may not
+        // hand out more than it has itself.
+        let scopes = self.normalize_scopes(user, scopes)?;
+        let scopes_json = serde_json::to_string(&scopes).map_err(AppError::internal)?;
+        let token_id = token_id.to_string();
+        let changed = self.db.call_sync(move |conn| {
+            conn.execute(
+                "UPDATE api_tokens SET scopes = ?1 WHERE id = ?2",
+                rusqlite::params![scopes_json, token_id],
+            )
+        })?;
+        if changed == 0 {
+            return Err(AppError::NotFound("没有这个密钥".into()));
+        }
+        Ok(scopes)
+    }
+
     /// Set the ceiling of a key.
     pub fn set_token_max_mode(&self, token_id: &str, mode: &str) -> AppResult<String> {
         let mode = match mode.trim().to_ascii_lowercase().as_str() {
@@ -1935,6 +1972,82 @@ mod tests {
             sandbox: None,
         };
         assert!(ensure_admin(&session).is_ok());
+    }
+
+    /// The scopes of a key can be widened and narrowed after the fact.
+    ///
+    /// They used to be fixed when the key was issued, so a key handed
+    /// out read-only could never become read-write -- the only way was
+    /// a new key and a new secret everywhere.
+    #[test]
+    fn the_scopes_of_a_key_can_be_changed_after_it_is_issued() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let admin = auth_user(&created);
+        let (info, token) = auth
+            .create_api_token(
+                &admin,
+                "agent",
+                &["read".to_string()],
+                0,
+                "none",
+                "write",
+                false,
+                false,
+            )
+            .unwrap();
+        let key = auth.user_for_api_token(&token).unwrap().unwrap();
+        // A read-only key cannot write anything.
+        assert!(key.has_scope("read"));
+        assert!(!key.has_scope("write"));
+
+        // Widening it takes hold at once, and the secret is the same
+        // one: the secret is not what carries the scopes.
+        let scopes = auth
+            .set_token_scopes(&admin, &info.id, &["read".to_string(), "write".to_string()])
+            .unwrap();
+        assert_eq!(scopes.len(), 2);
+        let widened = auth.user_for_api_token(&token).unwrap().unwrap();
+        assert!(widened.has_scope("write"));
+        assert_eq!(widened.token_id, key.token_id);
+
+        // And it can be narrowed again.
+        auth.set_token_scopes(&admin, &info.id, &["read".to_string()])
+            .unwrap();
+        let narrowed = auth.user_for_api_token(&token).unwrap().unwrap();
+        assert!(!narrowed.has_scope("write"));
+
+        // A key that is not there cannot be changed.
+        let err = auth
+            .set_token_scopes(&admin, "no-such-token", &["read".to_string()])
+            .unwrap_err();
+        assert!(err.to_string().contains("没有这个密钥"));
+    }
+
+    /// The scopes a caller hands out may not be wider than its own.
+    #[test]
+    fn a_key_cannot_be_widened_beyond_what_the_caller_has() {
+        let (auth, _dir) = test_service();
+        let created = auth.create_user("admin", "password123", "admin").unwrap();
+        let admin = auth_user(&created);
+        let (info, token) = auth
+            .create_api_token(
+                &admin,
+                "agent",
+                &["read".to_string()],
+                0,
+                "none",
+                "write",
+                false,
+                false,
+            )
+            .unwrap();
+        // The key itself is read-only, so it cannot hand out write.
+        let key = auth.user_for_api_token(&token).unwrap().unwrap();
+        let err = auth
+            .set_token_scopes(&key, &info.id, &["read".to_string(), "write".to_string()])
+            .unwrap_err();
+        assert!(err.to_string().contains("不能创建权限更高"), "{err}");
     }
 
     #[test]
