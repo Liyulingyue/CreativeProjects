@@ -46,6 +46,7 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 | API Token 调用说明（[docs/api-tokens.md](docs/api-tokens.md)） | ✅ |
 | 文本分段读写（按字符区间 / 按 markdown 章节，带乐观锁）（[docs/api-content.md](docs/api-content.md)） | ✅ |
 | Agent / 技能说明（[docs/agent-skills.md](docs/agent-skills.md)） | ✅ |
+| 待定的事（还没决定要不要做的，[docs/todo.md](docs/todo.md)） | 📝 |
 | 单容器 Docker 部署 | ✅ |
 
 ### 还没做 / 下一步
@@ -54,6 +55,8 @@ SimpleFileManager 的 Rust 重写版：**一个单二进制、内嵌前端的 NA
 - **Bash 沙箱依赖系统 bubblewrap**：Ubuntu 24.04 需要安装仓库里的 `deploy/apparmor.d/bwrap` profile；没有它时 `run_command` 会拒绝执行，不会无沙箱运行。
 - **自动日报调度**：手动生成已可用，定时/间隔调度未接。
 - **索引监听**：当前是轮询扫描；`notify` 文件系统事件监听待接。
+- **还没决定要不要做的**，都记在 [docs/todo.md](docs/todo.md) 里（比如普通账号的
+  回收站要不要也按路径权限隔离）；决定了就从那份清单里划掉。
 - **旧数据迁移工具**：SQLite schema 是新的统一 `app.db`，旧 Python 版的 `users.db` / `shares.db` / `versions.db` 等还没有导入脚本。
 
 ---

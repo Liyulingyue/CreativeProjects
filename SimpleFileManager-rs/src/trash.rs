@@ -234,6 +234,18 @@ pub fn listing(state: &AppState, user: &AuthUser, retention_days: i64) -> TrashL
 /// track, and nobody can say whose it was, so it is the administrator's
 /// to deal with -- the alternative is letting a person claim a file
 /// they may never have deleted.
+///
+/// TODO(未决)：普通账号之间要不要也按路径权限隔离。
+///
+/// 这里只问「是不是你删的」。key 还要再看一眼路径（`may_touch`），
+/// 因为一把 key 是别人递出去的委托，可见范围比账号窄得多。普通账号
+/// 走的是另一条路：账号的路径限制管的是网盘本身，回收站按「谁删的」
+/// 隔离。于是一个看不见某个文件夹的普通账号，仍可能在回收站里看见
+/// 从那儿删掉的文件名。
+///
+/// 要不要收这一层，2026-12-29 记下时决定「先不动」。等一句话：
+/// 收，就把路径判断加在这里；不收，就把这段注释删掉。
+/// 细节见 `docs/todo.md`。
 fn owns_entry(user: &AuthUser, owner: Option<&str>) -> bool {
     if user.is_admin_session() {
         return true;
