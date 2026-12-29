@@ -4,7 +4,7 @@ import {
   type FileNode, type FileContent, type FilePreviewData,
 } from '../api';
 import {
-  isImageFile, isTextFile, isDocumentFile, isMediaFile, isVideoFile, isAudioFile, formatSize,
+  isImageFile, isTextFile, isDocumentFile, isVideoFile, isAudioFile, formatSize,
 } from './FileExplorer/utils';
 import { authFetch } from '../auth';
 import { Icon } from './ui/Icon';
@@ -13,12 +13,22 @@ import { MarkdownText } from './ui/MarkdownText';
 interface FilePreviewProps {
   node: FileNode;
   /**
-   * The other media files of the same folder: what plays next.
+   * The other files of the same kind in the same folder: what comes
+   * next.
    *
    * A folder of audiobooks is one long thing to listen to, not thirty
-   * separate files.  The list is what makes "next" possible.
+   * separate files.  A folder of photographs is one album to look
+   * through.  The list is what makes "next" possible.
    */
   playlist?: FileNode[];
+  /**
+   * The token the server handed out for the thumbnails of this folder.
+   *
+   * A picture in the strip is fetched by the browser itself, and the
+   * browser cannot send an Authorization header -- so it needs an
+   * address of its own.
+   */
+  thumbnailToken?: string | null;
   onClose: () => void;
 }
 
@@ -29,7 +39,7 @@ function formatChars(n: number): string {
   return `${n} 字`;
 }
 
-export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
+export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePreviewProps) {
   const [content, setContent] = useState<string | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const blobUrlRef = useRef<string | null>(null);
@@ -91,14 +101,18 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
   const loaded = content?.length ?? 0;
   const percent = totalChars > 0 ? Math.min(100, Math.round((loaded / totalChars) * 100)) : 100;
 
-  // The tracks on offer: the media files of the folder, with the file
-  // that was opened among them.
+  // The tracks on offer: the files of the same kind in the folder, with
+  // the file that was opened among them.
+  //
+  // A picture belongs to its own album: the pictures of a folder are
+  // browsed together, and so are the songs of a folder -- but a song
+  // and a picture are not browsed together.
   const tracks = useMemo(() => {
-    const list = (playlist ?? []).filter(n => !n.is_dir && isMediaFile(n));
-    if (!isMedia) return [];
+    const list = (playlist ?? []).filter(n => !n.is_dir);
+    if (!isMedia && !isImg) return [];
     if (!list.some(n => n.path === node.path)) return [node, ...list];
     return list;
-  }, [playlist, node, isMedia]);
+  }, [playlist, node, isMedia, isImg]);
 
   // The track that is playing.  A choice made here only counts while
   // the same file is open; opening another file starts over from it.
@@ -159,17 +173,43 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
         .then(data => setPreview(data))
         .catch(e => setError(e instanceof Error ? e.message : '无法预览'))
         .finally(() => setLoading(false));
-    } else if (isImageFile(node)) {
-      setLoading(true);
-      authFetch(`/api/fs/download?path=${encodeURIComponent(node.path)}`)
-        .then(res => res.blob())
-        .then(blob => { blobUrlRef.current = URL.createObjectURL(blob); setBlobUrl(blobUrlRef.current); })
-        .catch(e => setError(e instanceof Error ? e.message : '读不出来'))
-        .finally(() => setLoading(false));
     }
 
-    return () => { if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current); };
+    return () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
   }, [node.path, node, loadSegment]);
+
+  // A picture is fetched on its own, and not with the rest of the
+  // file: in an album the gallery moves from one picture to the next,
+  // and each one has to be fetched afresh.
+  useEffect(() => {
+    if (!isImg) return;
+    let alive = true;
+    setBlobUrl(null);
+    setError(null);
+    setLoading(true);
+    authFetch(`/api/fs/download?path=${encodeURIComponent(track.path)}`)
+      .then(res => res.blob())
+      .then(blob => {
+        if (!alive) return;
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = URL.createObjectURL(blob);
+        setBlobUrl(blobUrlRef.current);
+      })
+      .catch(e => { if (alive) setError(e instanceof Error ? e.message : '读不出来'); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => {
+      alive = false;
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, [track.path, isImg]);
 
   // The player fetches the file itself, so it needs a URL it can open
   // without an Authorization header.  A fresh one is asked for every
@@ -237,13 +277,16 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
     if (remaining < 600) loadMore();
   };
 
-  /** Plays the track at `index`, if there is one. */
-  const playIndex = useCallback((index: number) => {
+  /** Goes to the track at `index`, if there is one. */
+  const goTo = useCallback((index: number) => {
     const next = tracks[index];
     if (!next) return;
-    resumeRef.current = true;
+    // Only a song starts playing by itself: a picture has nothing to
+    // start, and a song the person picked or that ran out should keep
+    // going.
+    resumeRef.current = isMedia;
     setTrackChoice({ owner: node.path, path: next.path });
-  }, [tracks, node.path]);
+  }, [tracks, node.path, isMedia]);
 
   // A track that runs out moves on to the next one, the way a record
   // does.
@@ -255,41 +298,100 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
     setTrackChoice({ owner: node.path, path: next.path });
   }, [tracks, track.path, node.path]);
 
+  // The arrow keys walk through an album.  A song is left alone: the
+  // player has its own keys for seeking and volume, and taking those
+  // away would be a poor trade.
+  useEffect(() => {
+    if (!isImg || tracks.length < 2) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goTo(trackNo - 2);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goTo(trackNo);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isImg, tracks.length, trackNo, goTo]);
+
   const handleMediaError = useCallback(() => {
     setMediaError('浏览器放不了这个格式，或者播放地址已经过期了。下载到本地用播放器听吧。');
   }, []);
 
+  // A song is counted in 首, a picture in 张.
+  const unit = isImg ? '张' : '首';
+
+  const navBar = tracks.length > 1 ? (
+    <div className="flex items-center gap-2">
+      <button
+        onClick={() => goTo(trackNo - 2)}
+        disabled={trackNo <= 1}
+        className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+      >
+        <Icon name="arrowLeft" size={14} />{isImg ? '上一张' : '上一首'}
+      </button>
+      <button
+        onClick={() => goTo(trackNo)}
+        disabled={trackNo >= tracks.length}
+        className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+      >
+        {isImg ? '下一张' : '下一首'}<Icon name="chevronRight" size={14} />
+      </button>
+      <span className="text-xs text-slate-400">第 {trackNo} / {tracks.length} {unit}</span>
+      {isImg && <span className="text-xs text-slate-300">（← → 也能翻）</span>}
+    </div>
+  ) : null;
+
+  // The strip of small pictures at the bottom: the album at a glance,
+  // and the way to jump to any one of them.
+  const filmStrip = isImg && tracks.length > 1 ? (
+    <div className="w-full max-w-4xl">
+      <div className="flex gap-2 overflow-x-auto pb-2">
+        {tracks.map((t, i) => (
+          <button
+            key={t.path}
+            onClick={() => goTo(i)}
+            title={t.name}
+            className={`flex-shrink-0 w-14 h-14 rounded-lg overflow-hidden border-2 transition-colors ${
+              t.path === track.path
+                ? 'border-indigo-500'
+                : 'border-transparent hover:border-slate-300'
+            }`}
+          >
+            <img
+              src={`/api/thumbnails?path=${encodeURIComponent(t.path)}&size=256${thumbnailToken ? `&tt=${encodeURIComponent(thumbnailToken)}` : ''}`}
+              alt={t.name}
+              className="w-full h-full object-cover"
+            />
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null;
+
   const trackBar = tracks.length > 1 ? (
     <div className="w-full max-w-lg bg-white rounded-xl border border-slate-200 p-2 shadow-sm">
       <div className="flex items-center gap-2">
-        <button
-          onClick={() => playIndex(trackNo - 2)}
-          disabled={trackNo <= 1}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
-        >
-          <Icon name="arrowLeft" size={14} />上一首
-        </button>
-        <button
-          onClick={() => playIndex(trackNo)}
-          disabled={trackNo >= tracks.length}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
-        >
-          下一首<Icon name="chevronRight" size={14} />
-        </button>
-        <span className="text-xs text-slate-400">第 {trackNo} / {tracks.length} 首</span>
-        <button
-          onClick={() => setShowTracks(v => !v)}
-          className="ml-auto px-2.5 py-1 rounded-lg text-xs font-medium text-indigo-600 hover:bg-indigo-50 transition-colors"
-        >
-          {showTracks ? '收起列表' : '看列表'}
-        </button>
+        {navBar}
+        {!isImg && (
+          <button
+            onClick={() => setShowTracks(v => !v)}
+            className="ml-auto px-2.5 py-1 rounded-lg text-xs font-medium text-indigo-600 hover:bg-indigo-50 transition-colors"
+          >
+            {showTracks ? '收起列表' : '看列表'}
+          </button>
+        )}
       </div>
-      {showTracks && (
+      {showTracks && !isImg && (
         <div className="mt-2 max-h-48 overflow-auto rounded-lg border border-slate-100">
           {tracks.map((t, i) => (
             <button
               key={t.path}
-              onClick={() => playIndex(i)}
+              onClick={() => goTo(i)}
               className={`w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
                 t.path === track.path
                   ? 'bg-indigo-50 text-indigo-800 font-medium'
@@ -312,11 +414,13 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-100 flex-shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-800 truncate">{isMedia ? track.name : node.name}</div>
+              <div className="text-sm font-semibold text-slate-800 truncate">
+                {isMedia || isImg ? track.name : node.name}
+              </div>
               <div className="text-xs text-slate-400">
-                {formatSize(isMedia ? track.size : node.size)}
-                {isMedia && tracks.length > 1 && (
-                  <span className="ml-1">· 第 {trackNo} / {tracks.length} 首</span>
+                {formatSize(isMedia || isImg ? track.size : node.size)}
+                {(isMedia || isImg) && tracks.length > 1 && (
+                  <span className="ml-1">· 第 {trackNo} / {tracks.length} {unit}</span>
                 )}
                 {isText && totalChars > loaded && (
                   <span className="ml-1">· 已读 {percent}%（{formatChars(loaded)} / {formatChars(totalChars)}）</span>
@@ -364,7 +468,7 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
                 ))}
               </div>
             )}
-            <button onClick={() => downloadFile(isMedia ? track.path : node.path).catch(console.error)}
+            <button onClick={() => downloadFile(isMedia || isImg ? track.path : node.path).catch(console.error)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium hover:bg-slate-200 transition-colors">
               <Icon name="download" size={14} />下载
             </button>
@@ -375,17 +479,36 @@ export function FilePreview({ node, playlist, onClose }: FilePreviewProps) {
         </div>
 
         <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-auto bg-slate-50">
-          {loading && (
+          {loading && !isImg && (
             <div className="flex items-center justify-center py-12 text-slate-400">
               <div className="loading-spinner mr-3" /><span>加载中...</span>
             </div>
           )}
 
-          {error && <div className="text-center py-12 text-red-500">{error}</div>}
+          {error && !isImg && <div className="text-center py-12 text-red-500">{error}</div>}
 
-          {!loading && !error && isImg && blobUrl && (
-            <div className="flex items-center justify-center p-8 min-h-full">
-              <img src={blobUrl} alt={node.name} className="max-w-full max-h-[70vh] rounded-lg shadow-lg" />
+          {isImg && (
+            <div className="flex flex-col items-center justify-center gap-3 p-4 min-h-full">
+              {loading && (
+                <div className="flex items-center justify-center py-8 text-slate-400">
+                  <div className="loading-spinner mr-3" /><span>加载中...</span>
+                </div>
+              )}
+              {error && <div className="text-red-500 text-sm">{error}</div>}
+              {blobUrl && (
+                <img
+                  src={blobUrl}
+                  alt={track.name}
+                  className="max-w-full max-h-[58vh] rounded-lg shadow-lg"
+                />
+              )}
+              {/* The buttons stay while the next picture is on its
+                  way: being able to change your mind is the point of
+                  an album. */}
+              <div className="flex items-center gap-2 bg-white rounded-xl border border-slate-200 px-3 py-1.5 shadow-sm">
+                {navBar}
+              </div>
+              {filmStrip}
             </div>
           )}
 
