@@ -42,11 +42,15 @@ export function isMediaFile(node: FileNode): boolean {
 }
 
 export function isVideoFile(node: FileNode): boolean {
-  return ['.mp4', '.webm', '.ogg', '.mkv', '.mov', '.avi'].includes(node.extension.toLowerCase());
+  // The formats a browser can actually decode.  .mkv and .avi are
+  // left out on purpose: they would show a player that cannot play
+  // them, which is worse than saying so up front.
+  return ['.mp4', '.webm', '.ogv', '.mov'].includes(node.extension.toLowerCase());
 }
 
 export function isAudioFile(node: FileNode): boolean {
-  return ['.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg'].includes(node.extension.toLowerCase());
+  return ['.mp3', '.wav', '.flac', '.m4a', '.m4b', '.aac', '.ogg', '.oga', '.opus']
+    .includes(node.extension.toLowerCase());
 }
 
 export function isImageFile(node: FileNode): boolean {

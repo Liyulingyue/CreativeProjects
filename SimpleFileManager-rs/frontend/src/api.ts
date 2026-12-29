@@ -2494,10 +2494,15 @@ export async function fetchFilePreview(path: string): Promise<FilePreviewData> {
  *
  * A <video> or <audio> element cannot send an Authorization header,
  * so the server issues a token that is good for this one file for a
- * few minutes. The player then streams the file, rather than the
+ * few hours. The player then streams the file, rather than the
  * browser holding all of it in memory first.
+ *
+ * The hours matter: an audiobook track runs longer than a short
+ * token would last, and seeking in it asks for the file again -- with
+ * a token that had expired, the seek would fail in the middle of a
+ * sentence.
  */
-export async function fetchStreamUrl(path: string, ttl = 600, archive = false): Promise<string> {
+export async function fetchStreamUrl(path: string, ttl = 4 * 3600, archive = false): Promise<string> {
   const res = await authFetch(`${API_BASE}/fs/stream-token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

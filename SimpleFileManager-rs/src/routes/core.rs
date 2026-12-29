@@ -1343,7 +1343,11 @@ pub async fn fs_stream_token(
     if !req.archive && !target.is_file() {
         return Err(AppError::NotFound("找不到这个文件".into()));
     }
-    let ttl = req.ttl.clamp(60, 3600);
+    // The URL is good for one file for a while.  A long one matters
+    // for listening: an audiobook track runs longer than an hour, and
+    // seeking in it asks for the file again -- with an address that
+    // had run out, the seek would fail in the middle of a sentence.
+    let ttl = req.ttl.clamp(60, 4 * 3600);
     let (token, expires_at) = state
         .auth
         .issue_stream_token(&target.to_string_lossy(), ttl);

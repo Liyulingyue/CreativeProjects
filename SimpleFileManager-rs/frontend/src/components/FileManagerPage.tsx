@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { collectDroppedFiles, isExternalFileDrag, relDirFromWebkitPath, type DroppedFile, type DropTarget } from '../dropFiles';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import { addFavorite, fetchBrowse, fetchCurrentUser, fetchTree, fetchDirSizes, createFolder, writeFileText, movePath, removeFavorite, searchFiles, uploadFileChunked, UploadConflictError, batchOperation, downloadFile, downloadZip, copyPath, type BrowseResult, type FileNode, type TreeNode } from '../api';
-import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, formatSize, type CreatingItem } from './FileExplorer';
+import { FileGrid, FileList, FileCompactList, Toolbar, Breadcrumb, isPreviewable, isAudioFile, isVideoFile, formatSize, type CreatingItem } from './FileExplorer';
 import { Sidebar } from './Sidebar';
 import { PathInfoPanel } from './PathInfoPanel';
 import { FilePreview } from './FilePreview';
@@ -106,6 +106,21 @@ export function FileManagerPage() {
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null);
   const [previewNode, setPreviewNode] = useState<FileNode | null>(null);
+  // The other media files of the folder the previewed file is in.  A
+  // folder of audiobooks is one long thing to listen to, so the player
+  // needs to know what comes after this track.
+  const mediaPlaylist = useMemo(() => {
+    if (!previewNode || previewNode.is_dir) return [];
+    const audio = isAudioFile(previewNode);
+    const video = isVideoFile(previewNode);
+    if (!audio && !video) return [];
+    // Only the folder that is on screen: a file opened from the tree
+    // has no folder to take the list from.
+    const dir = previewNode.path.slice(0, previewNode.path.lastIndexOf('/')) || '/';
+    if (dir !== currentPath) return [];
+    const items = browseResult?.items ?? [];
+    return items.filter(i => !i.is_dir && (audio ? isAudioFile(i) : isVideoFile(i)));
+  }, [previewNode, browseResult, currentPath]);
   // The files this person starred. Kept as a set of paths so the
   // right-click menu can say whether a file is already one.
   const [favoritePaths, setFavoritePaths] = useState<Set<string>>(new Set());
@@ -1112,7 +1127,7 @@ export function FileManagerPage() {
 
       {infoTarget && <PathInfoPanel path={infoTarget} onClose={() => setInfoTarget(null)} />}
 
-      {previewNode && <FilePreview node={previewNode} onClose={() => setPreviewNode(null)} />}
+      {previewNode && <FilePreview node={previewNode} playlist={mediaPlaylist} onClose={() => setPreviewNode(null)} />}
 
       {versionTarget && !versionTarget.is_dir && (
         <VersionHistory
