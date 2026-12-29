@@ -89,7 +89,8 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   nextOffsetRef.current = nextOffset;
 
   const isImg = isImageFile(node);
-  const isPdf = node.extension.toLowerCase() === '.pdf';
+  const ext = node.extension.toLowerCase();
+  const isPdf = ext === '.pdf';
   const isText = isTextFile(node);
   const isDoc = isDocumentFile(node) && !isPdf;
   const isVideo = isVideoFile(node);
@@ -97,7 +98,7 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   const isMedia = isVideo || isAudio;
   // Markdown is text, but it is text with a shape, and the shape is
   // what the reader came for.
-  const isMarkdown = ['.md', '.markdown'].includes(node.extension.toLowerCase());
+  const isMarkdown = ['.md', '.markdown'].includes(ext);
   const loaded = content?.length ?? 0;
   const percent = totalChars > 0 ? Math.min(100, Math.round((loaded / totalChars) * 100)) : 100;
 
@@ -137,7 +138,6 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
 
   useEffect(() => {
     pathRef.current = node.path;
-    setBlobUrl(null);
     setContent(null);
     setError(null);
     setNextOffset(null);
@@ -153,18 +153,18 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
     // A PDF is checked before the other documents because it is not
     // read as text: the browser's own reader shows it, and the text
     // the server pulled out of it is a second way in.
-    if (node.extension.toLowerCase() === '.pdf') {
+    if (ext === '.pdf') {
       setLoading(true);
       fetchInlineUrl(node.path)
         .then(url => setInlineUrl(url))
         .catch(e => setError(e instanceof Error ? e.message : '无法打开'))
         .finally(() => setLoading(false));
-    } else if (isTextFile(node)) {
+    } else if (isText) {
       setLoading(true);
       loadSegment(0, false)
         .catch(e => setError(e instanceof Error ? e.message : '读不出来'))
         .finally(() => setLoading(false));
-    } else if (isDocumentFile(node)) {
+    } else if (isDoc) {
       // A document is read on the server, which is the only place the
       // libraries to read them live. A spreadsheet comes back as a
       // grid so the shape survives.
@@ -174,14 +174,7 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
         .catch(e => setError(e instanceof Error ? e.message : '无法预览'))
         .finally(() => setLoading(false));
     }
-
-    return () => {
-      if (blobUrlRef.current) {
-        URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = null;
-      }
-    };
-  }, [node.path, node, loadSegment]);
+  }, [node.path, ext, isText, isDoc, loadSegment]);
 
   // A picture is fetched on its own, and not with the rest of the
   // file: in an album the gallery moves from one picture to the next,
