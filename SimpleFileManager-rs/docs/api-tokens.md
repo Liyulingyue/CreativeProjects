@@ -95,6 +95,43 @@ curl -s -X POST "$SFM_SERVER/api/auth/tokens" \
   发一把更宽的 key——否则"窄 key"这件事就没有意义了。管理操作请用网页登录。
 - **低权限 token 不能创建高权限 token**（`read` token 不能再签发 `write` token）
 
+### 签发之后还能改
+
+scope 以前是签发时就定死的：一把只读的 key 想要变成可读写，只能重签一把
+新的，再把所有用到旧密钥的地方都换掉。现在可以随时改，改完立刻生效，
+**密钥本身不用换**（scope 是每次请求现从库里读的）：
+
+```bash
+# 改一把 key 的读/写
+POST /api/auth/tokens/{id}/scopes
+{"scopes": ["read", "write"]}
+
+# 收窄成只读
+POST /api/auth/tokens/{id}/scopes
+{"scopes": ["read"]}
+```
+
+页面上在「可见范围」展开后的第一栏：「这把 key 能写吗」——只读 / 可读写。
+
+### 两道闸门
+
+一把 key 能不能写东西，要**两道闸门都开着**：
+
+| | 是什么 | 在哪改 |
+|---|---|---|
+| **scope** | 这把 key 有没有写的能力（有写就含读） | 「这把 key 能写吗」，随时可改 |
+| **密钥权限** | 就算某个目录写着可写，它最多也只能做到这里 | 「密钥权限（上限）」，随时可改 |
+
+再往里才是规则和账号的限制：
+
+```
+最终权限 = min(scope 上限, 密钥权限, 账号的限制, 这把 key 的规则)
+```
+
+所以一把 key 可能**看着有写、其实写不了**：scope 里有 `write`、但密钥权限是
+「可读」。这种情况卡片上会写明「写（已被密钥权限挡住）」，不会让人以为它
+还能写。
+
 ---
 
 ## 2.5 一把 key 能看到哪里
@@ -174,6 +211,10 @@ POST /api/auth/tokens/{id}/acl
 # 改密钥权限（read | write）
 POST /api/auth/tokens/{id}/acl/permission
 {"mode": "read"}
+
+# 改这把 key 有没有写的能力（scopes: read | write）
+POST /api/auth/tokens/{id}/scopes
+{"scopes": ["read", "write"]}
 
 # 改默认可见范围（all | none）
 POST /api/auth/tokens/{id}/acl/default
@@ -536,6 +577,11 @@ curl -X PATCH "$SFM_SERVER/api/auth/tokens/<id>" \
   -H "Authorization: Bearer $SESSION" \
   -H 'Content-Type: application/json' \
   -d '{"name":"备份任务"}'
+
+# 改这把 key 有没有写的能力。scope 是每次请求现从库里读的，所以改完
+# 立刻生效，密钥本身不用换——这把 key 原来只读，现在能写了。
+# （和「密钥权限」是两回事：那把 key 最多能做到哪。这个是它有没有写的能力。）
+curl -X POST "$SFM_SERVER/api/auth/tokens/<id>/scopes"   -H "Authorization: Bearer $SESSION"   -H 'Content-Type: application/json'   -d '{"scopes":["read","write"]}'
 
 # 换一把新密钥。名字、权限、可见目录、有效期全都保留，只换密钥本身，
 # 旧的立刻失效。副本弄丢了用这个，不用重新配一遍规则。
