@@ -78,9 +78,17 @@ export interface MermaidBlockProps {
   code: string;
   /** The name of the file it came from, for the "save as" button. */
   name?: string;
+  /**
+   * Where in the document the diagram is.
+   *
+   * A document can hold several diagrams, and they all want to be
+   * saved under the name of the document -- so the position is part
+   * of the name, and no two of them end up with the same one.
+   */
+  at?: number;
 }
 
-export function MermaidBlock({ code, name }: MermaidBlockProps) {
+export function MermaidBlock({ code, name, at }: MermaidBlockProps) {
   const [svg, setSvg] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
@@ -153,7 +161,7 @@ export function MermaidBlock({ code, name }: MermaidBlockProps) {
           </button>
           {svg && (
             <button
-              onClick={() => saveSvg(svg, name)}
+              onClick={() => saveSvg(svg, name, at)}
               className="flex items-center gap-1 px-2 py-0.5 rounded text-xs text-slate-500 hover:bg-slate-100 transition-colors"
             >
               <Icon name="download" size={12} />存成 SVG
@@ -176,13 +184,16 @@ export function MermaidBlock({ code, name }: MermaidBlockProps) {
  * A report that goes into Word or PDF needs the picture as a picture,
  * and the drawing that was just made is a picture already.
  */
-function saveSvg(svg: string, name?: string) {
+function saveSvg(svg: string, name?: string, at?: number) {
   try {
     const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${(name || 'diagram').replace(/\.[^.]+$/, '')}.svg`;
+    const base = (name || 'diagram').replace(/\.[^.]+$/, '');
+    // Several diagrams in one document would otherwise all want the
+    // same file name, and each one would quietly replace the last.
+    link.download = at ? `${base}-${at}.svg` : `${base}.svg`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

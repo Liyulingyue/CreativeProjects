@@ -130,6 +130,7 @@ function MarkdownTextImpl({
                 <MermaidBlock
                   code={textOf(first).replace(/\n$/, '')}
                   name={diagramName}
+                  at={node?.position?.start?.line}
                 />
               );
             }
