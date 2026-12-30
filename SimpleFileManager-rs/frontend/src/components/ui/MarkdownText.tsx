@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { MermaidBlock } from './MermaidBlock';
 
 /**
  * Renders model output as markdown, without ever mangling raw content.
@@ -42,13 +43,51 @@ export function looksLikeMarkdown(text: string): boolean {
   ].some((re) => re.test(t));
 }
 
+/**
+ * The text of a markdown node, walked all the way down.
+ *
+ * The html of a code block is the text it holds, but the tree it sits in
+ * has the text broken into pieces -- one per line, usually -- and they
+ * have to be put back together in order.
+ */
+function textOf(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { type?: string; value?: string; children?: unknown[] };
+  if (n.type === 'text') return n.value ?? '';
+  if (n.type === 'code') return n.value ?? '';
+  if (!n.children) return '';
+  return n.children.map(textOf).join('');
+}
+
+/** Whether a node is a code block marked as mermaid. */
+function isMermaidCode(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const n = node as { type?: string; tagName?: string; properties?: Record<string, unknown> };
+  if (n.type !== 'element' || n.tagName !== 'code') return false;
+  const className = n.properties?.className;
+  const classes = Array.isArray(className) ? className : [];
+  return classes.includes('language-mermaid');
+}
+
 export interface MarkdownTextProps {
   children: string;
   source?: TextSource;
   className?: string;
+  /**
+   * The name a saved diagram gets.
+   *
+   * It is the name of the file the text came from, so that a diagram
+   * saved as SVG is called after the document it belongs to.
+   */
+  diagramName?: string;
 }
 
-function MarkdownTextImpl({ children, source = 'auto', className = '' }: MarkdownTextProps) {
+function MarkdownTextImpl({
+  children,
+  source = 'auto',
+  className = '',
+  diagramName,
+}: MarkdownTextProps) {
   const useMarkdown =
     source === 'model' ||
     source === 'file' ||
@@ -75,6 +114,27 @@ function MarkdownTextImpl({ children, source = 'auto', className = '' }: Markdow
               {kids}
             </a>
           ),
+          // A fenced ```mermaid block is a diagram, and a diagram is
+          // meant to be looked at.
+          //
+          // It is caught at the `pre` rather than at the `code`,
+          // because a fenced block arrives wrapped in a `pre` -- and a
+          // `pre` around a picture is a picture in a monospaced box
+          // with a dark background.  The library is loaded only when
+          // a diagram turns up; a block that cannot be drawn shows its
+          // own source instead.
+          pre: ({ node, children: kids }) => {
+            const first = node?.children?.[0];
+            if (isMermaidCode(first)) {
+              return (
+                <MermaidBlock
+                  code={textOf(first).replace(/\n$/, '')}
+                  name={diagramName}
+                />
+              );
+            }
+            return <pre>{kids}</pre>;
+          },
         }}
       >
         {body}

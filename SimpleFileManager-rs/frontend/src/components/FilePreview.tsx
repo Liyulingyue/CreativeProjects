@@ -600,7 +600,7 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
               {isMarkdown && mdMode === 'rendered' ? (
                 <article className="bg-white min-h-full">
                   <div className="px-6 sm:px-10 py-6 text-[15px] leading-relaxed text-slate-700">
-                    <MarkdownText source="file">{content ?? ''}</MarkdownText>
+                    <MarkdownText source="file" diagramName={node.name}>{content ?? ''}</MarkdownText>
                   </div>
                 </article>
               ) : (
