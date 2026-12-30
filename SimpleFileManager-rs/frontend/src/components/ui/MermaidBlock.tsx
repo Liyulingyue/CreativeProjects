@@ -57,11 +57,6 @@ function loadMermaid(): Promise<MermaidApi> {
           // page is not allowed to act.
           securityLevel: 'strict',
           theme: 'default',
-          // The picture is drawn as SVG text, not as a pile of HTML
-          // boxes.  That keeps the letters in the picture as letters,
-          // which is both safer and smaller.
-          htmlLabels: false,
-          fontFamily: 'inherit',
           // The picture is drawn inside a page that already has a
           // width; letting mermaid pick its own makes it overflow.
           useMaxWidth: true,
