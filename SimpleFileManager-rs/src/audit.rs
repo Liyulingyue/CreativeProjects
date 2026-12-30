@@ -51,6 +51,19 @@ pub fn kind_of(user: &AuthUser) -> &'static str {
 /// Best effort: if the log cannot be written, the operation that
 /// caused it still stands.  A missing entry is bad; a broken service
 /// is worse.
+///
+/// TODO(未决)：key 写下的记录要不要带上那把 key 的名字。
+///
+/// 这里记的是**账号**（`actor`）和「这是不是一把 key」（`actor_kind`），
+/// 但**不是哪一把**。几把 key 都属于同一个账号的时候，它们在记录里
+/// 长得一模一样——一把 agent 干错了事，翻记录看不出是哪一把。
+///
+/// 记的是快照（名字 + 前缀），不是 id 去查表：key 会被改名、会被吊销，
+/// 三个月后翻这条记录还得读得懂。
+///
+/// 2026-12-30 记下时决定「先不做」。要改的话：加一列 `actor_key`，
+/// 在这里是 key 时查一次名字和前缀，审计页面上显示出来。
+/// 细节见 `docs/todo.md`。
 pub fn record(
     state: &AppState,
     user: &AuthUser,
