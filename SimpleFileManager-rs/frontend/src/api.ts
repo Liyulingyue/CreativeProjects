@@ -2104,7 +2104,13 @@ async function detailOf(res: Response): Promise<string> {
  */
 export async function apiError(res: Response, fallback: string): Promise<Error> {
   const detail = await detailOf(res);
-  return new Error(detail || fallback);
+  const err = new Error(detail || fallback);
+  // The status matters in some places: a write refused because the
+  // file moved on (409) is a different thing from one refused because
+  // the place is read-only (403), and the caller has to be able to
+  // tell them apart.
+  (err as Error & { status?: number }).status = res.status;
+  return err;
 }
 
 /** Throw away an upload that will not be finished, so the server

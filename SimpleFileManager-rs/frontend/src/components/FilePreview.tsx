@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
   fetchFileContent, fetchFilePreview, fetchStreamUrl, fetchInlineUrl, downloadFile,
+  fetchInspect, writeFileText,
   type FileNode, type FileContent, type FilePreviewData,
 } from '../api';
 import {
@@ -8,6 +9,7 @@ import {
 } from './FileExplorer/utils';
 import { Icon } from './ui/Icon';
 import { MarkdownText } from './ui/MarkdownText';
+import { useToast } from './ui/Toast';
 
 interface FilePreviewProps {
   node: FileNode;
@@ -39,6 +41,7 @@ function formatChars(n: number): string {
 }
 
 export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePreviewProps) {
+  const { toast } = useToast();
   const [content, setContent] = useState<string | null>(null);
   // The address of the picture on screen: one the browser can open
   // without an Authorization header.
@@ -75,6 +78,28 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   // command in a README, or a fence that did not render the way it
   // was meant to.
   const [mdMode, setMdMode] = useState<'rendered' | 'raw'>('rendered');
+  // ---- 编辑 ----
+  // Whether the preview is showing the file or showing it for change.
+  const [editing, setEditing] = useState(false);
+  // The text as it is in the box now, and the text it was when the
+  // box was filled.  The difference between the two is what "there are
+  // unsaved changes" means.
+  const [draft, setDraft] = useState('');
+  const [original, setOriginal] = useState('');
+  // The hash of the file as it was when it was read.  It goes back
+  // with the write, and the server refuses the write if the file has
+  // moved on since -- that is what keeps two people from quietly
+  // overwriting one another.
+  const [editHash, setEditHash] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  // The message from a write that was refused because the file had
+  // moved on.  It is kept apart from the other errors because it has
+  // its own answers: read it again, or insist.
+  const [conflict, setConflict] = useState<string | null>(null);
+  // Whether the person asking may change this file.  The server says
+  // so; the page does not guess.
+  const [mayWrite, setMayWrite] = useState<boolean | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const nextOffsetRef = useRef<number | null>(null);
@@ -100,6 +125,9 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   // what the reader came for.
   const isMarkdown = ['.md', '.markdown'].includes(ext);
   const loaded = content?.length ?? 0;
+  // A file this big in a text box would make the page unusable, and
+  // the whole of it would have to travel over the line to be saved.
+  const tooBigToEdit = totalChars > 500_000;
   const percent = totalChars > 0 ? Math.min(100, Math.round((loaded / totalChars) * 100)) : 100;
 
   // The tracks on offer: the files of the same kind in the folder, with
@@ -150,6 +178,16 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
     setPdfText(null);
     setPdfMode('reader');
 
+    // Editing is about one file.  Another file is another thing, and
+    // the box and the hash belong to the one that was open.
+    setEditing(false);
+    setDraft('');
+    setOriginal('');
+    setEditHash(null);
+    setEditError(null);
+    setConflict(null);
+    setMayWrite(null);
+
     // A PDF is checked before the other documents because it is not
     // read as text: the browser's own reader shows it, and the text
     // the server pulled out of it is a second way in.
@@ -164,6 +202,12 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
       loadSegment(0, false)
         .catch(e => setError(e instanceof Error ? e.message : '读不出来'))
         .finally(() => setLoading(false));
+      // Whether this file can be changed is the server's call, not the
+      // page's guess: a key may read a folder without being able to
+      // write in it, and an account may be held out of one directory.
+      fetchInspect(node.path)
+        .then(info => setMayWrite(info.access.your_mode === 'write'))
+        .catch(() => setMayWrite(null));
     } else if (isDoc) {
       // A document is read on the server, which is the only place the
       // libraries to read them live. A spreadsheet comes back as a
@@ -227,6 +271,118 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
     resumeRef.current = false;
     el.play().catch(() => { /* the browser may still refuse; the control bar is there */ });
   }, [mediaUrl]);
+
+  // ---- 编辑 ----
+
+  /**
+   * The whole file, for editing.
+   *
+   * The reader takes a file a screenful at a time, because a novel
+   * does not need to be in memory all at once.  An editor does: the
+   * box holds the whole thing, and what is saved is the whole thing.
+   */
+  const loadWhole = useCallback(async (path: string) => {
+    let text = '';
+    let offset = 0;
+    let hash = '';
+    for (;;) {
+      const page: FileContent = await fetchFileContent(path, offset, 200000);
+      text += page.content;
+      hash = page.hash;
+      if (page.next_offset === null) break;
+      offset = page.next_offset;
+    }
+    return { text, hash };
+  }, []);
+
+  /** Opens the file for change. */
+  const startEditing = useCallback(async () => {
+    setEditError(null);
+    setConflict(null);
+    setSaving(true);
+    try {
+      const { text, hash } = await loadWhole(node.path);
+      setDraft(text);
+      setOriginal(text);
+      setEditHash(hash);
+      setEditing(true);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : '读不出来');
+    } finally {
+      setSaving(false);
+    }
+  }, [loadWhole, node.path]);
+
+  /**
+   * Puts the text back.
+   *
+   * The hash of the file as it was when it was read goes with it, so
+   * that the server can refuse the write if somebody else has changed
+   * the file in the meantime.  `force` is what the person chooses when
+   * they are told that happened and want to write anyway.
+   */
+  const saveDraft = useCallback(async (force = false) => {
+    setSaving(true);
+    setEditError(null);
+    setConflict(null);
+    try {
+      const res = await writeFileText(node.path, draft, force ? undefined : editHash ?? undefined);
+      setEditHash(res.hash);
+      // What is on screen is now what is in the file.
+      setContent(draft);
+      setTotalChars(draft.length);
+      setOriginal(draft);
+      setEditing(false);
+      toast('已保存', 'success');
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (status === 409) {
+        // Somebody else got here first.  The message the server wrote
+        // says what happened; the two answers are "read it again" and
+        // "write it anyway".
+        setConflict(e instanceof Error ? e.message : '这个文件被人改过了');
+      } else {
+        setEditError(e instanceof Error ? e.message : '保存失败');
+      }
+    } finally {
+      setSaving(false);
+    }
+  }, [draft, editHash, node.path, toast]);
+
+  /**
+   * Closing the preview.
+   *
+   * A file with changes that were not saved is worth a question: the
+   * changes are not lost by accident, but they are lost quietly if
+   * the person does not know they are there.
+   */
+  const handleClose = useCallback(() => {
+    if (editing && draft !== original) {
+      if (!window.confirm('有没保存的改动，丢掉？')) return;
+    }
+    onClose();
+  }, [editing, draft, original, onClose]);
+
+  /** Throws the changes away and goes back to reading. */
+  const cancelEditing = useCallback(() => {
+    if (draft !== original && !window.confirm('有没保存的改动，确定丢掉？')) return;
+    setEditing(false);
+    setEditError(null);
+    setConflict(null);
+  }, [draft, original]);
+
+  // Ctrl+S saves.  It is the one shortcut everybody already knows.
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!saving) saveDraft();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editing, saving, saveDraft]);
 
   // The text of a PDF is only wanted when the reader is not, so it is
   // read then and not before.
@@ -398,7 +554,7 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   ) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm" onClick={handleClose}>
       <div className="relative bg-white rounded-xl shadow-popover w-full max-w-4xl mx-2 sm:mx-4 mt-14 sm:mt-0 max-h-[85vh] sm:max-h-[90vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-100 flex-shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -439,29 +595,65 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
                 ))}
               </div>
             )}
-            {isMarkdown && (
-              <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="显示方式">
-                {(['rendered', 'raw'] as const).map(mode => (
+            {editing ? (
+              <>
+                <button
+                  onClick={cancelEditing}
+                  disabled={saving}
+                  className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium hover:bg-slate-200 disabled:opacity-50 transition-colors"
+                >
+                  放弃
+                </button>
+                <button
+                  onClick={() => saveDraft()}
+                  disabled={saving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+                >
+                  {saving ? <div className="loading-spinner" /> : <Icon name="check" size={14} />}
+                  {saving ? '保存中...' : '保存'}
+                </button>
+              </>
+            ) : (
+              <>
+                {isMarkdown && (
+                  <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="显示方式">
+                    {(['rendered', 'raw'] as const).map(mode => (
+                      <button
+                        key={mode}
+                        onClick={() => setMdMode(mode)}
+                        aria-pressed={mdMode === mode}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                          mdMode === mode
+                            ? 'bg-white text-indigo-700 shadow-sm'
+                            : 'text-slate-500 hover:text-slate-700'
+                        }`}
+                      >
+                        {mode === 'rendered' ? '渲染' : '原文'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {/* Editing is only offered where the server says it is
+                    allowed; a person who may only read a folder is not
+                    shown a button that would be refused. */}
+                {isText && mayWrite && !tooBigToEdit && (
                   <button
-                    key={mode}
-                    onClick={() => setMdMode(mode)}
-                    aria-pressed={mdMode === mode}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                      mdMode === mode
-                        ? 'bg-white text-indigo-700 shadow-sm'
-                        : 'text-slate-500 hover:text-slate-700'
-                    }`}
+                    onClick={startEditing}
+                    disabled={saving}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50 transition-colors"
                   >
-                    {mode === 'rendered' ? '渲染' : '原文'}
+                    <Icon name="edit" size={14} />编辑
                   </button>
-                ))}
-              </div>
+                )}
+              </>
             )}
-            <button onClick={() => downloadFile(isMedia || isImg ? track.path : node.path).catch(console.error)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium hover:bg-slate-200 transition-colors">
-              <Icon name="download" size={14} />下载
-            </button>
-            <button onClick={onClose} className="w-10 h-10 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors">
+            {!editing && (
+              <button onClick={() => downloadFile(isMedia || isImg ? track.path : node.path).catch(console.error)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium hover:bg-slate-200 transition-colors">
+                <Icon name="download" size={14} />下载
+              </button>
+            )}
+            <button onClick={handleClose} className="w-10 h-10 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors">
               <Icon name="x" size={18} />
             </button>
           </div>
@@ -595,7 +787,62 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
             </div>
           )}
 
-          {!loading && !error && isText && (
+          {editing && (
+            <div className="flex h-full flex-col">
+              {conflict && (
+                <div className="m-3 mb-0 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                  <div className="flex items-start gap-2 text-sm text-amber-800">
+                    <Icon name="alert" size={16} className="mt-0.5 flex-shrink-0 text-amber-600" />
+                    <div className="min-w-0">
+                      <div className="font-medium">有人先你一步改了这个文件</div>
+                      <div className="mt-0.5 text-xs break-words">{conflict}</div>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => {
+                            if (!window.confirm('重新读一遍会丢掉你刚才的改动，确定？')) return;
+                            startEditing();
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 text-xs font-medium hover:bg-amber-100 transition-colors"
+                        >
+                          重新读一遍（丢掉我的改动）
+                        </button>
+                        <button
+                          onClick={() => saveDraft(true)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700 transition-colors"
+                        >
+                          覆盖他的
+                        </button>
+                        <span className="text-[11px] text-amber-700">
+                          （刚才那一份在「版本历史」里，按时间找，还能还原）
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {editError && (
+                <div className="m-3 mb-0 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                  {editError}
+                </div>
+              )}
+              <textarea
+                value={draft}
+                onChange={e => setDraft(e.target.value)}
+                spellCheck={false}
+                aria-label="文件内容"
+                className="flex-1 w-full min-h-[50vh] resize-none border-0 p-4 sm:p-6 font-mono text-sm leading-relaxed text-slate-800 focus:outline-none focus:ring-0 bg-white"
+              />
+              <div className="flex items-center gap-2 border-t border-slate-100 px-4 py-2 text-[11px] text-slate-400">
+                <span>{draft.length} 字</span>
+                {draft !== original && (
+                  <span className="text-amber-600">有没保存的改动</span>
+                )}
+                <span className="ml-auto">Ctrl+S 保存</span>
+              </div>
+            </div>
+          )}
+
+          {!editing && !loading && !error && isText && (
             <>
               {isMarkdown && mdMode === 'rendered' ? (
                 <article className="bg-white min-h-full">
