@@ -91,6 +91,9 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
   // moved on since -- that is what keeps two people from quietly
   // overwriting one another.
   const [editHash, setEditHash] = useState<string | null>(null);
+  // The line ending the file uses, so that saving does not quietly
+  // change every line in it.
+  const eolRef = useRef<'\r\n' | '\n'>('\n');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   // The message from a write that was refused because the file had
@@ -292,7 +295,17 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
       if (page.next_offset === null) break;
       offset = page.next_offset;
     }
-    return { text, hash };
+    // What kind of line ending the file uses.
+    //
+    // A text box in a browser turns every line ending into a plain
+    // newline, whatever it was: open a file written on Windows, type
+    // one character, and saving it would rewrite every line ending in
+    // the file.  The file's own style is remembered here so that it
+    // can be put back when the text is saved.
+    const crlf = (text.match(/\r\n/g) || []).length;
+    const lf = (text.match(/\n/g) || []).length - crlf;
+    const eol: '\r\n' | '\n' = crlf > lf ? '\r\n' : '\n';
+    return { text, hash, eol };
   }, []);
 
   /** Opens the file for change. */
@@ -301,10 +314,11 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
     setConflict(null);
     setSaving(true);
     try {
-      const { text, hash } = await loadWhole(node.path);
+      const { text, hash, eol } = await loadWhole(node.path);
       setDraft(text);
       setOriginal(text);
       setEditHash(hash);
+      eolRef.current = eol;
       setEditing(true);
     } catch (e) {
       setEditError(e instanceof Error ? e.message : '读不出来');
@@ -326,12 +340,21 @@ export function FilePreview({ node, playlist, thumbnailToken, onClose }: FilePre
     setEditError(null);
     setConflict(null);
     try {
-      const res = await writeFileText(node.path, draft, force ? undefined : editHash ?? undefined);
+      // The text box turned every line ending into a plain newline.
+      // The file's own style goes back on before it is written, so
+      // that saving a file does not rewrite every line in it.
+      const eol = eolRef.current;
+      const text = eol === '\r\n'
+        ? draft.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n')
+        : draft.replace(/\r\n/g, '\n');
+
+      const res = await writeFileText(node.path, text, force ? undefined : editHash ?? undefined);
       setEditHash(res.hash);
       // What is on screen is now what is in the file.
-      setContent(draft);
-      setTotalChars(draft.length);
-      setOriginal(draft);
+      setContent(text);
+      setTotalChars(text.length);
+      setOriginal(text);
+      setDraft(text);
       setEditing(false);
       toast('已保存', 'success');
     } catch (e) {
